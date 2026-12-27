@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+.env*
+!.env.example
+*.sqlite*
+*.log
+.dev.vars*
+.wrangler/
+*.pem
+*.key
+*.tsbuildinfo
+.local/
+.DS_Store
