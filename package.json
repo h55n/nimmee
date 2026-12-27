@@ -1,0 +1,20 @@
+{
+  "name": "nimmee",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "test": "tsc --noEmit && node --test \"packages/core/test/*.test.ts\" && node scripts/catalog.mjs",
+    "demo": "node apps/local/demo.ts"
+  },
+  "devDependencies": {
+    "@types/node": "24",
+    "typescript": "~5.9.3"
+  }
+}
