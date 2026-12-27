@@ -2,20 +2,30 @@ import {test,type TestContext} from "node:test";
 import assert from "node:assert/strict";
 import {PassThrough} from "node:stream";
 import {spawn} from "node:child_process";
-import {mkdtempSync,rmSync} from "node:fs";
+import {mkdtempSync,mkdirSync,symlinkSync,realpathSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {AcpTextClient,AcpError} from "./client.ts";
 const peer=fileURLToPath(new URL("./fixture-peer.ts",import.meta.url));
-function setup(t:TestContext,mode:string,options={requestTimeoutMs:5000,cancelTimeoutMs:500}){
-  const cwd=mkdtempSync(join(tmpdir(),"nimmee-acp-"));
-  const child=spawn(process.execPath,[peer,mode],{cwd,stdio:["pipe","pipe","ignore"],env:{PATH:process.env.PATH??"",...(process.platform==="win32"?{SystemRoot:process.env.SystemRoot??"C:\\Windows"}:{})}});
+function setup(t:TestContext,mode:string,options={requestTimeoutMs:5000,cancelTimeoutMs:500},useAlias=false){
+  const home=mkdtempSync(join(tmpdir(),"nimmee-acp-"));
+  let approvedPath=home;
+  if(useAlias){
+    const physical=join(home,"physical");mkdirSync(physical);
+    approvedPath=join(home,"alias");symlinkSync(physical,approvedPath,process.platform==="win32"?"junction":"dir");
+  }
+  // The fixture broker resolves its own authorized disposable directory before launching
+  // the peer. macOS temp paths may have a different lexical alias than child getcwd().
+  const cwd=realpathSync(approvedPath);
+  const child=spawn(process.execPath,[peer,mode],{cwd,stdio:["pipe","pipe","pipe"],env:{PATH:process.env.PATH??"",...(process.platform==="win32"?{SystemRoot:process.env.SystemRoot??"C:\\Windows"}:{})}});
+  let fixtureCwdMismatch=false;
+  child.stderr.on("data",bytes=>{if(bytes.toString().includes("fixture_cwd_mismatch"))fixtureCwdMismatch=true;});
   const closed=new Promise<void>(resolve=>child.once("close",()=>resolve()));
   const client=new AcpTextClient(child.stdout,child.stdin,{cwd,...options});
   t.after(async()=>{
     client.close();if(child.exitCode===null&&child.signalCode===null)child.kill();
-    await closed;rmSync(cwd,{recursive:true,force:true});
+    await closed;if(fixtureCwdMismatch)t.diagnostic("synthetic peer rejected a lexical cwd mismatch");rmSync(home,{recursive:true,force:true});
   });
   return client;
 }
@@ -136,4 +146,10 @@ test("invalid native session identity stops the connection; explicit refusal is 
   const bad=setup(t,"bad-session");await bad.initialize();await assert.rejects(bad.openSession(),fail("protocol_error",false));
   const c=await ready(t,"refusal");assert.equal((await c.prompt("first",()=>{})).stopReason,"refusal");
   await assert.rejects(c.prompt("retry",()=>{}),fail("invalid_state",false));
+});
+
+test("trusted fixture broker resolves a disposable cwd alias before opening stdio session",async t=>{
+  const c=setup(t,"normal",undefined,true);await c.initialize();await c.openSession();const text:string[]=[];
+  const result=await c.prompt("synthetic",s=>text.push(s));
+  assert.equal(result.stopReason,"end_turn");assert.equal(text.join(""),"Namaste 🧱\nWelcome.");
 });

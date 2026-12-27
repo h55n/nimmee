@@ -14,7 +14,8 @@ lines.on("line",raw=>{
     assert.equal(m.params.protocolVersion,1);assert.deepEqual(m.params.clientCapabilities,{fs:{readTextFile:false,writeTextFile:false},terminal:false});
     response(m.id,{protocolVersion:mode==="unsupported"?2:1,agentCapabilities:{},authMethods:mode==="auth"?[{id:"fixture",name:"synthetic"}]:[]});
   }else if(m.method==="session/new"){
-    assert.equal(m.params.cwd,process.cwd());assert.deepEqual(m.params.mcpServers,[]);
+    if(m.params.cwd!==process.cwd()){process.stderr.write("fixture_cwd_mismatch\n");process.exit(42);}
+    assert.deepEqual(m.params.mcpServers,[]);
     response(m.id,{sessionId:mode==="bad-session"?"bad\n":session});
   }else if(m.method==="session/prompt"){
     assert.equal(m.params.sessionId,session);assert.equal(m.params.prompt.length,1);assert.equal(m.params.prompt[0].type,"text");
