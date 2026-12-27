@@ -16,11 +16,13 @@ try{
   const utcValues=()=>result.locator("dl").evaluateAll(rows=>rows.map(row=>row.querySelectorAll("dd")[1].textContent));
   const offsets=()=>result.locator("dl").evaluateAll(rows=>rows.map(row=>row.querySelectorAll("dd")[2].textContent));
   await result.waitFor();
+  assert.equal(await rule.count(),1);assert.ok(await rule.evaluate(el=>el.labels?.length===1&&el.labels[0].htmlFor===el.id&&el.labels[0].textContent==="Rule"));await rule.focus();assert.ok(await rule.evaluate(el=>document.activeElement===el));
+  await page.keyboard.press("Tab");assert.ok(await zone.evaluate(el=>document.activeElement===el));
   assert.deepEqual(await utcValues(),["2024-03-03T07:30:00.000Z","2024-03-17T06:30:00.000Z","2024-03-24T06:30:00.000Z"]);
   assert.deepEqual(await offsets(),["UTC-05:00","UTC-04:00","UTC-04:00"]);
   assert.ok(await form.getByText(/Missing times or dates are skipped/).isVisible());
   if(process.env.SCREENSHOT_DIR)await page.screenshot({path:join(process.env.SCREENSHOT_DIR,"mobile-390.png")});
-  await zone.fill("UTC");assert.ok(!(await result.isVisible()));await button.click();
+  await zone.fill("UTC");assert.ok(!(await result.isVisible()));await button.focus();await page.keyboard.press("Enter");
   assert.deepEqual(await utcValues(),["2024-03-10T02:30:00.000Z","2024-03-17T02:30:00.000Z","2024-03-24T02:30:00.000Z"]);
   await zone.fill("America/New_York");await rule.selectOption("once");
   const date=form.getByLabel("Local date"),time=form.getByLabel("Local time");

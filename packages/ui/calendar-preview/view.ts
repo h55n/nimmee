@@ -10,7 +10,12 @@ export function mountCalendarPreview(container:HTMLElement,model:Model){
   const title=doc.createElement("h2");title.textContent="Preview next runs";
   const intro=doc.createElement("p");intro.textContent="Preview only. No routine will be created, saved or run.";
   const layout=doc.createElement("div");layout.className="calendar-fields";
-  function label(text:string,control:HTMLElement){const l=doc.createElement("label");l.textContent=text;l.append(control);return l;}
+  let controlSequence=0;
+  function label(text:string,control:HTMLElement){
+    const wrapper=doc.createElement("div");wrapper.className="calendar-control";
+    const l=doc.createElement("label");control.id=id+"-field-"+ ++controlSequence;l.htmlFor=control.id;l.textContent=text;
+    wrapper.append(l,control);return wrapper;
+  }
   function field(name:string,max:number,placeholder:string,change:(value:string)=>boolean){
     const input=doc.createElement("input");input.type="text";input.maxLength=max;input.placeholder=placeholder;input.autocomplete="off";
     input.addEventListener("input",()=>{if(!change(input.value))update(model.view());});
