@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+PATH="$(git rev-parse --git-common-dir)/nimmee-tools:$PATH"
+command -v gitleaks >/dev/null || { echo "Install Gitleaks per SECURITY.md before committing." >&2; exit 1; }
+gitleaks git --pre-commit --staged --redact .

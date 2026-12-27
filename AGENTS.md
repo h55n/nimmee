@@ -18,3 +18,15 @@ Report outcome, evidence, remaining risk and next owner in a few lines. Ask one 
 ## Engineering
 
 Use strict TS, explicit boundaries, UTC instants, integer money units and validated inputs. No provider secrets in clients. Validate tenant and capability at every entry. Require idempotency for side effects. Use synthetic fixtures. Retain third-party notices and record license review before importing dependencies or assets. No proprietary assets or unlicensed fonts. Never weaken a test to make a release pass.
+
+## Public repository rules
+
+Read SECURITY.md before any work. Activate the staged scanner in every clone. No credentials or real user data in any artifact, terminal transcript, fixture, screenshot, issue, handoff or log. Inspect staged content, scan full history before push and stop on findings. Treat public pull requests as untrusted. Never execute external code in a privileged context.
+
+## Verification by surface
+
+- Start an isolated test workspace and disposable database. Never verify edits against a real user profile. Test restart and rollback for persistent changes.
+- Exercise server changes through the public service contract and replay client events. Include denied and offline cases. For multiple hosts check that disconnecting one leaves other sessions intact.
+- Reuse shared UI components. For desktop and phone check keyboard focus, safe areas, text expansion, empty, error, loading and reconnect states. Attach sanitized proof.
+- Explain only non-obvious constraints and public contracts in comments. Keep notices. Use direct product language with the next available action.
+- Run focused tests while iterating, then the full applicable gate. Record untested platforms explicitly. Use docs/work-map.md for status transitions.

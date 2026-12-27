@@ -10,3 +10,9 @@
 |Clients, cloud, native, providers and payments|Planned|See delivery gates and GitHub issues|
 
 Local Windows Node 24 verification: strict typecheck and 9 unit tests passed. Catalog structure passed. No installer, audited live connections, provider eligibility, production load results or full visual parity claims. Log future results by commit, platform and test command. Reconcile inventory at every release.
+
+## Completion snapshot
+
+0 of 379 product scenarios independently verified. Desktop 0/218, agents 0/84, integrations 0/77. Separately 269 catalog entries indexed, 0 verified end to end. Six initial work packages queued, unassigned at kickoff. See the [live queue](https://github.com/h55n/nimmee/issues) and [work map](docs/work-map.md). Kernel unit tests are separate from product acceptance.
+
+At 6fb3419 the TypeScript baseline contained 119 lines of core policy code, 20 demo lines and 86 test lines. Initial CI passed Windows, Linux and macOS. Changes after that revision require new CI evidence.

@@ -28,4 +28,4 @@ The demo chooses context within a token limit, estimates a sample model charge a
 |[Plugin inventory](docs/catalog.md)|269 stable plugin test IDs with display names|
 |[Delivery](docs/delivery.md) · [Contributor rules](AGENTS.md)|Milestones, ownership and merge protocol|
 
-Checkboxes describe intended behavior. The issue tracker records implementation and verification. All plans and prices are provisional. Private development repository. Distribution requires dependency, asset and vendor review.
+Checkboxes describe intended behavior. The issue tracker records implementation and verification. All plans and prices are provisional. Public development repository. Read [security rules](SECURITY.md) and the [parallel work map](docs/work-map.md) before contributing.

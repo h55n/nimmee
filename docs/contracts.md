@@ -57,7 +57,7 @@ Expose the same logical commands over authenticated local IPC and HTTPS. Resolve
 ```http
 POST /v1/workspaces/w1/conversations/c1/messages HTTP/1.1
 Content-Type: application/json
-Idempotency-Key: 76082ac1-1215-4d4b-a28a-ad3af849c86a
+Idempotency-Key: <unique-request-id>
 
 {"id":"m1","parts":[{"kind":"text","text":"Draft the weekly brief."}],"mentions":["a1"]}
 ```

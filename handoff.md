@@ -1,6 +1,6 @@
 # Handoff for Dot, coding agents and maintainers
 
-1. Open [the queue](https://github.com/h55n/nimmee/issues). Verify you have private repo access. Read AGENTS.md and claim an unassigned issue before editing. A private repo does not automatically grant an agent access.
+1. Open [the queue](https://github.com/h55n/nimmee/issues). Verify write access or use a fork. Read AGENTS.md and claim an unassigned issue before editing. Public read access does not grant push permissions. Follow [the work map](docs/work-map.md).
 2. Clone h55n/nimmee in an isolated worktree. Run npm ci --ignore-scripts, npm test and npm run demo. No secrets are needed. Do not upload .env files or real conversation histories.
 3. Work in parallel on a single vertical slice per PR. The shared boundary is [contracts](docs/contracts.md). Coordinate contract changes through the integrator. The root lockfile is serialized during bootstrap.
 4. Start with a simulated local run from user input through a durable event stream and human approval to a verified receipt. In parallel, build the UI against fixtures, the native comparator and the cloud reservation tests. After the contract fixtures merge, connect clients, then add a sandboxed provider. See [delivery gates](docs/delivery.md).
