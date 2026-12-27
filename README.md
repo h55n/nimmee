@@ -11,10 +11,15 @@ Use Node.js 24 and npm 11. No account or keys required.
 ```sh
 npm ci --ignore-scripts
 npm test
+node scripts/test-focused.mjs
 npm run demo
 ```
 
-The demo chooses context within a token limit, estimates a sample model charge and shows both an admitted request and one blocked by the weekly limit. It performs no network calls. Tests include type checks and an acceptance catalog integrity check.
+The demo chooses context within a token limit, estimates a sample model charge and shows both an admitted request and one blocked by the weekly limit. It performs no network calls. The root test command runs strict type checks, the core suite and acceptance catalog integrity. The focused test gate lists and runs tracked Node test files in landed contract, connector, UI, local and native-context source trees; it includes native fixture type checks and local wire compatibility when those packages land. It does not rerun the root core tests. It ignores generated/dependency and asset directories, fails when a landed suite is empty, an established source/test pair is incomplete or a required contract is missing, and reports unlanded suites explicitly. Add new tests to Git and use `node scripts/test-focused.mjs --list` to inspect the test plan.
+
+Public GitHub CI runs both test commands under Node 24.24.0 on standard Linux, Windows and macOS runners with read-only access. On Ubuntu 24.04, the landed contract suite also requires an independent Draft 2020-12 JSON Schema comparison using the checked-in hash-locked Python 3.12 wheel requirements and checker. This uses a temporary venv, not the root package lock. Once those files land, reproduce it using a fresh local venv, `python -m pip --isolated install --require-hashes --only-binary=:all: --no-cache-dir --index-url https://pypi.org/simple -r packages/contracts/test/schema-requirements-linux.txt` and `python -B packages/contracts/test/schema-check.py`.
+
+These are offline tests, not proof of product acceptance, real provider integration, native Blood sandbox activation or a PostgreSQL rollout. Separate gated workflows and reviewed platform evidence remain necessary.
 
 ## System map
 
