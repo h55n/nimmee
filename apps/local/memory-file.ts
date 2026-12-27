@@ -78,7 +78,7 @@ async function readSnapshot(handle: FileHandle, size: number): Promise<Buffer> {
  * Inspect one regular file already opened and authorized by the broker.
  * Never open a path, grant access, close the caller's handle or change its offset.
  * A content digest is an exact-byte revision, not a file identity or grant.
- * Two bounded reads and stable stat checks detect observed concurrent changes.
+ * Three bounded reads and stable stat checks detect observed concurrent changes.
  * The result is a preview of an observed snapshot, not a lock against future or
  * adversarial concurrent writes. The authority must revalidate before apply.
  */
@@ -96,8 +96,13 @@ export async function inspectMemoryFile(handle: FileHandle, maxBytes: number): P
     const middle = await handle.stat({ bigint: true });
     if (!sameSnapshot(before, middle)) throw new MemoryPreviewError('changed');
     const second = await readSnapshot(handle, size);
+    const afterSecond = await handle.stat({ bigint: true });
+    if (!sameSnapshot(before, afterSecond) || !first.equals(second)) throw new MemoryPreviewError('changed');
+    // A same-size write after the second data read may not advance exposed
+    // timestamps while a reader is open. Independently compare the bytes again.
+    const final = await readSnapshot(handle, size);
     const after = await handle.stat({ bigint: true });
-    if (!sameSnapshot(before, after) || !first.equals(second)) throw new MemoryPreviewError('changed');
+    if (!sameSnapshot(before, after) || !first.equals(final)) throw new MemoryPreviewError('changed');
     return revision(first);
   } catch (error) {
     // Native error details can contain local paths. Never leak them or note text.
