@@ -3,9 +3,11 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import random
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -15,8 +17,19 @@ SHARE = os.environ.get("PG_SHAREDIR")  # only for a relocated, verified distribu
 AT = "2027-01-31T23:59:59.999Z"
 NEXT = "2027-02-01T00:00:00Z"
 LATER = "2027-02-08T00:00:00Z"
+REVIEWED = "2f27a689bdf95470831f48af2c899c0aaae9b77a"
 
-def run():
+
+def literal(s):
+    assert "\0" not in s
+    return "'" + s.replace("'", "''") + "'"
+
+
+def opaque(seed):
+    return "".join(chr(n) for n in random.Random(seed).sample(range(0x10000, 0x1FAFF), 256))
+
+
+def run(reviewed=False):
     if os.name == "posix" and os.geteuid() == 0:
         raise RuntimeError("Run as a non-root user.")
     for tool in ("initdb", "postgres", "psql"):
@@ -25,7 +38,7 @@ def run():
     with tempfile.TemporaryDirectory(prefix="nimmee-ledger-") as tmp:
         root = Path(tmp); data = root / "db"; sock = root / "s"; sock.mkdir(mode=0o700)
         env = {"PATH":str(BIN)+os.pathsep+os.defpath, "HOME":str(root), "LANG":"C", "LC_ALL":"C",
-               "PGHOST":str(sock), "PGPORT":"5432", "PGDATABASE":"postgres","PGUSER":"test_admin"}
+               "PGHOST":str(sock), "PGPORT":"5432", "PGDATABASE":"postgres","PGUSER":"test_admin","PGCLIENTENCODING":"UTF8"}
         init = [str(BIN/"initdb"),"-D",str(data),"--no-instructions","-U","test_admin","--auth-local=trust",
                 "--auth-host=reject","--locale=C","--encoding=UTF8","-c","shared_buffers=16MB","-c","max_connections=8"]
         if SHARE: init.extend(["-L",str(Path(SHARE).resolve())])
@@ -37,20 +50,27 @@ def run():
             server=subprocess.Popen(cmd,env=env,stderr=log,stdout=log)
             cli=[str(BIN/"psql"),"-X","-qAt","-v","ON_ERROR_STOP=1","-v","VERBOSITY=verbose"]
             def query(sql, err=None):
-                p=subprocess.run(cli+["-c",sql],env=env,capture_output=True,text=True,timeout=12)
+                p=subprocess.run(cli+["-c",sql],env=env,capture_output=True,encoding="utf-8",timeout=12)
                 if err:
                     assert p.returncode and err in p.stderr, (err,p.stderr,p.stdout)
                 else: assert p.returncode==0,p.stderr
                 return p.stdout.strip()
-            def tx(w,sql):
-                assert w.isascii() and w.isalnum()
-                return ("BEGIN ISOLATION LEVEL SERIALIZABLE; SET LOCAL ROLE ledger_worker; "
-                        f"SET LOCAL nimmee.workspace_id='{w}'; SET LOCAL statement_timeout='8s'; {sql}; COMMIT;")
-            def reserve(id,cost,at=AT,route="r",revision="v1",attempt=1):
-                return (f"SELECT nimmee_billing.reserve('{id}','run-{id}','step',{attempt},"
-                        f"'{route}','{revision}','synthetic','acct',{cost},'{at}')")
-            def settle(id,receipt,cost,at=NEXT,account="acct"):
-                return f"SELECT nimmee_billing.settle('{id}','synthetic','{account}','{receipt}',{cost},'{at}')"
+            def tx(w,sql,role="ledger_worker"):
+                assert role in ("ledger_worker","receipt_verifier")
+                return (f"BEGIN ISOLATION LEVEL SERIALIZABLE; SET LOCAL ROLE {role}; "
+                        f"SET LOCAL nimmee.workspace_id={literal(w)}; SET LOCAL statement_timeout='8s'; {sql}; COMMIT;")
+            def reserve(id,cost,at=AT,route="r",revision="v1",attempt=1,run_id=None,step="step",provider="synthetic",account="acct"):
+                a=", ".join(map(literal,(route,revision,provider,account)))
+                return (f"SELECT nimmee_billing.reserve({literal(id)},{literal('run-'+id if run_id is None else run_id)},"
+                        f"{literal(step)},{attempt},{a},{cost},{literal(at)})")
+            def bind(id,receipt,cost,provider="synthetic",account="acct"):
+                a=", ".join(map(literal,(id,provider,account,receipt)))
+                return f"SELECT nimmee_billing.bind_charge({a},{cost})"
+            def settle(id,receipt,cost,at=NEXT,account="acct",provider="synthetic"):
+                a=", ".join(map(literal,(id,provider,account,receipt)))
+                return f"SELECT nimmee_billing.settle({a},{cost},{literal(at)})"
+            def trusted(w,id,receipt,cost,provider="synthetic",account="acct"):
+                return query(tx(w,bind(id,receipt,cost,provider,account),"receipt_verifier"))
             def result(w,statement): return json.loads(query(tx(w,statement)))
             def denied(w,statement,error): return query(tx(w,statement),error)
             def wait_state(app, field, value):
@@ -58,21 +78,21 @@ def run():
                     if query(f"SELECT count(*) FROM pg_stat_activity WHERE application_name='{app}' AND {field}='{value}'")=="1": return
                     time.sleep(.025)
                 raise AssertionError(f"{app} never observed in {field}={value}")
-            def race(w,first,second):
-                def start(tag,sql):
-                    return subprocess.Popen(cli+["-c",tx(w,sql)],env={**env,"PGAPPNAME":tag},
-                        stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-                pa=start("ledger_race_first",first+"; SELECT pg_sleep(2.0)")
+            def race(w,first,second,other=None,role="ledger_worker"):
+                def start(tag,workspace,sql):
+                    return subprocess.Popen(cli+["-c",tx(workspace,sql,role)],env={**env,"PGAPPNAME":tag},
+                        stdout=subprocess.PIPE,stderr=subprocess.PIPE,encoding="utf-8")
+                pa=start("ledger_race_first",w,first+"; SELECT pg_sleep(2.0)")
                 pb=None
                 try:
                     wait_state("ledger_race_first","wait_event","PgSleep")
-                    pb=start("ledger_race_second",second)
+                    pb=start("ledger_race_second",w if other is None else other,second)
                     wait_state("ledger_race_second","wait_event_type","Lock")
                     oa,ea=pa.communicate(timeout=9); ob,eb=pb.communicate(timeout=9)
                     assert pa.returncode==0,ea
                     # A serialization abort has not committed anything. The caller retries the whole command.
                     assert pb.returncode!=0 and "40001" in eb,(ob,eb)
-                    return json.loads(oa.strip())
+                    return json.loads(oa.strip()) if oa.strip() else None
                 finally:
                     for p in (pa,pb):
                         if p and p.poll() is None:
@@ -89,20 +109,90 @@ def run():
                 assert query("SHOW shared_buffers")=="16MB" and query("SHOW jit")=="off"
                 assert query("SHOW unix_socket_permissions")=="0700"
                 print("PostgreSQL",query("SHOW server_version"),"private socket; TCP disabled",flush=True)
-                subprocess.run(cli+["-f",str(HERE/"001_usage.sql")],env=env,check=True,timeout=12)
+                if reviewed:
+                    source=subprocess.run(["git","show",f"{REVIEWED}:apps/api/billing/001_usage.sql"],cwd=HERE,
+                                          capture_output=True,check=True,timeout=12).stdout
+                    subprocess.run(cli,env=env,input=source,check=True,timeout=12)
+                else:
+                    subprocess.run(cli+["-f",str(HERE/"001_usage.sql")],env=env,check=True,timeout=12)
                 query("""CREATE ROLE ledger_worker NOLOGIN NOSUPERUSER NOBYPASSRLS;
                     GRANT USAGE ON SCHEMA nimmee_billing TO ledger_worker;
                     GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA nimmee_billing TO ledger_worker;
                     GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA nimmee_billing TO ledger_worker;
                     SET search_path=nimmee_billing,pg_catalog;
-                    INSERT INTO wallet(workspace_id) VALUES ('race'),('dupe'),('roll'),('prepaid'),('deny'),('risk'),('unknown'),('other'),('monthcap'),('invalid'),('abort');
+                    INSERT INTO wallet(workspace_id) VALUES ('race'),('dupe'),('roll'),('prepaid'),('deny'),('risk'),('unknown'),('other'),('monthcap'),('invalid'),('abort'),('collisiona'),('collisionb'),('differentacct'),('bench');
                     INSERT INTO allowance(workspace_id,kind,id,starts_at,ends_at,included_limit)
                     SELECT workspace_id,x.k,x.i,x.s::timestamptz,x.e::timestamptz,100 FROM wallet CROSS JOIN (VALUES
                      ('week','w1','2027-01-25T00:00:00Z','2027-02-01T00:00:00Z'),('week','w2','2027-02-01T00:00:00Z','2027-02-08T00:00:00Z'),('week','w3','2027-02-08T00:00:00Z','2027-02-15T00:00:00Z'),
                      ('month','m1','2027-01-01T00:00:00Z','2027-02-01T00:00:00Z'),('month','m2','2027-02-01T00:00:00Z','2027-03-01T00:00:00Z')) AS x(k,i,s,e);
-                    INSERT INTO rate SELECT workspace_id,'r','v1','synthetic','2027-01-01T00:00:00Z','2027-03-01T00:00:00Z' FROM wallet;
+                    INSERT INTO rate(workspace_id,route_id,revision,provider_id,starts_at,ends_at) SELECT workspace_id,'r','v1','synthetic','2027-01-01T00:00:00Z','2027-03-01T00:00:00Z' FROM wallet;
                     UPDATE wallet SET prepaid_balance=50,allow_prepaid=true WHERE workspace_id='prepaid';
                     UPDATE allowance SET prepaid_limit=30 WHERE workspace_id='prepaid' AND kind='month';""")
+                for w in ("collisiona","collisionb"):
+                    result(w,reserve("charge",20))
+                if reviewed:
+                    query("INSERT INTO nimmee_billing.wallet(workspace_id) VALUES ("+literal("😀"*100)+")","23514")
+                    assert result("collisiona",settle("charge","shared",12))["included"]=="12"
+                    assert result("collisionb",settle("charge","shared",12))["included"]=="12"
+                    print("RED reviewed head rejected a valid 100-code-point ID and settled the same physical charge twice",flush=True)
+                    return
+
+                query("""CREATE ROLE receipt_verifier NOLOGIN NOSUPERUSER NOBYPASSRLS;
+                    GRANT USAGE ON SCHEMA nimmee_billing TO receipt_verifier;
+                    GRANT SELECT ON nimmee_billing.usage_hold,nimmee_billing.charge_binding TO receipt_verifier;
+                    GRANT INSERT ON nimmee_billing.charge_binding TO receipt_verifier;
+                    GRANT EXECUTE ON FUNCTION nimmee_billing.require_context(),
+                        nimmee_billing.tuple_key(text,text,text),
+                        nimmee_billing.bind_charge(nimmee_billing.ident,nimmee_billing.ident,
+                            nimmee_billing.ident,nimmee_billing.ident,nimmee_billing.amount) TO receipt_verifier;
+                    REVOKE INSERT, UPDATE ON nimmee_billing.charge_binding FROM ledger_worker;
+                    REVOKE EXECUTE ON FUNCTION nimmee_billing.bind_charge(nimmee_billing.ident,nimmee_billing.ident,
+                            nimmee_billing.ident,nimmee_billing.ident,nimmee_billing.amount) FROM ledger_worker;""")
+                denied("collisionb",settle("charge","shared",12),"receipt_unbound")
+                denied("collisionb",bind("charge","shared",12),"42501")
+                query(tx("collisiona",settle("charge","shared",12),"receipt_verifier"),"42501")
+                query(tx("collisionb",bind("charge","shared",12,account="wrong"),"receipt_verifier"),"charge_binding_rejected")
+                race("collisiona",bind("charge","shared",12),bind("charge","shared",12),
+                     other="collisionb",role="receipt_verifier")
+                trusted("collisiona","charge","shared",12)
+                query(tx("collisiona",bind("charge","shared",13),"receipt_verifier"),"charge_binding_rejected")
+                query(tx("collisiona",bind("charge","replacement",12),"receipt_verifier"),"charge_binding_rejected")
+                query(tx("collisionb",bind("charge","shared",12),"receipt_verifier"),"charge_binding_rejected")
+                assert query(tx("collisionb","SELECT count(*) FROM nimmee_billing.charge_binding"))=="0"
+                denied("collisionb",settle("charge","shared",12),"receipt_unbound")
+                denied("collisionb",settle("charge","absent",12),"receipt_unbound")
+                denied("collisiona",settle("charge","shared",11),"receipt_unbound")
+                assert result("collisiona",settle("charge","shared",12))["included"]=="12"
+                assert result("collisiona",settle("charge","shared",12))["replay"]
+                assert query(tx("collisionb","SELECT state FROM nimmee_billing.usage_hold"))=="held"
+                assert query(tx("collisionb","SELECT count(*) FROM nimmee_billing.settlement"))=="0"
+                assert query(tx("collisionb","SELECT sum(included_held) FROM nimmee_billing.allowance"))=="40"
+                query("UPDATE nimmee_billing.charge_binding SET reported=13 WHERE workspace_id='collisiona'","immutable_ledger")
+                trusted("collisionb","charge","separate",12)
+                assert result("collisionb",settle("charge","separate",12))["included"]=="12"
+                result("differentacct",reserve("charge",20,account="separate-account"))
+                trusted("differentacct","charge","shared",12,account="separate-account")
+                assert result("differentacct",settle("charge","shared",12,account="separate-account"))["included"]=="12"
+                print("GREEN only a trusted, globally unique physical charge binding can settle its original tenant hold; collision race, account namespace and RLS verified",flush=True)
+
+                workspace,hold,run_id,step,route,revision,provider,account,receipt=map(opaque,range(9))
+                query("INSERT INTO nimmee_billing.wallet(workspace_id) VALUES ("+literal("😀"*100)+"),("+literal(workspace)+")")
+                query(f"""INSERT INTO nimmee_billing.allowance(workspace_id,kind,id,starts_at,ends_at,included_limit)
+                          SELECT {literal(workspace)},kind,id,starts_at,ends_at,100 FROM nimmee_billing.allowance
+                          WHERE workspace_id='other'; INSERT INTO nimmee_billing.rate(
+                              workspace_id,route_id,revision,provider_id,starts_at,ends_at)
+                          VALUES ({literal(workspace)},{literal(route)},{literal(revision)},{literal(provider)},
+                                 '2027-01-01T00:00:00Z','2027-03-01T00:00:00Z');""")
+                r=reserve(hold,7,route=route,revision=revision,run_id=run_id,step=step,provider=provider,account=account)
+                assert result(workspace,r)["id"]==hold and result(workspace,r)["replay"]
+                trusted(workspace,hold,receipt,5,provider,account)
+                t=settle(hold,receipt,5,provider=provider,account=account)
+                assert result(workspace,t)["included"]=="5" and result(workspace,t)["replay"]
+                assert query("SELECT char_length(U&'\\0085'::nimmee_billing.ident)")=="1"
+                for value in ("",hold+"a","x\x01","x\x1f","x\x7f"):
+                    query(f"SELECT {literal(value)}::nimmee_billing.ident","23514")
+                print("GREEN v1 accepts a 100-emoji workspace, 256-code-point four-byte IDs through allocation and receipt replay, and rejects overbound/control IDs",flush=True)
+
                 a=race("race",reserve("one",80),reserve("two",80));assert a["included"]=="80"
                 denied("race",reserve("two",80),"insufficient_funds")
                 assert query(tx("race","SELECT count(*) FROM nimmee_billing.dispatch_outbox"))=="1"
@@ -111,15 +201,17 @@ def run():
                 print("PASS competing reservations and duplicate key: lock wait, 40001, bounded replay; one outbox",flush=True)
                 assert result("roll",reserve("old",80))["included"]=="80"
                 assert result("roll",reserve("new",100,NEXT))["included"]=="100"
+                trusted("roll","old","receipt1",65)
                 assert result("roll",settle("old","receipt1",65))["included"]=="65"
                 assert query(tx("roll","SELECT id||':'||included_used||':'||included_held FROM nimmee_billing.allowance ORDER BY id")).splitlines()==[
                     "m1:65:0","m2:0:100","w1:65:0","w2:0:100","w3:0:0"]
-                result("monthcap",reserve("feb",100,NEXT));result("monthcap",settle("feb","feb-receipt",100))
+                result("monthcap",reserve("feb",100,NEXT));trusted("monthcap","feb","feb-receipt",100);result("monthcap",settle("feb","feb-receipt",100))
                 denied("monthcap",reserve("newweek",1,LATER),"insufficient_funds")
                 print("PASS exact UTC week/month edges; original-window settlement; no extra monthly allowance",flush=True)
                 denied("deny",reserve("paid",101),"insufficient_funds")
                 denied("prepaid",reserve("high",131),"insufficient_funds")
                 paid=result("prepaid",reserve("ok",125));assert (paid["included"],paid["prepaid"])==("100","25")
+                trusted("prepaid","ok","paid",112)
                 paid=result("prepaid",settle("ok","paid",112));assert (paid["included"],paid["prepaid"])==("100","12")
                 assert query(tx("prepaid","SELECT prepaid_balance||':'||prepaid_held FROM nimmee_billing.wallet"))=="38:0"
                 assert result("prepaid",settle("ok","paid",112))["replay"]
@@ -129,8 +221,9 @@ def run():
                 assert result("unknown",reserve("unknown",95))["state"]=="unknown"
                 denied("unknown",reserve("next",6),"insufficient_funds");denied("other",settle("unknown","r",0),"hold_not_found")
                 denied("unknown",settle("unknown","r",90,account="wrong"),"receipt_scope_mismatch")
+                trusted("unknown","unknown","r",90)
                 assert result("unknown",settle("unknown","r",90))["included"]=="90"
-                result("risk",reserve("bill",10));a=race("risk",settle("bill","billed",25),settle("bill","billed",25))
+                result("risk",reserve("bill",10));trusted("risk","bill","billed",25);a=race("risk",settle("bill","billed",25),settle("bill","billed",25))
                 assert (a["included"],a["operatorRisk"])==("10","15") and result("risk",settle("bill","billed",25))["replay"]
                 denied("risk",reserve("after",1),"route_quarantined")
                 denied("risk","UPDATE nimmee_billing.settlement SET reported=reported","immutable_ledger")
@@ -166,11 +259,31 @@ def run():
                 assert result("prepaid",settle("ok","paid",112))["replay"]
                 assert query(tx("prepaid","SELECT prepaid_balance||':'||prepaid_held FROM nimmee_billing.wallet"))=="38:0"
                 assert query(tx("prepaid","SELECT count(*) FROM nimmee_billing.dispatch_outbox"))=="1"
-                print("PASS missing and overlapping windows fail closed; receipt and balance survive database restart",flush=True)
+                assert result("collisiona",settle("charge","shared",12))["replay"]
+                assert query(tx("collisionb","SELECT count(*) FROM nimmee_billing.charge_binding WHERE receipt_id='shared'"))=="0"
+                print("PASS missing and overlapping windows fail closed; binding, receipt and balance survive database restart",flush=True)
+                elapsed=[]
+                for i in range(24):
+                    run_id=f"timed{i}"
+                    start=time.perf_counter()
+                    result("bench",reserve(run_id,1))
+                    trusted("bench",run_id,run_id,1)
+                    assert result("bench",settle(run_id,run_id,1))["included"]=="1"
+                    elapsed.append((time.perf_counter()-start)*1000)
+                elapsed.sort()
+                assert query(tx("bench","SELECT count(*) FROM nimmee_billing.settlement"))=="24"
+                print(f"BENCH 24 reserve-bind-settle triplets including three psql processes each; "
+                      f"p50={elapsed[11]:.3f}ms p95={elapsed[22]:.3f}ms",
+                      flush=True)
             finally:
                 if server.poll() is None:
                     server.send_signal(signal.SIGINT)
                     try: server.wait(timeout=6)
                     except subprocess.TimeoutExpired:
                         server.kill();server.wait()
-if __name__=="__main__": run()
+if __name__=="__main__":
+    if sys.argv[1:]==["--verify-reviewed-base"]:
+        run(reviewed=True)
+    elif sys.argv[1:]:
+        raise SystemExit("The only optional argument is --verify-reviewed-base")
+    run()
