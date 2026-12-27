@@ -1,0 +1,317 @@
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { JournalError, journalSchema, openDatabase, transaction } from './database.ts';
+import { digest, FakeNoteProvider, intentDigest } from './fake-provider.ts';
+import type { NoteIntent } from './fake-provider.ts';
+type Row = Record<string, unknown>;
+export interface AppendBody {
+    id: string;
+    parts: {
+        kind: 'text';
+        text: string;
+    }[];
+    mentions: string[];
+}
+export interface RunView {
+    id: string;
+    state: 'queued' | 'running' | 'waiting' | 'cancelled' | 'succeeded' | 'failed';
+    version: string;
+    approval?: {
+        id: string;
+        digest: string;
+        expiresAt: string;
+        status: string;
+        intent: NoteIntent;
+    };
+    effect: string;
+    receipt?: string;
+}
+export interface EventV1 {
+    v: 1;
+    id: string;
+    workspaceId: string;
+    epoch: string;
+    seq: string;
+    at: string;
+    type: string;
+    aggregate: {
+        kind: 'run';
+        id: string;
+        version: string;
+    };
+    causeId: string;
+    traceId: string;
+    data: Record<string, unknown>;
+}
+export interface Delta {
+    runId: string;
+    generation: string;
+    offset: string;
+    text: string;
+}
+export type FaultPoint = 'before_accept_commit' | 'after_prepare' | 'before_decision_commit' | 'after_decision_commit' | 'after_dispatch_intent' | 'after_provider_commit' | 'after_receipt';
+interface Hooks {
+    now?: () => number;
+    fault?: (p: FaultPoint) => void;
+}
+function ident(x: unknown): asserts x is string {
+    if (typeof x !== 'string' || !/^[-A-Za-z0-9_:.]{1,128}$/.test(x))
+        throw new JournalError('invalid_id');
+}
+function recordWith(v: unknown, keys: string[]): asserts v is Record<string, unknown> {
+    if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).length !== keys.length || keys.some(k => !Object.hasOwn(v, k)))
+        throw new JournalError('invalid_fields');
+}
+function appendBody(v: unknown): asserts v is AppendBody {
+    recordWith(v, ['id', 'parts', 'mentions']);
+    ident(v.id);
+    if (!Array.isArray(v.parts) || v.parts.length !== 1 || !Array.isArray(v.mentions) || v.mentions.length !== 1)
+        throw new JournalError('unsupported_fixture_shape');
+    recordWith(v.parts[0], ['kind', 'text']);
+    const p = v.parts[0];
+    if (p.kind !== 'text' || typeof p.text !== 'string' || !p.text.trim() || Buffer.byteLength(p.text) > 8192)
+        throw new JournalError('invalid_text');
+    ident(v.mentions[0]);
+}
+function natural(x: unknown): asserts x is string {
+    if (typeof x !== 'string' || !/^(0|[1-9][0-9]{0,15})$/.test(x) || !Number.isSafeInteger(Number(x)))
+        throw new JournalError('invalid_integer');
+}
+export class LocalJournal {
+    readonly #db: DatabaseSync;
+    readonly #workspace: string;
+    readonly #owner: string;
+    readonly #now: () => number;
+    readonly #fault: (p: FaultPoint) => void;
+    // workspace and owner are supplied by the trusted host, never by a mutation body.
+    constructor(file: string, workspace: string, owner: string, hooks: Hooks = {}) {
+        ident(workspace);
+        ident(owner);
+        this.#workspace = workspace;
+        this.#owner = owner;
+        this.#now = hooks.now ?? Date.now;
+        this.#fault = hooks.fault ?? (() => { });
+        this.#db = openDatabase(file, 0x4e4d4a31, journalSchema);
+        try {
+            transaction(this.#db, () => {
+                this.#db.prepare('INSERT OR IGNORE INTO binding VALUES(1,?,?)').run(workspace, owner);
+                const b = this.#db.prepare('SELECT workspace,owner FROM binding WHERE singleton=1').get();
+                if (b?.workspace !== workspace || b.owner !== owner)
+                    throw new JournalError('not_found');
+            });
+        }
+        catch (e) {
+            this.#db.close();
+            throw e;
+        }
+    }
+    close(): void { this.#db.close(); }
+    #row(id: string): Row {
+        ident(id);
+        const row = this.#db.prepare('SELECT * FROM run WHERE workspace=? AND id=?').get(this.#workspace, id);
+        if (!row)
+            throw new JournalError('not_found');
+        return row;
+    }
+    #intent(r: Row): NoteIntent {
+        return { accountId: 'demo-account', operation: 'demo.deliver', destination: String(r.target), payload: { text: String(r.payload) },
+            attachmentDigests: [], maxChargeMicroUsd: '0', preconditions: { resourceId: String(r.message), resourceVersion: '1' } };
+    }
+    #effectId(id: string, hash: string): string { return digest([this.#workspace, id, 'demo.deliver', hash]); }
+    effectPreview(id: string) {
+        const r = this.#row(id);
+        if (!r.approval_digest)
+            throw new JournalError('preview_unavailable');
+        const hash = String(r.approval_digest);
+        // This offline, single-owner fixture has fixed policy and grant revisions.
+        return { v: 1 as const, id: this.#effectId(id, hash), workspaceId: this.#workspace, runId: id,
+            grantRevision: '1', policyRevision: '1', intent: this.#intent(r), intentDigest: hash };
+    }
+    get(id: string): RunView {
+        const r = this.#row(id);
+        return { id: String(r.id), state: r.state as RunView['state'], version: String(r.version), effect: String(r.effect),
+            ...(r.approval_id ? { approval: { id: String(r.approval_id), digest: String(r.approval_digest), expiresAt: String(r.approval_expiry), status: String(r.approval), intent: this.#intent(r) } } : {}),
+            ...(r.provider_receipt ? { receipt: String(r.provider_receipt) } : {}) };
+    }
+    #event(r: Row, kind: string, cause: string, data: Record<string, unknown> = {}): void {
+        this.#db.prepare('INSERT INTO events(workspace,run_id,id,at,kind,version,cause,detail) VALUES(?,?,?,?,?,?,?,?)')
+            .run(this.#workspace, String(r.id), randomUUID(), new Date(this.#now()).toISOString(), kind, Number(r.version), cause, JSON.stringify(data));
+    }
+    #change(id: string, state: string, cause: string, detail: Record<string, unknown> = {}): Row {
+        this.#db.prepare('UPDATE run SET state=?,version=version+1 WHERE workspace=? AND id=?').run(state, this.#workspace, id);
+        const row = this.#row(id);
+        const data = state === 'queued' ? { taskId: id, agentId: String(row.agent), conversationId: String(row.conversation), ...detail } : detail;
+        this.#event(row, 'run.' + state, cause, data);
+        return row;
+    }
+    #command(route: string, key: string, hash: string, action: () => RunView): RunView {
+        ident(key);
+        return transaction(this.#db, () => {
+            const prior = this.#db.prepare('SELECT digest,result FROM command_receipt WHERE workspace=? AND subject=? AND route=? AND key=?').get(this.#workspace, this.#owner, route, key);
+            if (prior) {
+                if (prior.digest !== hash)
+                    throw new JournalError('key_reused');
+                return JSON.parse(String(prior.result)) as RunView;
+            }
+            const result = action();
+            this.#db.prepare('INSERT INTO command_receipt VALUES(?,?,?,?,?,?)').run(this.#workspace, this.#owner, route, key, hash, JSON.stringify(result));
+            return result;
+        });
+    }
+    create(conversation: string, key: string, body: unknown): RunView {
+        ident(conversation);
+        appendBody(body);
+        const hash = digest([conversation, body.id, body.parts[0].text, body.mentions]);
+        return this.#command('POST:conversation:' + conversation, key, hash, () => {
+            const prior = this.#db.prepare('SELECT id,body_hash FROM run WHERE workspace=? AND message=?').get(this.#workspace, body.id);
+            if (prior) {
+                if (prior.body_hash !== hash)
+                    throw new JournalError('message_reused');
+                return this.get(String(prior.id));
+            }
+            const id = randomUUID();
+            this.#db.prepare("INSERT INTO run(workspace,id,message,body_hash,conversation,agent,state,version,target,payload) VALUES(?,?,?,?,?,?,'queued',1,?,?)")
+                .run(this.#workspace, id, body.id, hash, conversation, body.mentions[0], conversation, body.parts[0].text);
+            this.#event(this.#row(id), 'run.queued', body.id, { taskId: id, agentId: body.mentions[0], conversationId: conversation });
+            this.#fault('before_accept_commit');
+            return this.get(id);
+        });
+    }
+    #version(row: Row, v: unknown): void { natural(v); if (String(row.version) !== v)
+        throw new JournalError('version_conflict'); }
+    decideCommand(id: string, key: string, version: string, approvalId: string, body: unknown): RunView {
+        recordWith(body, ['decision', 'intentDigest']);
+        if ((body.decision !== 'approve_once' && body.decision !== 'deny') || typeof body.intentDigest !== 'string')
+            throw new JournalError('invalid_decision');
+        return this.decide(id, key, version, approvalId, body.intentDigest, body.decision === 'approve_once');
+    }
+    decide(id: string, key: string, version: string, approvalId: string, expectedDigest: string, allow: boolean): RunView {
+        ident(id);
+        ident(approvalId);
+        natural(version);
+        if (typeof allow !== 'boolean' || typeof expectedDigest !== 'string' || !/^[0-9a-f]{64}$/.test(expectedDigest))
+            throw new JournalError('invalid_decision');
+        const result = this.#command('POST:approval:' + approvalId, key, digest([id, version, approvalId, expectedDigest, allow]), () => {
+            const r = this.#row(id);
+            this.#version(r, version);
+            if (r.state !== 'waiting' || r.approval !== 'pending' || r.approval_id !== approvalId || r.approval_digest !== expectedDigest || intentDigest(this.#intent(r)) !== expectedDigest)
+                throw new JournalError('intent_mismatch');
+            if (Date.parse(String(r.approval_expiry)) <= this.#now())
+                throw new JournalError('approval_expired');
+            this.#db.prepare('UPDATE run SET approval=? WHERE workspace=? AND id=?').run(allow ? 'approved' : 'denied', this.#workspace, id);
+            this.#change(id, allow ? 'queued' : 'cancelled', key, { decision: allow ? 'approved' : 'denied' });
+            this.#fault('before_decision_commit');
+            return this.get(id);
+        });
+        this.#fault('after_decision_commit');
+        return result;
+    }
+    cancel(id: string, key: string, version: string): RunView {
+        ident(id);
+        natural(version);
+        return this.#command('POST:cancel:' + id, key, digest([id, version]), () => {
+            const r = this.#row(id);
+            this.#version(r, version);
+            if (['cancelled', 'succeeded', 'failed'].includes(String(r.state)))
+                throw new JournalError('terminal_run');
+            this.#db.prepare("UPDATE run SET approval=CASE WHEN approval IN ('pending','approved') THEN 'revoked' ELSE approval END WHERE workspace=? AND id=?").run(this.#workspace, id);
+            if (r.state === 'running')
+                this.#change(id, 'cancelling', key);
+            this.#change(id, 'cancelled', key);
+            return this.get(id);
+        });
+    }
+    events(after = '0', limit = 128): EventV1[] {
+        natural(after);
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 256)
+            throw new JournalError('invalid_page');
+        return this.#db.prepare('SELECT * FROM events WHERE workspace=? AND seq>? ORDER BY seq LIMIT ?').all(this.#workspace, Number(after), limit).map(e => ({
+            v: 1, id: String(e.id), workspaceId: this.#workspace, epoch: '1', seq: String(e.seq), at: String(e.at), type: String(e.kind),
+            aggregate: { kind: 'run', id: String(e.run_id), version: String(e.version) }, causeId: String(e.cause), traceId: String(e.run_id), data: JSON.parse(String(e.detail)) as Record<string, unknown>
+        }));
+    }
+    // Bounded restart scan: a parked session must not starve an unrelated session.
+    // This only advances work whose approval or queued input is already durable.
+    resumePending(provider: FakeNoteProvider, limit = 32): RunView[] {
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 128)
+            throw new JournalError('invalid_page');
+        const ids = this.#db.prepare(`
+      SELECT r.id FROM run r WHERE r.workspace=? AND (
+        r.effect='dispatching' OR (r.state='queued' AND NOT EXISTS (
+          SELECT 1 FROM run ahead WHERE ahead.workspace=r.workspace
+          AND ahead.conversation=r.conversation AND ahead.agent=r.agent
+          AND ahead.state NOT IN ('succeeded','failed','cancelled') AND ahead.rowid<r.rowid)))
+      ORDER BY r.rowid LIMIT ?`).all(this.#workspace, limit);
+        return ids.map(r => this.advance(String(r.id), provider));
+    }
+    // Trusted local executor entry point. No polling loop, public listener or arbitrary action.
+    advance(id: string, provider: FakeNoteProvider, onDelta?: (d: Delta) => void): RunView {
+        const plan = transaction(this.#db, () => {
+            const r = this.#row(id);
+            if (r.state === 'queued' && r.approval === 'none') {
+                const head = this.#db.prepare("SELECT id FROM run WHERE workspace=? AND conversation=? AND agent=? AND state NOT IN ('succeeded','cancelled','failed') ORDER BY rowid LIMIT 1").get(this.#workspace, String(r.conversation), String(r.agent));
+                if (head?.id !== id)
+                    return 'none';
+                this.#db.prepare('UPDATE run SET generation=generation+1 WHERE workspace=? AND id=?').run(this.#workspace, id);
+                this.#change(id, 'running', 'fixture-worker');
+                const approvalId = randomUUID(), hash = intentDigest(this.#intent(r));
+                this.#db.prepare("UPDATE run SET approval='pending',approval_id=?,approval_digest=?,approval_expiry=? WHERE workspace=? AND id=?")
+                    .run(approvalId, hash, new Date(this.#now() + 300000).toISOString(), this.#workspace, id);
+                this.#change(id, 'waiting', 'fixture-worker', { reason: 'approval', approvalId });
+                return 'preview';
+            }
+            if (r.state === 'queued' && r.approval === 'approved') {
+                if (Date.parse(String(r.approval_expiry)) <= this.#now() || r.approval_digest !== intentDigest(this.#intent(r))) {
+                    this.#db.prepare("UPDATE run SET approval='revoked' WHERE workspace=? AND id=?").run(this.#workspace, id);
+                    this.#change(id, 'failed', 'fixture-worker', { reason: 'approval_invalid' });
+                    return 'none';
+                }
+                this.#db.prepare("UPDATE run SET approval='consumed',effect='dispatching',provider_id=? WHERE workspace=? AND id=?").run(provider.id, this.#workspace, id);
+                this.#change(id, 'running', 'fixture-worker', { effect: 'dispatching' });
+                return 'submit';
+            }
+            return r.effect === 'dispatching' ? 'reconcile' : 'none';
+        });
+        if (plan === 'preview') {
+            this.#fault('after_prepare');
+            // Transient progress only. The canonical approval and intent live in get().
+            for (const [n, text] of ['Preparing ', 'a local note.'].entries())
+                onDelta?.({ runId: id, generation: '1', offset: String(n), text });
+        }
+        if (plan === 'submit' || plan === 'reconcile') {
+            if (plan === 'submit')
+                this.#fault('after_dispatch_intent');
+            // The two databases are intentionally not atomic. Serialize a final cancellation
+            // check with simulated delivery; the independent provider enforces its effect key.
+            transaction(this.#db, () => {
+                const r = this.#row(id);
+                if (r.effect !== 'dispatching')
+                    return;
+                if (r.provider_id !== provider.id)
+                    throw new JournalError('wrong_provider');
+                const intent = this.#intent(r), hash = intentDigest(intent), effectKey = this.#effectId(id, hash);
+                if (r.approval !== 'consumed' || r.approval_digest !== hash)
+                    throw new JournalError('intent_mismatch');
+                let receipt = provider.lookup(effectKey, hash);
+                if (!receipt) {
+                    if (r.state === 'cancelled' || Date.parse(String(r.approval_expiry)) <= this.#now()) {
+                        this.#db.prepare("UPDATE run SET effect='none' WHERE workspace=? AND id=?").run(this.#workspace, id);
+                        if (r.state !== 'cancelled')
+                            this.#change(id, 'failed', 'fixture-worker', { reason: 'approval_expired' });
+                        return;
+                    }
+                    // Only this durable, idempotent fake provider can definitively report absence.
+                    receipt = provider.applyOnce(effectKey, intent);
+                    this.#fault('after_provider_commit');
+                }
+                this.#db.prepare("UPDATE run SET effect='applied',provider_receipt=? WHERE workspace=? AND id=?").run(receipt, this.#workspace, id);
+                if (r.state === 'cancelled')
+                    this.#event(r, 'effect.reconciled', 'fixture-worker', { receipt });
+                else
+                    this.#change(id, 'succeeded', 'fixture-worker', { receipt });
+            });
+            this.#fault('after_receipt');
+        }
+        return this.get(id);
+    }
+}
