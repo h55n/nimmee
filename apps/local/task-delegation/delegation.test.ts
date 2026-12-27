@@ -63,7 +63,7 @@ function fixture(overrides:Partial<Root>={}){
   return f;
 }
 
-function child(file:string,facts:Root,s:Scope,req:Request,p:Admission,mode:'normal'|'precommit'|'postcommit'){
+function child(file:string,facts:Root,s:Scope,req:Request,p:Admission,mode:'normal'|'precommit'|'postcommit',now=2000){
   const entry=new URL('./index.ts',import.meta.url).href,storage=new URL('./store.ts',import.meta.url).href;
   const script=`
     import {TaskDelegation} from ${JSON.stringify(entry)};
@@ -71,7 +71,7 @@ function child(file:string,facts:Root,s:Scope,req:Request,p:Admission,mode:'norm
     const facts=${JSON.stringify(facts)}, scope=${JSON.stringify(s)}, req=${JSON.stringify(req)},
       proof=${JSON.stringify(p)}, mode=${JSON.stringify(mode)};
     const service=new TaskDelegation(process.argv[1],{
-      currentRoot:()=>facts, admit:()=>proof, inspect:()=>true, clock:()=>2000,
+      currentRoot:()=>facts, admit:()=>proof, inspect:()=>true, clock:()=>${now},
     });
     if(mode==='precommit'){
       const write=DelegationDatabase.prototype.run;
@@ -280,5 +280,71 @@ test('malformed command cannot inject grants, device/provider fields, or change 
     f.state.facts={...f.state.facts,roomId:'another-room'};
     assert.throws(()=>f.service.registerRoot(a,rootId),/root_authority_changed/);
     assert.throws(()=>f.service.inspect(a,rootId,rootId),/root_authority_changed/);
+  }finally{f.cleanup();}
+});
+
+function storedCounts(file:string):number[]{
+  const db=new DatabaseSync(file);
+  try{
+    return [Number(db.prepare('SELECT count(*) AS n FROM plan').get()?.n),
+      Number(db.prepare('SELECT count(*) AS n FROM offer').get()?.n),
+      Number(db.prepare('SELECT count(*) AS n FROM receipt').get()?.n)];
+  }finally{db.close();}
+}
+
+test('authorized exact-root expiry survives a fresh process clock rollback without adding an offer or receipt',async()=>{
+  const f=fixture();
+  try{
+    f.service.registerRoot(a,rootId);
+    const req={...ask('deadline','agent-b'),deadlineMs:60_000},p=proof(f.state.facts,req,f.chains.get(rootId)!);
+    f.state.now=60_000;
+    assert.throws(()=>f.service.admit(a,req),/root_expired/);
+    assert.deepEqual(storedCounts(f.file),[1,0,0]);
+    const fresh=await child(f.file,f.state.facts,a,req,p,'normal',59_999);
+    assert.equal(fresh.code,0,fresh.stderr);
+    assert.deepEqual(JSON.parse(fresh.data),{error:'clock_regression'});
+    assert.deepEqual(storedCounts(f.file),[1,0,0]);
+  }finally{f.cleanup();}
+});
+
+test('authorized exact-parent expiry survives a fresh process clock rollback with the parent unchanged',async()=>{
+  const f=fixture();
+  try{
+    f.service.registerRoot(a,rootId);
+    const parent=f.admit(a,{...ask('parent','agent-b'),deadlineMs:5_000}),actorB=actor('agent-b');
+    const req={...ask('nested-deadline','agent-c',parent.childId),deadlineMs:5_000};
+    const p=proof(f.state.facts,req,f.chains.get(parent.childId)!);
+    f.state.now=5_000;
+    assert.throws(()=>f.service.admit(actorB,req),/plan_expired/);
+    assert.deepEqual(storedCounts(f.file),[2,1,1]);
+    const fresh=await child(f.file,f.state.facts,actorB,req,p,'normal',4_999);
+    assert.equal(fresh.code,0,fresh.stderr);
+    assert.deepEqual(JSON.parse(fresh.data),{error:'clock_regression'});
+    assert.deepEqual(storedCounts(f.file),[2,1,1]);
+  }finally{f.cleanup();}
+});
+
+test('receipt-free root expiry confirmation also persists the observation of an existing authorized anchor',()=>{
+  const f=fixture();
+  try{
+    f.service.registerRoot(a,rootId);
+    f.state.now=60_000;
+    assert.throws(()=>f.service.registerRoot(a,rootId),/root_expired/);
+    f.reopen();f.state.now=59_999;
+    assert.throws(()=>f.service.admit(a,{...ask('deadline','agent-b'),deadlineMs:60_000}),/clock_regression/);
+    assert.deepEqual(storedCounts(f.file),[1,0,0]);
+  }finally{f.cleanup();}
+});
+
+test('an unrelated actor cannot move the terminal clock floor on someone else’s anchor',()=>{
+  const f=fixture();
+  try{
+    f.service.registerRoot(a,rootId);
+    const req={...ask('must-be-owner','agent-b'),deadlineMs:60_000};
+    f.state.now=60_000;
+    assert.throws(()=>f.service.admit(actor('outsider'),req),/task_not_found/);
+    assert.deepEqual(storedCounts(f.file),[1,0,0]);
+    f.reopen();f.state.now=59_999;
+    assert.equal(f.service.admit(a,req).replay,false);
   }finally{f.cleanup();}
 });

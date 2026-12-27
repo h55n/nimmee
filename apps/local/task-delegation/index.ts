@@ -42,11 +42,15 @@ export class TaskDelegation{
 
   close():void{this.#db.close();}
 
-  #now(facts:Root,last:number):number{
+  #now(last:number):number{
     const current=instant(this.#clock());
     if(current<last)throw new Error('clock_regression');
-    if(current>=facts.deadlineMs)throw new Error('root_expired');
     return current;
+  }
+
+  #observeTerminal(facts:Root,current:number):void{
+    this.#db.run('UPDATE root_anchor SET last_ms=? WHERE workspace=? AND root=? AND last_ms<?',
+      current,facts.workspaceId,facts.rootId,current);
   }
 
   #root(s:Scope,rootId:string,purpose:RootPurpose):Anchor{
@@ -109,30 +113,37 @@ export class TaskDelegation{
 
   registerRoot(rawScope:Scope,rootId:string):PlanView{
     const s=checkedScope(rawScope);id(rootId);
-    return this.#db.write(()=>{
+    const result=this.#db.write(():PlanView|'root_expired'=>{
       const facts=root(this.#broker.currentRoot(s,rootId,'register'),s,rootId);
       if(s.actorId!==facts.requesterId && s.actorId!==facts.rootAgentId)throw new Error('task_not_found');
       const stored=this.#db.get('SELECT facts,last_ms FROM root_anchor WHERE workspace=? AND root=?',s.workspaceId,rootId);
-      const now=this.#now(facts,stored?instant(stored.last_ms):0);
-      if(stored){
-        if(!unchanged(facts,JSON.parse(text(stored.facts))))throw new Error('root_authority_changed');
-        return this.#result(facts,this.#find(facts,rootId));
+      if(stored && !unchanged(facts,JSON.parse(text(stored.facts))))throw new Error('root_authority_changed');
+      const now=this.#now(stored?instant(stored.last_ms):0);
+      if(now>=facts.deadlineMs){
+        if(stored)this.#observeTerminal(facts,now);
+        return 'root_expired';
       }
+      if(stored)return this.#result(facts,this.#find(facts,rootId));
       this.#db.run('INSERT INTO root_anchor VALUES (?,?,?,?,?)',s.workspaceId,rootId,JSON.stringify(facts),0,now);
       this.#db.run('INSERT INTO plan VALUES (?,?,?,?,?,?,?,?,?,?)',s.workspaceId,rootId,rootId,null,facts.rootAgentId,0,0,
         facts.deadlineMs,'',JSON.stringify(facts.allowedReads));
       return this.#result(facts,this.#find(facts,rootId));
     });
+    if(result==='root_expired')throw new Error(result);
+    return result;
   }
 
   admit(rawScope:Scope,input:unknown):Result{
     const s=checkedScope(rawScope),req=request(input);
-    return this.#db.write(()=>{
-      const {facts,accepted,last}=this.#root(s,req.rootId,'admit'),now=this.#now(facts,last);
+    const result=this.#db.write(():Result|'root_expired'|'plan_expired'=>{
+      const {facts,accepted,last}=this.#root(s,req.rootId,'admit');
       const parent=this.#find(facts,req.parentId);
       if(parent.agentId!==s.actorId)throw new Error('task_not_found');
-      const chain=this.#chain(facts,parent);
-      if(chain.some(plan=>now>=plan.deadlineMs))throw new Error('plan_expired');
+      const chain=this.#chain(facts,parent),now=this.#now(last);
+      if(now>=facts.deadlineMs || chain.some(plan=>now>=plan.deadlineMs)){
+        this.#observeTerminal(facts,now);
+        return now>=facts.deadlineMs?'root_expired':'plan_expired';
+      }
       const available=this.#proof(s,facts,chain,req,now);
       const key=[s.workspaceId,req.rootId,req.parentId,s.actorId,req.key] as const,signature=hash(req);
       const prior=this.#db.get('SELECT digest,child,parent_version FROM receipt WHERE workspace=? AND root=? AND parent=? AND actor=? AND key=?',...key);
@@ -155,12 +166,15 @@ export class TaskDelegation{
       this.#db.run('UPDATE root_anchor SET accepted=?,last_ms=? WHERE workspace=? AND root=?',accepted+1,now,s.workspaceId,req.rootId);
       return Object.freeze({childId,parentVersion,replay:false});
     });
+    if(typeof result==='string')throw new Error(result);
+    return result;
   }
 
   inspect(rawScope:Scope,rootId:string,planId:string):PlanView{
     const s=checkedScope(rawScope);id(rootId);id(planId);
     return this.#db.read(()=>{
-      const {facts,last}=this.#root(s,rootId,'inspect'),now=this.#now(facts,last);
+      const {facts,last}=this.#root(s,rootId,'inspect'),now=this.#now(last);
+      if(now>=facts.deadlineMs)throw new Error('root_expired');
       const plan=this.#find(facts,planId),parent=plan.parentId?this.#find(facts,plan.parentId):undefined;
       if(s.actorId!==facts.requesterId && s.actorId!==plan.agentId && s.actorId!==parent?.agentId)
         throw new Error('task_not_found');

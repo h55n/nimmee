@@ -9,7 +9,7 @@ The trusted synchronous host broker must provide the current authenticated works
 - Optional declared context is restricted to inert exact read tuples within every ancestor's ceiling. The merged predicate verifies the full current requester-to-recipient scope chain for each descriptor. It does not read the referenced data or grant later access.
 - `inspect` is private to an eligible original requester, immediate delegator or assignee with current broker approval. It inspects the internal plan only, not delivery or completion.
 
-A changed root authority blocks admission and inspection. No archived offer creates a new authority; future execution requires a separate current approval, lease, data policy and admission accounting. No role is permitted to use this interface as a substitute for shared task dispatch. No production rollout or existing database migration is performed. Keep the module disconnected and retain its private rows to roll back.
+A changed root authority blocks admission and inspection. An authorized expired registration/admission leaves only a terminal clock observation, so a fresh process cannot admit by rolling back past that deadline. Inspection does not write a clock or marker. No archived offer creates a new authority; future execution requires a separate current approval, lease, data policy and admission accounting. No role is permitted to use this interface as a substitute for shared task dispatch. No production rollout or existing database migration is performed. Keep the module disconnected and retain its private rows to roll back.
 
 Use only isolated synthetic fixture tests:
 
