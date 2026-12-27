@@ -1,0 +1,99 @@
+@derive(std.Json)
+pub struct Candidate {
+    id: str,
+    score: u64,
+    tokens: u64
+}
+
+@derive(std.Json)
+pub struct Request {
+    v: u64,
+    capacity: u64,
+    items: Vec<Candidate>
+}
+
+@derive(std.Json)
+pub struct Response {
+    v: u64,
+    ok: bool,
+    ids: Vec<str>
+}
+
+priv fn valid_id(id: str) -> bool {
+    if id.len() == 0 || id.len() > 96 { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+             (c >= 48 && c <= 57) || c == 45 || c == 95) { return false }
+    }
+    true
+}
+
+priv fn rejected() -> Response {
+    Response { v: 1, ok: false, ids: [] }
+}
+
+pub fn select(req: Request) -> Response {
+    let max = 2147483647u64
+    if req.v != 1 || req.capacity > max || req.items.len() > 4096 { return rejected() }
+    let seen = Set.new<str>()
+    for item in req.items {
+        if !valid_id(item.id) || item.score > max || item.tokens == 0 || item.tokens > max ||
+            seen.contains(item.id) { return rejected() }
+        seen.insert(item.id.clone())
+    }
+    let order = Vec.with_capacity<u64>(req.items.len())
+    for i in 0..req.items.len() { order.push(i) }
+    order.sort_by { a, b =>
+        let left = req.items[a]
+        let right = req.items[b]
+        match right.score.cmp(left.score) {
+            .Equal => left.id.cmp(right.id),
+            other => other
+        }
+    }
+    let capacity = req.capacity
+    let result = Vec.new<str>()
+    for i in order {
+        let item = req.items[i]
+        if item.tokens <= capacity {
+            result.push(item.id.clone())
+            capacity -= item.tokens
+        }
+    }
+    Response { v: 1, ok: true, ids: move result }
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    provide { std.sys.Host } {
+        let input = std.sys.Stdio.read_all_bytes(600000)?.to_str()?
+        let req = std.json.decode<Request>(input)?
+        let response = select(req)
+        std.sys.Stdio.write_out(std.json.encode(response))?
+    }
+}
+
+test "contract tie and oversize" {
+    let request = Request { v: 1, capacity: 4, items: [
+        Candidate { id: "b", score: 9, tokens: 3 },
+        Candidate { id: "a", score: 9, tokens: 5 },
+        Candidate { id: "c", score: 8, tokens: 1 }
+    ] }
+    let result = select(request)
+    assert result.ok
+    assert result.ids.len() == 2
+    assert result.ids[0] == "b"
+    assert result.ids[1] == "c"
+}
+
+test "duplicate and bad ID rejected" {
+    let request = Request { v: 1, capacity: 4, items: [
+        Candidate { id: "A", score: 9, tokens: 1 },
+        Candidate { id: "A", score: 1, tokens: 1 }
+    ] }
+    assert !select(request).ok
+    let invalid = Request { v: 1, capacity: 4, items: [
+        Candidate { id: "!", score: 1, tokens: 1 }
+    ] }
+    assert !select(invalid).ok
+}
