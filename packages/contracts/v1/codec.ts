@@ -63,8 +63,10 @@ export function choices<const T extends readonly string[]>(...values: T): Codec<
   return {schema:{enum:values},read(x) {return typeof x === "string" && values.includes(x) ? x : fail();}};
 }
 
-export const id = string(1,256,/^[^\u0000-\u001f\u007f]+$/u);
-export const ordinal = string(1,18,/^(?:0|[1-9][0-9]*)$/);
+const opaquePattern = /^[^\u0000-\u001f\u007f\uD800-\uDFFF]+(?![\s\S])/u;
+export const id = string(1,256,opaquePattern);
+export const cursor = string(1,512,opaquePattern);
+export const ordinal = string(1,18,/^(?:0|[1-9][0-9]*)(?![\s\S])/);
 export const hash = string(64,64,/^[a-f0-9]{64}$/);
 export const instant: Codec<string> = {
   schema:{type:"string",format:"date-time",pattern:"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"},

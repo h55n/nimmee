@@ -8,7 +8,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
         },
         "parts": {
           "type": "array",
@@ -39,7 +39,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 256,
-            "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+            "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
           },
           "minItems": 0,
           "maxItems": 128,
@@ -82,7 +82,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
         },
         "operation": {
           "const": "demo.deliver"
@@ -91,7 +91,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
         },
         "payload": {
           "type": "object",
@@ -123,7 +123,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 18,
-          "pattern": "^(?:0|[1-9][0-9]*)$"
+          "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
         },
         "preconditions": {
           "type": "object",
@@ -132,13 +132,13 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 256,
-              "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+              "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
             },
             "resourceVersion": {
               "type": "string",
               "minLength": 1,
               "maxLength": 18,
-              "pattern": "^(?:0|[1-9][0-9]*)$"
+              "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
             }
           },
           "required": [
@@ -169,31 +169,31 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
         },
         "workspaceId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
         },
         "runId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
         },
         "grantRevision": {
           "type": "string",
           "minLength": 1,
           "maxLength": 18,
-          "pattern": "^(?:0|[1-9][0-9]*)$"
+          "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
         },
         "policyRevision": {
           "type": "string",
           "minLength": 1,
           "maxLength": 18,
-          "pattern": "^(?:0|[1-9][0-9]*)$"
+          "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
         },
         "intent": {
           "type": "object",
@@ -202,7 +202,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 256,
-              "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+              "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
             },
             "operation": {
               "const": "demo.deliver"
@@ -211,7 +211,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 256,
-              "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+              "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
             },
             "payload": {
               "type": "object",
@@ -243,7 +243,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 18,
-              "pattern": "^(?:0|[1-9][0-9]*)$"
+              "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
             },
             "preconditions": {
               "type": "object",
@@ -252,13 +252,13 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 256,
-                  "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                  "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
                 },
                 "resourceVersion": {
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 18,
-                  "pattern": "^(?:0|[1-9][0-9]*)$"
+                  "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
                 }
               },
               "required": [
@@ -308,25 +308,25 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
         },
         "workspaceId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
         },
         "epoch": {
           "type": "string",
           "minLength": 1,
           "maxLength": 18,
-          "pattern": "^(?:0|[1-9][0-9]*)$"
+          "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
         },
         "seq": {
           "type": "string",
           "minLength": 1,
           "maxLength": 18,
-          "pattern": "^(?:0|[1-9][0-9]*)$"
+          "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
         },
         "at": {
           "type": "string",
@@ -346,13 +346,13 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 256,
-              "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+              "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
             },
             "version": {
               "type": "string",
               "minLength": 1,
               "maxLength": 18,
-              "pattern": "^(?:0|[1-9][0-9]*)$"
+              "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
             }
           },
           "required": [
@@ -366,13 +366,13 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
         },
         "traceId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
         },
         "data": {
           "type": "object",
@@ -381,19 +381,19 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 256,
-              "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+              "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
             },
             "agentId": {
               "type": "string",
               "minLength": 1,
               "maxLength": 256,
-              "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+              "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
             },
             "conversationId": {
               "type": "string",
               "minLength": 1,
               "maxLength": 256,
-              "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+              "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
             }
           },
           "required": [
@@ -429,25 +429,25 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
         },
         "epoch": {
           "type": "string",
           "minLength": 1,
           "maxLength": 18,
-          "pattern": "^(?:0|[1-9][0-9]*)$"
+          "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
         },
         "after": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 256,
-          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+          "maxLength": 512,
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
         },
         "nextCursor": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 256,
-          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+          "maxLength": 512,
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
         },
         "events": {
           "type": "array",
@@ -461,25 +461,25 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 256,
-                "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
               },
               "workspaceId": {
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 256,
-                "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
               },
               "epoch": {
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 18,
-                "pattern": "^(?:0|[1-9][0-9]*)$"
+                "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
               },
               "seq": {
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 18,
-                "pattern": "^(?:0|[1-9][0-9]*)$"
+                "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
               },
               "at": {
                 "type": "string",
@@ -499,13 +499,13 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 256,
-                    "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                    "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
                   },
                   "version": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 18,
-                    "pattern": "^(?:0|[1-9][0-9]*)$"
+                    "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
                   }
                 },
                 "required": [
@@ -519,13 +519,13 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 256,
-                "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
               },
               "traceId": {
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 256,
-                "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
               },
               "data": {
                 "type": "object",
@@ -534,19 +534,19 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 256,
-                    "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                    "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
                   },
                   "agentId": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 256,
-                    "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                    "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
                   },
                   "conversationId": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 256,
-                    "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                    "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
                   }
                 },
                 "required": [

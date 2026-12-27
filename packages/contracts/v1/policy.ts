@@ -23,7 +23,7 @@ function scoped(a:Authority,routeWorkspace:string,visible:boolean) {
 /** Call after authentication and inside the same transaction that commits the command. */
 export async function checkMutation<T>(a:Authority, routeVersion:number, routeWorkspace:string,
     access:{visible:boolean;mayMutate:boolean}, m:Mutation, prior:Receipt<T>|undefined,
-    currentVersion?:string): Promise<MutationCheck<T>> {
+    currentVersion?:string, pending?:DecisionAuthority): Promise<MutationCheck<T>> {
   scoped(a,routeWorkspace,access.visible);
   if (access.mayMutate !== true) return fail("forbidden",403);
   if (routeVersion !== 1) return fail("unsupported_version");
@@ -39,28 +39,44 @@ export async function checkMutation<T>(a:Authority, routeVersion:number, routeWo
     if (prior.digest!==fingerprint) return fail("key_reused",409);
     return {kind:"replay",result:prior.result};
   }
-  if (m.kind==="decision" && match!==ordinal.read(currentVersion)) return fail("version_conflict",412);
+  if (m.kind==="decision") {
+    if(match!==ordinal.read(currentVersion)) return fail("version_conflict",412);
+    if(!pending) return fail("preview_required",409);
+    const {preview,grant,now,effect}=pending;
+    if(preview.approvalId!==resourceId || preview.version!==match || preview.intentDigest!==(body as Decision).intentDigest)
+      return fail("preview_changed",409);
+    await checkPreviewBinding(a,now,grant,preview,effect,"pending");
+  }
   return {kind:"apply",scope,digest:fingerprint,body};
 }
 
-export type Grant = Readonly<{workspaceId:string;subjectId:string;runId:string;accountId:string;operation:"demo.deliver";
+export type Grant = Readonly<{workspaceId:string;subjectId:string;epoch:string;grantRef:string;runId:string;accountId:string;operation:"demo.deliver";
   destination:string;revision:string;policyRevision:string;expiresAt:string;revoked:boolean}>;
-export type Preview = Readonly<{workspaceId:string;subjectId:string;effectId:string;runId:string;intentDigest:string;
+export type Preview = Readonly<{workspaceId:string;subjectId:string;epoch:string;authorizationRevision:string;approvalId:string;version:string;grantRef:string;effectId:string;runId:string;intentDigest:string;
   grantRevision:string;policyRevision:string;expiresAt:string;status:"approved_once"|"pending"|"denied"|"consumed"}>;
-/** Validate an already approved preview. No provider, mutation, lease or financial reservation here. */
-export async function checkApprovalBinding(a:Authority, now:string, granted:Grant, approved:Preview,
-    rawEffect:unknown): Promise<Effect> {
+export type DecisionAuthority=Readonly<{now:string;grant:Grant;preview:Preview;effect:unknown}>;
+/** Check private current grant identity and preview; the host owns their atomic lookup and consumption. */
+async function checkPreviewBinding(a:Authority, now:string, granted:Grant, approved:Preview,
+    rawEffect:unknown, expectedStatus:"approved_once"|"pending"):Promise<Effect> {
   const e=parseVersioned(v1.effect,rawEffect), t=instant.read(now);
   scoped(a,e.workspaceId,true);
   if (granted.workspaceId!==a.workspaceId || approved.workspaceId!==a.workspaceId) return fail("not_found",404);
-  if (granted.subjectId!==a.subjectId || approved.subjectId!==a.subjectId || granted.revoked!==false ||
+  id.read(granted.grantRef);id.read(approved.grantRef);id.read(approved.approvalId);ordinal.read(approved.version);
+  if (granted.epoch!==a.epoch || approved.epoch!==a.epoch || approved.authorizationRevision!==a.authorizationRevision ||
+      granted.grantRef!==approved.grantRef ||
+      granted.subjectId!==a.subjectId || approved.subjectId!==a.subjectId || granted.revoked!==false ||
       granted.operation!==e.intent.operation || granted.accountId!==e.intent.accountId ||
       granted.destination!==e.intent.destination || granted.runId!==e.runId || approved.runId!==e.runId ||
       granted.revision!==e.grantRevision || approved.grantRevision!==e.grantRevision ||
       granted.policyRevision!==e.policyRevision || approved.policyRevision!==e.policyRevision ||
-      approved.effectId!==e.id || approved.status!=="approved_once") return fail("forbidden",403);
+      approved.effectId!==e.id || approved.status!==expectedStatus) return fail("forbidden",403);
   if (instant.read(granted.expiresAt)<=t || instant.read(approved.expiresAt)<=t) return fail("expired",403);
   if (hash.read(approved.intentDigest)!==e.intentDigest || await intentDigest(e.intent)!==e.intentDigest)
     return fail("intent_changed",409);
   return e;
+}
+
+/** Validate an already approved preview. No provider, mutation, lease or financial reservation here. */
+export function checkApprovalBinding(a:Authority,now:string,grant:Grant,preview:Preview,effect:unknown):Promise<Effect> {
+  return checkPreviewBinding(a,now,grant,preview,effect,"approved_once");
 }

@@ -1,4 +1,4 @@
-import { fail, id, ordinal } from "./codec.ts";
+import { cursor, fail, ordinal } from "./codec.ts";
 import { type Authority } from "./policy.ts";
 import { type Event, parseVersioned, v1 } from "./wire.ts";
 
@@ -11,12 +11,12 @@ export function seenEvent(event:Event): SeenEvent {
   return {seq:decoded.seq,canonical:JSON.stringify(decoded)};
 }
 /** Caller commits events and next checkpoint atomically; only an authenticated feed can supply pages. */
-export function planReplay(a:Authority, saved:Checkpoint, raw:unknown,
+export function decodeReplayPage(a:Authority, saved:Checkpoint, raw:unknown,
     lookup:(eventId:string)=>SeenEvent|undefined): {events:Event[];next:Checkpoint} {
   if (a.workspaceId!==saved.workspaceId || a.subjectId!==saved.subjectId ||
       a.epoch!==saved.epoch || a.authorizationRevision!==saved.authorizationRevision) return fail("snapshot_required",410);
   const page=parseVersioned(v1.page,raw);
-  if(page.workspaceId!==a.workspaceId || page.epoch!==a.epoch || page.after!==id.read(saved.cursor))
+  if(page.workspaceId!==a.workspaceId || page.epoch!==a.epoch || page.after!==cursor.read(saved.cursor))
     return fail("snapshot_required",410);
   let last=BigInt(ordinal.read(saved.lastVisibleSeq));
   const events:Event[]=[], pageSeen=new Map<string,SeenEvent>();
@@ -36,4 +36,27 @@ export function planReplay(a:Authority, saved:Checkpoint, raw:unknown,
   }
   if(events.length>0 && page.nextCursor===saved.cursor) return fail("cursor_stalled",409);
   return {events,next:{...saved,cursor:page.nextCursor,lastVisibleSeq:last.toString()}};
+}
+
+export type ProjectionPlan =
+  | {kind:"apply";events:Event[];seen:Event[];next:Checkpoint}
+  | {kind:"refresh_required";resource:{kind:"run";id:string};expectedVersion:string;observedVersion:string};
+
+/** Decode against the authorized feed then independently plan aggregate application.
+ * Missing versions require resource refresh before any events, seen identities or checkpoint commit.
+ */
+export function planProjection(a:Authority,saved:Checkpoint,raw:unknown,
+    lookup:(eventId:string)=>SeenEvent|undefined, lookupVersion:(resource:{kind:"run";id:string})=>string|undefined):ProjectionPlan {
+  const decoded=decodeReplayPage(a,saved,raw,lookup), events:Event[]=[];
+  const versions=new Map<string,bigint>();
+  for(const event of decoded.events){
+    const {id,kind}=event.aggregate;
+    const version=BigInt(ordinal.read(event.aggregate.version));
+    if(version===0n) return fail("invalid_aggregate_version",409);
+    const current=versions.get(id)??BigInt(ordinal.read(lookupVersion({kind,id})??"0"));
+    if(version<=current) continue;
+    if(version!==current+1n)return {kind:"refresh_required",resource:{kind,id},expectedVersion:(current+1n).toString(),observedVersion:version.toString()};
+    versions.set(id,version);events.push(event);
+  }
+  return {kind:"apply",events,seen:decoded.events,next:decoded.next};
 }

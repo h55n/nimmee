@@ -15,7 +15,15 @@ test("a committed decision replays once after reopening a disposable SQLite stor
     db=new DatabaseSync(path);
     db.exec("CREATE TABLE receipts (scope TEXT PRIMARY KEY, body TEXT NOT NULL); CREATE TABLE decisions (slot TEXT PRIMARY KEY, version INTEGER NOT NULL); INSERT INTO decisions VALUES ('ap1', 7)");
     const a={workspaceId:"w1",subjectId:"p1",epoch:"1",authorizationRevision:"1"};
-    const body=JSON.parse(readFileSync(new URL("../v1/examples.json",import.meta.url),"utf8")).decision;
+    const examples=JSON.parse(readFileSync(new URL("../v1/examples.json",import.meta.url),"utf8"));
+    const body=examples.decision, effect=examples.effect;
+    const now="2026-06-12T08:00:00.000Z", expiresAt="2026-06-12T08:01:00.000Z";
+    const grant={workspaceId:a.workspaceId,subjectId:a.subjectId,epoch:a.epoch,grantRef:"grant-a",runId:effect.runId,accountId:effect.intent.accountId,
+      operation:"demo.deliver" as const,destination:effect.intent.destination,revision:effect.grantRevision,policyRevision:effect.policyRevision,expiresAt,revoked:false};
+    const preview={workspaceId:a.workspaceId,subjectId:a.subjectId,epoch:a.epoch,authorizationRevision:a.authorizationRevision,approvalId:"ap1",version:"7",
+      grantRef:grant.grantRef,effectId:effect.id,runId:effect.runId,intentDigest:effect.intentDigest,grantRevision:effect.grantRevision,
+      policyRevision:effect.policyRevision,expiresAt,status:"pending" as const};
+    const pending={now,grant,preview,effect};
     const base={kind:"decision" as const,resourceId:"ap1",key:"request-1",ifMatch:"7",body};
     const scope=[a.workspaceId,a.subjectId,a.epoch,base.kind,base.resourceId,base.key].join("/");
     async function submit(m: typeof base, allowed=true) {
@@ -25,7 +33,7 @@ test("a committed decision replays once after reopening a disposable SQLite stor
         const row=store.prepare("SELECT body FROM receipts WHERE scope=?").get(scope);
         const prior:Receipt<string>|undefined=row?JSON.parse(String(row.body)):undefined;
         const current=store.prepare("SELECT version FROM decisions WHERE slot=?").get(m.resourceId);
-        const result=await checkMutation(a,1,"w1",{visible:true,mayMutate:allowed},m,prior,String(current?.version));
+        const result=await checkMutation(a,1,"w1",{visible:true,mayMutate:allowed},m,prior,String(current?.version),pending);
         if(result.kind==="apply") {
           assert.equal(store.prepare("UPDATE decisions SET version=version+1 WHERE slot=? AND version=?").run(m.resourceId,Number(m.ifMatch)).changes,1);
           const receipt:Receipt<string>={scope:result.scope,digest:result.digest,result:"decision persisted"};
