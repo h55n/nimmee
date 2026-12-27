@@ -1,3 +1,5 @@
+namespace nimmee_context
+
 @derive(std.Json)
 pub struct Candidate {
     id: str,

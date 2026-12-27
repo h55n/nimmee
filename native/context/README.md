@@ -43,3 +43,7 @@ node native/context/verify-native.ts /absolute/private/path/selector <approved-s
 ```
 
 The verifier fails if any actual native call falls back. It compares seven valid and seven invalid fixtures, including maximum bounds. Benchmark mode reports five end-to-end cold subprocess+shadow checks and TypeScript timings. It does not infer a warm native speedup from process timings. The default runtime remains TypeScript unless Codex reviews measured evidence and approves activation. No release binary, production network, auth, crypto or authority is part of this prototype.
+
+## Issue-specific CI
+
+PR #9's public standard Ubuntu runner uses the exact official Blood archive and preinstalled Clang 18.1.3, whose version and executable digest it records. No compiler package installation or downloaded installer is necessary. This is independent of the preserved local Debian toolchain plan. The workflow checks compiler and kernel tests first, then exercises the real launcher with a harmless C fixture checking access to a synthetic host file, root write, an active host loopback listener, a synthetic environment variable and a wrong digest. The actual parity/benchmark step starts only if that gate passes. A skipped or failed step does not certify the runtime; no direct execution fallback is allowed.
