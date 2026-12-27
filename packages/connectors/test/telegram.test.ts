@@ -11,15 +11,20 @@ function setup() {
   const codec = new FixtureRelayCodec()
   let now = Date.UTC(2026, 0, 1), counter = 0
   const relay = new FixtureTelegramRelay(authority, codec, () => now)
-  relay.addInstallation('owner-a', 'ia')
-  relay.addInstallation('owner-b', 'ib')
-  const event = (text: string, overrides: Record<string, unknown> = {}) => codec.encode({
+  relay.addInstallation('owner-a', 'ia', 'host-a')
+  relay.addInstallation('owner-b', 'ib', 'host-b')
+  const packet = (text: string, overrides: Record<string, unknown> = {}) => relay.capture({
     eventId: String(++counter), chatId: '101', senderId: '101', kind: 'private', topicId: null,
     canManageChat: false, text, ...overrides
   })
+  const event = (text: string, overrides: Record<string, unknown> = {}) => {
+    const captured = packet(text, overrides)
+    assert.ok(captured)
+    return captured
+  }
   const receive = (text: string, overrides: Record<string, unknown> = {}) => {
-    const { body, proof } = event(text, overrides)
-    return relay.receive(body, proof)
+    const captured = packet(text, overrides)
+    return captured ? relay.receive(captured.body, captured.proof) : { kind: 'rejected' } as const
   }
   return { authority, codec, relay, event, receive, advance: (ms: number) => { now += ms } }
 }
@@ -110,10 +115,11 @@ test('reissued duplicate pairing value cannot reactivate a consumed code', () =>
   authority.register('owner', { workspaceId: 'w', subjectId: 'o', role: 'owner' })
   const codec = new FixtureRelayCodec()
   const relay = new FixtureTelegramRelay(authority, codec, () => 0, () => 'nimmee_' + 'x'.repeat(22))
-  relay.addInstallation('owner', 'i')
+  relay.addInstallation('owner', 'i', 'host')
   const { code } = relay.issuePairing('owner', 'i', 'private')
-  const { body, proof } = codec.encode({ eventId: '1', chatId: '100', senderId: '100',
+  const captured = relay.capture({ eventId: '1', chatId: '100', senderId: '100',
     kind: 'private', topicId: null, canManageChat: false, text: '/start ' + code })
-  assert.equal(relay.receive(body, proof).kind, 'linked')
+  assert.ok(captured)
+  assert.equal(relay.receive(captured.body, captured.proof).kind, 'linked')
   assert.throws(() => relay.issuePairing('owner', 'i', 'private'), /collision/)
 })
