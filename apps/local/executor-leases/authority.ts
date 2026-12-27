@@ -63,17 +63,22 @@ export class LeaseAuthority {
 
   constructor(db:DatabaseSync, authorityClock:()=>number) {
     this.#db=db;this.#now=authorityClock;
-    db.exec("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=3000;");
+    need(db.prepare("PRAGMA database_list").all().every(x=>x.name==="main"),"private_database_required");
     this.#tx(() => {
-      const aid=db.prepare("PRAGMA application_id").get()?.application_id;
-      const version=db.prepare("PRAGMA user_version").get()?.user_version;
-      if (aid===application && version===1) return;
-      const tables=db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").get()?.n;
-      need(aid===0&&version===0&&tables===0,"incompatible_database");
+      const aid=db.prepare("PRAGMA main.application_id").get()?.application_id;
+      const version=db.prepare("PRAGMA main.user_version").get()?.user_version;
+      const objects=db.prepare("SELECT name,sql FROM main.sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name").all();
+      if(aid===application&&version===1){
+        const expected=schema.split(";").map(x=>x.trim()).filter(x=>x.startsWith("CREATE ")).sort();
+        const actual=objects.map(x=>x.sql).sort();
+        need(actual.length===expected.length&&actual.every((x,i)=>x===expected[i]),"incompatible_database");
+        return;
+      }
+      need(aid===0&&version===0&&objects.length===0,"incompatible_database");
       db.exec(schema);
-      db.exec("PRAGMA application_id="+application+"; PRAGMA user_version=1");
+      db.exec("PRAGMA main.application_id="+application+"; PRAGMA main.user_version=1");
     });
-    db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
+    db.exec("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=3000; PRAGMA main.journal_mode=WAL; PRAGMA main.synchronous=FULL;");
   }
 
   #tx<T>(fn:()=>T):T {

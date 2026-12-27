@@ -122,6 +122,29 @@ test("malformed inputs and incompatible pre-existing database fail closed",t=>{
     assert.ok(other.prepare("SELECT * FROM foreign_data").all().length===0);
   }finally{other.close();}
 });
+test("a legal foreign table beginning sqlite without underscore is never initialized over",()=>{
+  const db=new DatabaseSync(":memory:");
+  try {
+    db.exec("CREATE TABLE sqliteMetadata(label TEXT NOT NULL); INSERT INTO sqliteMetadata VALUES('synthetic-preserve');");
+    assert.throws(()=>new LeaseAuthority(db,()=>100),/incompatible_database/);
+    assert.equal(db.prepare("SELECT label FROM sqliteMetadata").get()?.label,"synthetic-preserve");
+    assert.equal(db.prepare("PRAGMA application_id").get()?.application_id,0);
+    assert.equal(db.prepare("PRAGMA user_version").get()?.user_version,0);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type='table'").get()?.n,1);
+  } finally {db.close();}
+});
+test("foreign attached database, namesake schema, or added object on reopening are not an owned database",()=>{
+  const db=new DatabaseSync(":memory:");
+  try {
+    db.exec("ATTACH ':memory:' AS foreign_store");
+    assert.throws(()=>new LeaseAuthority(db,()=>100),/private_database_required/);
+    db.exec("DETACH foreign_store");
+    new LeaseAuthority(db,()=>100);
+    db.exec("CREATE TABLE extra(label TEXT); INSERT INTO extra VALUES('synthetic-preserve')");
+    assert.throws(()=>new LeaseAuthority(db,()=>100),/incompatible_database/);
+    assert.equal(db.prepare("SELECT label FROM extra").get()?.label,"synthetic-preserve");
+  } finally {db.close();}
+});
 function runChild(path:string,id:string):Promise<{ok:boolean;lease?:Lease;reason?:string}> {
   return new Promise((resolve,reject)=>{
     const proc=spawn(process.execPath,[child,path,id,"claim"],{stdio:["ignore","pipe","pipe"]});
