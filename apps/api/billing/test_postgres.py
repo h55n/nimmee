@@ -1,0 +1,176 @@
+"""Disposable PostgreSQL integration check. Never accepts an existing database URL/host."""
+from __future__ import annotations
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+BIN = Path(os.environ.get("PG_BINDIR", Path(shutil.which("initdb") or "/missing/initdb").parent)).resolve()
+SHARE = os.environ.get("PG_SHAREDIR")  # only for a relocated, verified distribution
+AT = "2027-01-31T23:59:59.999Z"
+NEXT = "2027-02-01T00:00:00Z"
+LATER = "2027-02-08T00:00:00Z"
+
+def run():
+    if os.name == "posix" and os.geteuid() == 0:
+        raise RuntimeError("Run as a non-root user.")
+    for tool in ("initdb", "postgres", "psql"):
+        if not (BIN / tool).is_file():
+            raise RuntimeError("Set PG_BINDIR to a verified PostgreSQL installation with initdb, postgres and psql.")
+    with tempfile.TemporaryDirectory(prefix="nimmee-ledger-") as tmp:
+        root = Path(tmp); data = root / "db"; sock = root / "s"; sock.mkdir(mode=0o700)
+        env = {"PATH":str(BIN)+os.pathsep+os.defpath, "HOME":str(root), "LANG":"C", "LC_ALL":"C",
+               "PGHOST":str(sock), "PGPORT":"5432", "PGDATABASE":"postgres","PGUSER":"test_admin"}
+        init = [str(BIN/"initdb"),"-D",str(data),"--no-instructions","-U","test_admin","--auth-local=trust",
+                "--auth-host=reject","--locale=C","--encoding=UTF8","-c","shared_buffers=16MB","-c","max_connections=8"]
+        if SHARE: init.extend(["-L",str(Path(SHARE).resolve())])
+        subprocess.run(init, env=env, stdout=subprocess.DEVNULL, check=True, timeout=25)
+        cmd=[str(BIN/"postgres"),"-D",str(data),"-k",str(sock),"-c","listen_addresses=","-c","shared_buffers=16MB",
+             "-c","work_mem=1MB","-c","max_connections=8","-c","autovacuum=off","-c","jit=off",
+             "-c","unix_socket_permissions=0700","-c","timezone=UTC","-c","logging_collector=off"]
+        with (root/"server.log").open("w") as log:
+            server=subprocess.Popen(cmd,env=env,stderr=log,stdout=log)
+            cli=[str(BIN/"psql"),"-X","-qAt","-v","ON_ERROR_STOP=1","-v","VERBOSITY=verbose"]
+            def query(sql, err=None):
+                p=subprocess.run(cli+["-c",sql],env=env,capture_output=True,text=True,timeout=12)
+                if err:
+                    assert p.returncode and err in p.stderr, (err,p.stderr,p.stdout)
+                else: assert p.returncode==0,p.stderr
+                return p.stdout.strip()
+            def tx(w,sql):
+                assert w.isascii() and w.isalnum()
+                return ("BEGIN ISOLATION LEVEL SERIALIZABLE; SET LOCAL ROLE ledger_worker; "
+                        f"SET LOCAL nimmee.workspace_id='{w}'; SET LOCAL statement_timeout='8s'; {sql}; COMMIT;")
+            def reserve(id,cost,at=AT,route="r",revision="v1",attempt=1):
+                return (f"SELECT nimmee_billing.reserve('{id}','run-{id}','step',{attempt},"
+                        f"'{route}','{revision}','synthetic','acct',{cost},'{at}')")
+            def settle(id,receipt,cost,at=NEXT,account="acct"):
+                return f"SELECT nimmee_billing.settle('{id}','synthetic','{account}','{receipt}',{cost},'{at}')"
+            def result(w,statement): return json.loads(query(tx(w,statement)))
+            def denied(w,statement,error): return query(tx(w,statement),error)
+            def wait_state(app, field, value):
+                for _ in range(70):
+                    if query(f"SELECT count(*) FROM pg_stat_activity WHERE application_name='{app}' AND {field}='{value}'")=="1": return
+                    time.sleep(.025)
+                raise AssertionError(f"{app} never observed in {field}={value}")
+            def race(w,first,second):
+                def start(tag,sql):
+                    return subprocess.Popen(cli+["-c",tx(w,sql)],env={**env,"PGAPPNAME":tag},
+                        stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                pa=start("ledger_race_first",first+"; SELECT pg_sleep(2.0)")
+                pb=None
+                try:
+                    wait_state("ledger_race_first","wait_event","PgSleep")
+                    pb=start("ledger_race_second",second)
+                    wait_state("ledger_race_second","wait_event_type","Lock")
+                    oa,ea=pa.communicate(timeout=9); ob,eb=pb.communicate(timeout=9)
+                    assert pa.returncode==0,ea
+                    # A serialization abort has not committed anything. The caller retries the whole command.
+                    assert pb.returncode!=0 and "40001" in eb,(ob,eb)
+                    return json.loads(oa.strip())
+                finally:
+                    for p in (pa,pb):
+                        if p and p.poll() is None:
+                            p.kill();p.wait()
+            try:
+                for _ in range(70):
+                    if server.poll() is not None: raise RuntimeError("Disposable PostgreSQL failed to start: "+(root/"server.log").read_text()[-3000:])
+                    try:
+                        if query("SELECT 1")=="1": break
+                    except AssertionError: pass
+                    time.sleep(.04)
+                else: raise RuntimeError("Disposable PostgreSQL timed out starting")
+                assert query("SHOW listen_addresses")=="" and query("SHOW max_connections")=="8"
+                assert query("SHOW shared_buffers")=="16MB" and query("SHOW jit")=="off"
+                assert query("SHOW unix_socket_permissions")=="0700"
+                print("PostgreSQL",query("SHOW server_version"),"private socket; TCP disabled",flush=True)
+                subprocess.run(cli+["-f",str(HERE/"001_usage.sql")],env=env,check=True,timeout=12)
+                query("""CREATE ROLE ledger_worker NOLOGIN NOSUPERUSER NOBYPASSRLS;
+                    GRANT USAGE ON SCHEMA nimmee_billing TO ledger_worker;
+                    GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA nimmee_billing TO ledger_worker;
+                    GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA nimmee_billing TO ledger_worker;
+                    SET search_path=nimmee_billing,pg_catalog;
+                    INSERT INTO wallet(workspace_id) VALUES ('race'),('dupe'),('roll'),('prepaid'),('deny'),('risk'),('unknown'),('other'),('monthcap'),('invalid'),('abort');
+                    INSERT INTO allowance(workspace_id,kind,id,starts_at,ends_at,included_limit)
+                    SELECT workspace_id,x.k,x.i,x.s::timestamptz,x.e::timestamptz,100 FROM wallet CROSS JOIN (VALUES
+                     ('week','w1','2027-01-25T00:00:00Z','2027-02-01T00:00:00Z'),('week','w2','2027-02-01T00:00:00Z','2027-02-08T00:00:00Z'),('week','w3','2027-02-08T00:00:00Z','2027-02-15T00:00:00Z'),
+                     ('month','m1','2027-01-01T00:00:00Z','2027-02-01T00:00:00Z'),('month','m2','2027-02-01T00:00:00Z','2027-03-01T00:00:00Z')) AS x(k,i,s,e);
+                    INSERT INTO rate SELECT workspace_id,'r','v1','synthetic','2027-01-01T00:00:00Z','2027-03-01T00:00:00Z' FROM wallet;
+                    UPDATE wallet SET prepaid_balance=50,allow_prepaid=true WHERE workspace_id='prepaid';
+                    UPDATE allowance SET prepaid_limit=30 WHERE workspace_id='prepaid' AND kind='month';""")
+                a=race("race",reserve("one",80),reserve("two",80));assert a["included"]=="80"
+                denied("race",reserve("two",80),"insufficient_funds")
+                assert query(tx("race","SELECT count(*) FROM nimmee_billing.dispatch_outbox"))=="1"
+                a=race("dupe",reserve("same",80),reserve("same",80));assert not a["replay"]
+                assert result("dupe",reserve("same",80))["replay"];denied("dupe",reserve("same",79),"key_reused")
+                print("PASS competing reservations and duplicate key: lock wait, 40001, bounded replay; one outbox",flush=True)
+                assert result("roll",reserve("old",80))["included"]=="80"
+                assert result("roll",reserve("new",100,NEXT))["included"]=="100"
+                assert result("roll",settle("old","receipt1",65))["included"]=="65"
+                assert query(tx("roll","SELECT id||':'||included_used||':'||included_held FROM nimmee_billing.allowance ORDER BY id")).splitlines()==[
+                    "m1:65:0","m2:0:100","w1:65:0","w2:0:100","w3:0:0"]
+                result("monthcap",reserve("feb",100,NEXT));result("monthcap",settle("feb","feb-receipt",100))
+                denied("monthcap",reserve("newweek",1,LATER),"insufficient_funds")
+                print("PASS exact UTC week/month edges; original-window settlement; no extra monthly allowance",flush=True)
+                denied("deny",reserve("paid",101),"insufficient_funds")
+                denied("prepaid",reserve("high",131),"insufficient_funds")
+                paid=result("prepaid",reserve("ok",125));assert (paid["included"],paid["prepaid"])==("100","25")
+                paid=result("prepaid",settle("ok","paid",112));assert (paid["included"],paid["prepaid"])==("100","12")
+                assert query(tx("prepaid","SELECT prepaid_balance||':'||prepaid_held FROM nimmee_billing.wallet"))=="38:0"
+                assert result("prepaid",settle("ok","paid",112))["replay"]
+                denied("prepaid",settle("ok","paid",113),"receipt_reused");denied("prepaid",settle("ok","other",112),"already_settled")
+                print("PASS consent, cap, prepaid debit and release, replay and inconsistent receipts",flush=True)
+                result("unknown",reserve("unknown",95));query(tx("unknown","SELECT nimmee_billing.mark_unknown('unknown')"))
+                assert result("unknown",reserve("unknown",95))["state"]=="unknown"
+                denied("unknown",reserve("next",6),"insufficient_funds");denied("other",settle("unknown","r",0),"hold_not_found")
+                denied("unknown",settle("unknown","r",90,account="wrong"),"receipt_scope_mismatch")
+                assert result("unknown",settle("unknown","r",90))["included"]=="90"
+                result("risk",reserve("bill",10));a=race("risk",settle("bill","billed",25),settle("bill","billed",25))
+                assert (a["included"],a["operatorRisk"])==("10","15") and result("risk",settle("bill","billed",25))["replay"]
+                denied("risk",reserve("after",1),"route_quarantined")
+                denied("risk","UPDATE nimmee_billing.settlement SET reported=reported","immutable_ledger")
+                assert result("other",reserve("good",10))["included"]=="10"
+                print("PASS unknown keeps hold; tenant/account fence; duplicate settlement race; operator-risk quarantine",flush=True)
+                query(tx("other","UPDATE nimmee_billing.settlement SET reported=reported WHERE workspace_id='risk'"))
+                assert query(tx("other","SELECT count(*) FROM nimmee_billing.settlement WHERE workspace_id='risk'"))=="0"
+                denied("invalid",reserve("no",1,revision="old"),"unpriced_route")
+                denied("invalid",reserve("no",1,"2027-03-02T00:00:00Z"),"unpriced_route")
+                query("SET ROLE ledger_worker; SELECT nimmee_billing.mark_unknown('x')","missing_workspace")
+                query("BEGIN; SET LOCAL ROLE ledger_worker; SET LOCAL nimmee.workspace_id='other'; SELECT nimmee_billing.mark_unknown('x')","serializable_required")
+                query("""CREATE FUNCTION public.inject_failure() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'simulated_outbox_failure'; END $f$;
+                      CREATE TRIGGER inject_outbox BEFORE INSERT ON nimmee_billing.dispatch_outbox FOR EACH ROW WHEN(NEW.workspace_id='abort') EXECUTE FUNCTION public.inject_failure()""")
+                denied("abort",reserve("fail",100),"simulated_outbox_failure")
+                assert query(tx("abort","SELECT count(*) FROM nimmee_billing.usage_hold"))=="0"
+                assert query(tx("abort","SELECT sum(included_held) FROM nimmee_billing.allowance"))=="0"
+                print("PASS row policies, missing context/price/isolation; induced outbox failure rolls back full reservation",flush=True)
+                query("""DELETE FROM nimmee_billing.allowance WHERE workspace_id='invalid' AND id='w1'""")
+                denied("invalid",reserve("missingWindow",1),"invalid_allowance_windows")
+                query("""INSERT INTO nimmee_billing.allowance(workspace_id,kind,id,starts_at,ends_at,included_limit)
+                       VALUES ('invalid','month','overlap','2027-02-01T00:00:01Z','2027-02-20T00:00:00Z',100)""")
+                denied("invalid",reserve("overlap",1,"2027-02-02T00:00:00Z"),"invalid_allowance_windows")
+                # Reopen the same disposable data, not a reconstructed fixture or an application cache.
+                server.send_signal(signal.SIGINT); server.wait(timeout=6)
+                server=subprocess.Popen(cmd,env=env,stderr=log,stdout=log)
+                for _ in range(70):
+                    if server.poll() is not None: raise RuntimeError("Disposable PostgreSQL failed to restart: "+(root/"server.log").read_text()[-3000:])
+                    try:
+                        if query("SELECT 1")=="1": break
+                    except AssertionError: pass
+                    time.sleep(.04)
+                else: raise RuntimeError("Disposable PostgreSQL timed out restarting")
+                assert result("prepaid",settle("ok","paid",112))["replay"]
+                assert query(tx("prepaid","SELECT prepaid_balance||':'||prepaid_held FROM nimmee_billing.wallet"))=="38:0"
+                assert query(tx("prepaid","SELECT count(*) FROM nimmee_billing.dispatch_outbox"))=="1"
+                print("PASS missing and overlapping windows fail closed; receipt and balance survive database restart",flush=True)
+            finally:
+                if server.poll() is None:
+                    server.send_signal(signal.SIGINT)
+                    try: server.wait(timeout=6)
+                    except subprocess.TimeoutExpired:
+                        server.kill();server.wait()
+if __name__=="__main__": run()
