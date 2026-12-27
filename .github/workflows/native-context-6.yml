@@ -85,6 +85,62 @@ jobs:
           run_blood build nimmee_context.main --target linux-x64 -o "$dir/selector"
           test -x "$dir/selector"
           sha256sum "$dir/selector"
+      - name: Resolve and install the exact signed Ubuntu Bubblewrap package
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/nimmee-native-6"
+          apt_dir="$dir/apt"
+          mkdir -m 700 "$apt_dir"
+          mkdir -p "$apt_dir/lists/partial" "$apt_dir/download" "$apt_dir/expected"
+          test -f /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          printf '%s\n' 'deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble-updates main' > "$apt_dir/noble.list"
+          apt_opts=(
+            -o "Dir::Etc::sourcelist=$apt_dir/noble.list"
+            -o Dir::Etc::sourceparts=-
+            -o "Dir::State::lists=$apt_dir/lists"
+            -o Acquire::AllowInsecureRepositories=false
+            -o APT::Get::AllowUnauthenticated=false
+            -o Acquire::Check-Valid-Until=true
+            -o APT::Update::Error-Mode=any
+            -o Acquire::Retries=0
+          )
+          version=0.9.0-1ubuntu0.3
+          digest=2461f1beee9cb04c8942739fe1a2b37e7b7c2a3d518f0779dc75f9245baa3094
+          timeout --kill-after=5s 100s apt-get "${apt_opts[@]}" update
+          apt-cache "${apt_opts[@]}" show "bubblewrap=$version" > "$apt_dir/metadata"
+          python3 -B - "$apt_dir/metadata" "$version" "$digest" <<'PYMETA'
+          import pathlib
+          import sys
+          path, version, digest = sys.argv[1:]
+          records = pathlib.Path(path).read_text().strip().split('\n\n')
+          assert records
+          for record in records:
+              fields = dict(line.split(': ', 1) for line in record.splitlines() if ': ' in line and not line.startswith(' '))
+              assert fields.get('Package') == 'bubblewrap'
+              assert fields.get('Version') == version
+              assert fields.get('Architecture') == 'amd64'
+              assert fields.get('SHA256') == digest
+              assert fields.get('Size') == '50436'
+          print(f'Verified signed Ubuntu package metadata: bubblewrap {version} amd64 {digest}')
+          PYMETA
+          (
+            cd "$apt_dir/download"
+            timeout --kill-after=5s 30s apt-get "${apt_opts[@]}" download "bubblewrap=$version"
+          )
+          deb="$apt_dir/download/bubblewrap_${version}_amd64.deb"
+          test "$(stat -c %s "$deb")" -eq 50436
+          echo "$digest  $deb" | sha256sum --check
+          dpkg-deb --extract "$deb" "$apt_dir/expected"
+          test -f "$apt_dir/expected/usr/bin/bwrap"
+          if test ! -x /usr/bin/bwrap; then
+            timeout --kill-after=5s 45s sudo -n /usr/bin/dpkg --install "$deb"
+          fi
+          test "$(dpkg-query -W -f='${Version}' bubblewrap)" = "$version"
+          cmp "$apt_dir/expected/usr/bin/bwrap" /usr/bin/bwrap
+          test ! -u /usr/bin/bwrap
+          test ! -g /usr/bin/bwrap
+          /usr/bin/bwrap --version
+          sha256sum /usr/bin/bwrap
       - name: Exercise real sandbox and fail-closed digest behavior
         run: |
           set -euo pipefail
