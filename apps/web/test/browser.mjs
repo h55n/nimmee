@@ -108,6 +108,88 @@ try {
   await page.getByLabel("Connection state").selectOption("ready");
   await page.keyboard.press("Escape");
   assert.ok(await draft.isVisible());
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("button", { name: "Return to setup" }).waitFor();
+  await draft.fill("Local-only old history");
+  await draft.press("Enter");
+  await draft.fill("Local-only old draft");
+  await page.getByRole("button", { name: "Return to setup" }).click();
+  await page.getByRole("button", { name: /Managed cloud/ }).click();
+  await page.getByRole("button", { name: "Open workspace preview" }).click();
+  assert.equal(await draft.inputValue(), "");
+  assert.equal(await page.getByText("Local-only old history", { exact: true }).count(), 0);
+  assert.equal(await page.getByText("Approved in preview", { exact: true }).count(), 0);
+  assert.ok(await page.getByRole("button", { name: "Approve once" }).isEnabled());
+  await draft.fill("Cloud-only old history");
+  await draft.press("Enter");
+  await draft.fill("Cloud-only old draft");
+  await page.getByRole("button", { name: "Deny", exact: true }).click();
+  await page.getByRole("button", { name: "Return to setup" }).click();
+  await page.getByRole("button", { name: /Existing server/ }).click();
+  await page.getByRole("button", { name: "Open workspace preview" }).click();
+  assert.equal(await draft.inputValue(), "");
+  assert.equal(await page.getByText("Cloud-only old history", { exact: true }).count(), 0);
+  assert.equal(await page.getByText("Denied in preview", { exact: true }).count(), 0);
+  assert.ok(await page.getByRole("button", { name: "Approve once" }).isEnabled());
+
+  const longer = await page.evaluate(() => {
+    const timings = [];
+    for (let i = 0; i < 240; i++) {
+      const field = document.getElementById("composer");
+      field.value = "Synthetic history entry " + i;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      const before = performance.now();
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      if (i >= 220) timings.push(performance.now() - before);
+    }
+    timings.sort((x, y) => x - y);
+    return { messageRows: document.querySelectorAll(".message").length, measuredEvents: timings.length,
+      p95SynchronousMs: timings[Math.ceil(timings.length * .95) - 1] };
+  });
+  assert.equal(longer.messageRows, 243);
+  assert.ok(Number.isFinite(longer.p95SynchronousMs));
+  await draft.fill("Keep this exact selection");
+  await page.evaluate(() => {
+    const field = document.getElementById("composer");
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(2, 7);
+    field.dataset.beforeResize = "yes";
+    document.querySelector(".transcript").scrollTop = 120;
+  });
+  await page.setViewportSize({ width: 1190, height: 900 });
+  await page.waitForFunction(() => document.getElementById("composer")?.dataset.beforeResize !== "yes");
+  const retained = await page.evaluate(() => {
+    const field = document.getElementById("composer");
+    return { focused: document.activeElement === field, text: field.value, start: field.selectionStart,
+      end: field.selectionEnd, scroll: document.querySelector(".transcript").scrollTop };
+  });
+  assert.deepEqual(retained, { focused: true, text: "Keep this exact selection", start: 2, end: 7, scroll: 120 });
+  process.stdout.write("Longer synthetic history: " + JSON.stringify(longer) + "\n");
+
+  const timed = await context.newPage();
+  timed.on("pageerror", error => errors.push(error.message));
+  const anchor = new Date("2026-12-27T12:00:05.000Z");
+  const expiryOffset = Date.parse("2027-01-01T12:00:00.000Z") - Date.parse("2026-12-27T12:00:00.000Z");
+  await timed.clock.install({ time: new Date(anchor.getTime() - 1000) });
+  await timed.clock.pauseAt(anchor);
+  await timed.goto(base);
+  await timed.getByRole("button", { name: /On this computer/ }).evaluate(node => node.click());
+  await timed.getByRole("button", { name: "Open workspace preview" }).evaluate(node => node.click());
+  const pendingApprove = timed.getByRole("button", { name: "Approve once" });
+  const pendingDeny = timed.getByRole("button", { name: "Deny", exact: true });
+  await timed.clock.fastForward(expiryOffset - 1);
+  assert.ok(await pendingApprove.isEnabled());
+  assert.ok(await pendingDeny.isEnabled());
+  await timed.clock.runFor(1);
+  assert.ok(await pendingApprove.isDisabled());
+  assert.ok(await pendingDeny.isDisabled());
+  assert.ok(await timed.getByText("This preview request expired. No decision can be submitted.", { exact: true }).isVisible());
+  assert.equal(await timed.getByText("Approved in preview", { exact: true }).count(), 0);
+  await timed.clock.resume();
+  if (screenshotDir) await timed.screenshot({ path: screenshotDir + "/expired-decision.png" });
+  await timed.close();
+
   // Server rejects all non-allowlisted routes and mutations.
   const notFound = await fetch(base + "/SECURITY.md");
   assert.equal(notFound.status, 404);
@@ -117,7 +199,7 @@ try {
   assert.match(headers.headers.get("content-security-policy"), /connect-src 'none'/);
   assert.deepEqual(external, []);
   assert.deepEqual(errors, []);
-  console.log("Actual Chromium: paths, themes, responsive widths, keyboard, offline/denied states, literal text, approval, usage, and request isolation PASS");
+  console.log("Actual Chromium: paths, themes, responsive widths, keyboard, offline/denied states, literal text, approval, usage, fixture-mode isolation, expiry, long-history focus and request isolation PASS");
 } finally {
   await browser?.close();
   server.kill("SIGTERM");

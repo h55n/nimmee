@@ -31,24 +31,47 @@ export const usage = Object.freeze({
   monthly: { includedMicros: 5000000, usedMicros: 910000, heldMicros: 45000, reset: "2027-01-01T00:00:00.000Z" },
   browserMinutes: { included: 1500, used: 43 }, additionalSpendMicros: 0,
 });
+export const fixtureStartMs = Date.parse("2026-12-27T12:00:00.000Z");
+export function createFixtureClock(read = Date.now) {
+  const origin = read();
+  let greatestInstant = fixtureStartMs;
+  return () => {
+    const offset = read() - origin;
+    const instant = fixtureStartMs + Math.max(0, offset);
+    if (!Number.isSafeInteger(instant)) return NaN;
+    greatestInstant = Math.max(greatestInstant, instant);
+    return greatestInstant;
+  };
+}
+export function approvalExpired(approval, now) {
+  const expiresAt = typeof approval?.expires === "string" ? Date.parse(approval.expires) : NaN;
+  return !Number.isSafeInteger(now) || now < 0 || !Number.isFinite(expiresAt) || now >= expiresAt;
+}
+function workspaceFields(workspaceKey) {
+  return {
+    workspaceKey, roomId: "studio", status: "ready",
+    approval: { ...fixtureApproval, id: workspaceKey ? workspaceKey + ":" + fixtureApproval.id : fixtureApproval.id },
+    messages: { studio: initialMessages.map(m => ({ ...m })), atlas: [], iris: [] },
+    drafts: { studio: "", atlas: "", iris: "" }, nextMessageId: 1,
+  };
+}
 export function createState() {
-  return { screen: "setup", mode: null, roomId: "studio", status: "ready", approval: { ...fixtureApproval },
-    messages: { studio: initialMessages.map(m => ({ ...m })), atlas: [], iris: [] }, drafts: { studio: "", atlas: "", iris: "" },
-    nextMessageId: 1, theme: "system" };
+  return { ...workspaceFields(null), screen: "setup", mode: null, workspaceSerial: 0, theme: "system" };
 }
 export function selectPath(state, path) {
   if (!paths.some(p => p.id === path)) return state;
-  return { ...state, screen: "path", mode: path };
+  return { ...state, ...workspaceFields(null), screen: "path", mode: path };
 }
 export function openWorkspace(state) {
-  if (!paths.some(p => p.id === state.mode)) return state;
-  return { ...state, screen: "workspace", status: "ready" };
+  if (state.screen !== "path" || !paths.some(p => p.id === state.mode)) return state;
+  const workspaceSerial = state.workspaceSerial + 1;
+  return { ...state, ...workspaceFields(state.mode + ":" + workspaceSerial), screen: "workspace", workspaceSerial };
 }
 export function backToSetup(state) {
-  return { ...state, screen: "setup", mode: null };
+  return { ...state, ...workspaceFields(null), screen: "setup", mode: null };
 }
 export function selectRoom(state, id) {
-  if (!Object.hasOwn(state.messages, id) || !rooms.some(r => r.id === id)) return state;
+  if (state.screen !== "workspace" || !Object.hasOwn(state.messages, id) || !rooms.some(r => r.id === id)) return state;
   return { ...state, roomId: id };
 }
 export function setTheme(state, theme) {
@@ -58,7 +81,7 @@ export function setStatus(state, status) {
   return statuses.includes(status) ? { ...state, status } : state;
 }
 export function setDraft(state, input) {
-  if (typeof input !== "string" || input.length > 20000) return state;
+  if (state.screen !== "workspace" || typeof input !== "string" || input.length > 20000) return state;
   return { ...state, drafts: { ...state.drafts, [state.roomId]: input } };
 }
 export function sendDraft(state) {
@@ -70,9 +93,9 @@ export function sendDraft(state) {
     messages: { ...state.messages, [state.roomId]: [...state.messages[state.roomId], msg] } };
 }
 /** First valid preview decision wins. No dispatch, queue, transport or persistence. */
-export function decide(state, request) {
+export function decide(state, request, now) {
   if (state.screen !== "workspace" || state.status !== "ready" || state.roomId !== "studio" ||
-      state.approval.status !== "pending" || request?.id !== state.approval.id || request?.version !== state.approval.version ||
+      state.approval.status !== "pending" || approvalExpired(state.approval, now) || request?.id !== state.approval.id || request?.version !== state.approval.version ||
       !["approve", "deny"].includes(request?.decision)) return state;
   return { ...state, approval: { ...state.approval, status: request.decision === "approve" ? "approved" : "denied", version: state.approval.version + 1 } };
 }

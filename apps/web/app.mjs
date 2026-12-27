@@ -1,11 +1,12 @@
 import { paths, rooms, statuses, themes, usage, createState, selectPath, openWorkspace, backToSetup, selectRoom,
-  setTheme, setStatus, setDraft, sendDraft, decide, budgetStatus, money } from "/ui/shell-state.mjs";
+  setTheme, setStatus, setDraft, sendDraft, decide, budgetStatus, money, createFixtureClock, approvalExpired } from "/ui/shell-state.mjs";
 
 const app = document.querySelector("#app");
 const announcements = document.querySelector("#announcements");
 let state = setTheme(createState(), document.documentElement.dataset.theme);
 let navShown = false, inspectorShown = true;
-let opener;
+const previewTime = createFixtureClock();
+let rendered = null, expiryTimer;
 const scrollByRoom = new Map();
 const compact = matchMedia("(max-width: 1279px)");
 
@@ -55,8 +56,7 @@ const button = (label, action, options = {}) => el("button", {
 function logo() { return el("div", { class: "brand", "aria-label": "Nimmee" }, icon("logo"), "nimmee"); }
 function badge(text, tone = "neutral") { return el("span", { class: "badge " + tone }, text); }
 function say(message) { announcements.textContent = message; }
-function focusId(id) { document.getElementById(id)?.focus(); }
-function rememberScroll() { const scroller = document.querySelector(".transcript"); if (scroller) scrollByRoom.set(state.roomId, scroller.scrollTop); }
+function focusId(id) { document.getElementById(id)?.focus({ preventScroll: true }); }
 function showTheme(theme) {
   state = setTheme(state, theme); document.documentElement.dataset.theme = state.theme;
   try { localStorage.setItem("nimmee.preview.theme", state.theme); } catch { /* optional */ }
@@ -96,14 +96,14 @@ function setup() {
       el("aside", { class: "notice" }, icon("shield"), el("span", {}, "Explore with synthetic data. No provider, sign-in, payment or external action is available in this preview."))),
     el("div", { class: "welcome-footer" }, "Private by design · Choose a location before granting access"));
 }
-function roomButton(room) {
+function roomButton(room, now) {
   return el("button", { type: "button", class: "room-row " + (room.id === state.roomId ? "selected" : ""), "aria-current": room.id === state.roomId ? "page" : null,
-    id: "room-" + room.id, onclick: () => { rememberScroll(); state = selectRoom(state, room.id); navShown = false; render(); focusId("room-heading"); } },
+    id: "room-" + room.id, onclick: () => { state = selectRoom(state, room.id); navShown = false; render(); focusId("room-heading"); } },
     el("span", { class: "avatar " + room.accent, "aria-hidden": "true" }, room.initials),
     el("span", { class: "room-label" }, el("strong", {}, room.name), el("small", {}, room.description)),
-    room.status === "Decision needed" && state.approval.status === "pending" ? el("span", { class: "room-dot", "aria-label": "Pending decision" }) : null);
+    room.status === "Decision needed" && state.approval.status === "pending" && !approvalExpired(state.approval, now) ? el("span", { class: "room-dot", "aria-label": "Pending decision" }) : null);
 }
-function navigation() {
+function navigation(now) {
   return el("nav", { class: "navigation", id: "navigation", "aria-label": "Workspace conversations" },
     el("div", { class: "nav-top" }, logo(), button("Close conversations", () => { navShown = false; render(); focusId("nav-toggle"); }, { class: "icon-button compact-close", icon: "close", iconOnly: true, label: "Close conversations" })),
     el("div", { class: "workspace-label" }, el("span", { class: "avatar workspace-avatar", "aria-hidden": "true" }, "N"), el("div", {}, el("strong", {}, "Studio workspace"), el("small", {}, "Synthetic fixture"))),
@@ -113,15 +113,15 @@ function navigation() {
       let shown = 0; for (const room of rooms) { const visible = (room.name + " " + room.description).toLowerCase().includes(q); document.getElementById("room-" + room.id).hidden = !visible; if (visible) shown++; }
       document.getElementById("no-rooms").hidden = shown > 0;
     } }),
-    el("div", { class: "section-label" }, "ROOMS"), roomButton(rooms[0]),
-    el("div", { class: "section-label" }, "ASSISTANTS"), roomButton(rooms[1]), roomButton(rooms[2]),
+    el("div", { class: "section-label" }, "ROOMS"), roomButton(rooms[0], now),
+    el("div", { class: "section-label" }, "ASSISTANTS"), roomButton(rooms[1], now), roomButton(rooms[2], now),
     el("p", { id: "no-rooms", hidden: true, class: "muted" }, "No matching conversations."),
     el("div", { class: "nav-bottom" }, themePicker(),
       button("Return to setup", () => { state = backToSetup(state); navShown = false; render(); focusId("path-local"); }, { class: "button quiet", icon: "back" })));
 }
 function kv(label, value) { return el("div", { class: "facts-row" }, el("dt", {}, label), el("dd", {}, value)); }
 function timeLabel(instant) { return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(new Date(instant)) + " UTC"; }
-function approvalCard() {
+function approvalCard(now) {
   const a = state.approval;
   const holder = el("section", { class: "decision-card", "aria-labelledby": "decision-title" },
     el("div", { class: "decision-title" }, el("span", { class: "decision-icon" }, icon("shield")),
@@ -132,20 +132,26 @@ function approvalCard() {
       el("details", {}, el("summary", {}, "Decision details"), el("dl", { class: "facts" }, kv("Target", a.target), kv("Account", a.account), kv("Action", a.action), kv("Expiry", timeLabel(a.expires)))));
     return holder;
   }
-  const unavailable = state.status !== "ready";
+  const expired = approvalExpired(a, now);
+  const unavailable = state.status !== "ready" || expired;
   holder.append(el("dl", { class: "facts" }, kv("Target", a.target), kv("Account", a.account),
     kv("Expires", timeLabel(a.expires)), kv("Maximum charge", money(a.costMicros))),
     el("div", { class: "payload" }, el("strong", {}, "Draft note"), el("p", {}, a.payload)),
     el("p", { class: "muted" }, a.consequence));
-  if (unavailable) holder.append(el("p", { class: "notice" }, "Decisions are unavailable until the preview is ready. No decision will be queued."));
+  if (expired) holder.append(el("p", { class: "notice", role: "status" }, "This preview request expired. No decision can be submitted."));
+  else if (unavailable) holder.append(el("p", { class: "notice" }, "Decisions are unavailable until the preview is ready. No decision will be queued."));
   const choice = decision => {
-    const next = decide(state, { id: a.id, version: a.version, decision });
-    if (next === state) return;
-    rememberScroll(); state = next; render(); focusId("decision-title");
+    const now = previewTime();
+    const next = decide(state, { id: a.id, version: a.version, decision }, now);
+    if (next === state) {
+      if (a.id === state.approval.id && approvalExpired(a, now)) render();
+      return;
+    }
+    state = next; render(); focusId("decision-title");
     say(decision === "approve" ? "Approved in preview. No external action performed." : "Denied in preview. No external action performed.");
   };
-  holder.append(el("div", { class: "decision-actions" }, button("Deny", () => choice("deny"), { disabled: unavailable, class: "button outline" }),
-    button("Approve once", () => choice("approve"), { disabled: unavailable, class: "button primary", icon: "check" })));
+  holder.append(el("div", { class: "decision-actions" }, button("Deny", () => choice("deny"), { id: "decision-deny", disabled: unavailable, class: "button outline" }),
+    button("Approve once", () => choice("approve"), { id: "decision-approve", disabled: unavailable, class: "button primary", icon: "check" })));
   return holder;
 }
 function messageRow(message) {
@@ -162,7 +168,7 @@ const statusCopy = {
   restricted: ["Restricted", "This preview is simulating a missing capability. Sending and decisions are disabled."],
   empty: ["No messages", "This fixture shows an empty conversation. Select another room or return to the ready state."],
 };
-function changeStatus(status) { const wasOpen = document.querySelector("#inspector-dialog")?.open; rememberScroll(); state = setStatus(state, status); render(); if (wasOpen) { opener = document.querySelector("#usage-toggle"); document.querySelector("#inspector-dialog")?.showModal(); } focusId("fixture-state"); say(status === "ready" ? "Ready preview" : statusCopy[status][0]); }
+function changeStatus(status) { state = setStatus(state, status); render(); focusId("fixture-state"); say(status === "ready" ? "Ready preview" : statusCopy[status][0]); }
 function usagePanel() {
   function windowCard(label, data) {
     const u = budgetStatus(data);
@@ -183,7 +189,7 @@ function usagePanel() {
     el("h3", {}, "Preview states"), el("p", { class: "muted" }, "Check the interaction without changing a real account."),
     el("label", { class: "field", for: "fixture-state" }, "Connection state", el("select", { id: "fixture-state", onchange: e => changeStatus(e.target.value) }, statuses.map(s => el("option", { value: s, selected: state.status === s }, s[0].toUpperCase() + s.slice(1))))));
 }
-function workspace() {
+function workspace(now) {
   const room = rooms.find(r => r.id === state.roomId);
   const wide = matchMedia("(min-width: 1280px)").matches;
   const canSend = state.status === "ready";
@@ -206,19 +212,20 @@ function workspace() {
       !messages.length && state.status === "ready" ? el("section", { class: "empty-state" }, el("h2", {}, "Start a preview conversation"), el("p", {}, "Write a note below. No model or tool will run.")) : null,
       messages.length ? el("div", { class: "day-label" }, "Sample conversation") : null,
       messages.map(messageRow),
-      state.roomId === "studio" && messages.length ? approvalCard() : null));
-  const currentStatus = state.status !== "ready" ? statusCopy[state.status][0] : room.id === "studio" && state.approval.status === "pending" ? "Decision needed" : "Fixture ready";
+      state.roomId === "studio" && messages.length ? approvalCard(now) : null));
+  const currentStatus = state.status !== "ready" ? statusCopy[state.status][0] : room.id === "studio" && state.approval.status === "pending" ?
+    (approvalExpired(state.approval, now) ? "Approval expired" : "Decision needed") : "Fixture ready";
   return el("div", { class: "workspace " + (navShown ? "show-nav " : "") + (wide && inspectorShown ? "show-inspector" : "") },
-    navigation(),
+    navigation(now),
     el("main", { id: "main", class: "conversation", tabindex: -1 },
       el("header", { class: "conversation-head" },
         button("Conversations", () => { navShown = !navShown; render(); focusId(navShown ? "room-search" : "nav-toggle"); }, { id: "nav-toggle", class: "icon-button nav-toggle", icon: "menu", iconOnly: true, label: "Conversations", expanded: navShown, controls: "navigation" }),
         el("div", { class: "conversation-title" }, el("h1", { id: "room-heading", tabindex: -1 }, room.name),
           el("p", {}, room.description + " · " + paths.find(p => p.id === state.mode).label)),
-        badge(currentStatus, currentStatus === "Decision needed" || state.status !== "ready" ? "warning" : "success"),
-        button("Usage", e => {
-          if (matchMedia("(min-width: 1280px)").matches) { rememberScroll(); inspectorShown = !inspectorShown; render(); focusId(inspectorShown ? "usage-heading" : "usage-toggle"); }
-          else { opener = e.currentTarget; const dialog = document.querySelector("#inspector-dialog"); dialog.showModal(); }
+        badge(currentStatus, currentStatus === "Decision needed" || currentStatus === "Approval expired" || state.status !== "ready" ? "warning" : "success"),
+        button("Usage", () => {
+          if (matchMedia("(min-width: 1280px)").matches) { inspectorShown = !inspectorShown; render(); focusId(inspectorShown ? "usage-heading" : "usage-toggle"); }
+          else document.querySelector("#inspector-dialog").showModal();
         }, { id: "usage-toggle", class: "button outline usage-toggle", icon: "panel", label: "Usage and activity", expanded: wide && inspectorShown })),
       el("div", { class: "preview-strip" }, badge("Preview"), "Synthetic workspace · No provider or external effects"),
       transcript,
@@ -226,11 +233,42 @@ function workspace() {
         el("div", { class: "composer-box" }, field, button("Send preview message", send, { id: "send-message", class: "button primary send-button", icon: "send", iconOnly: true, label: "Send preview message", disabled: !canSend || !field.value.trim() })),
         el("p", { class: "composer-hint" }, canSend ? "Enter to send · Shift+Enter for a new line · Stored in this preview only" : "Draft preserved. Sending is unavailable in this state."))),
     wide && inspectorShown ? el("aside", { class: "inspector", "aria-label": "Usage and activity" }, usagePanel()) : null,
-    !wide ? el("dialog", { id: "inspector-dialog", class: "inspector-dialog", "aria-labelledby": "usage-heading", onclose: () => opener?.focus() }, usagePanel()) : null);
+    !wide ? el("dialog", { id: "inspector-dialog", class: "inspector-dialog", "aria-labelledby": "usage-heading", onclose: event => { if (event.currentTarget.isConnected) focusId("usage-toggle"); } }, usagePanel()) : null);
+}
+function scheduleExpiry(now) {
+  clearTimeout(expiryTimer);
+  if (state.screen !== "workspace" || state.approval.status !== "pending" || approvalExpired(state.approval, now)) return;
+  const remaining = Math.max(0, Date.parse(state.approval.expires) - previewTime());
+  if (!Number.isFinite(remaining)) return;
+  expiryTimer = setTimeout(render, Math.min(remaining, 2_147_483_647));
 }
 function render() {
-  app.replaceChildren(state.screen === "workspace" ? workspace() : el("div", { class: "setup-shell" }, el("header", { class: "setup-header" }, logo(), themePicker()), setup()));
-  const scroller = document.querySelector(".transcript"); if (scroller) scroller.scrollTop = scrollByRoom.get(state.roomId) ?? 0;
+  const sameWorkspace = !!rendered && rendered.key === state.workspaceKey;
+  const sameRoom = sameWorkspace && rendered.roomId === state.roomId;
+  const previousScroll = app.querySelector(".transcript");
+  if (!sameWorkspace) scrollByRoom.clear();
+  else if (previousScroll) scrollByRoom.set(rendered.roomId, previousScroll.scrollTop);
+  const previousFocus = sameRoom && app.contains(document.activeElement) ? document.activeElement : null;
+  const caret = previousFocus instanceof HTMLTextAreaElement ? {
+    start: previousFocus.selectionStart, end: previousFocus.selectionEnd, direction: previousFocus.selectionDirection,
+  } : null;
+  const wasModal = sameRoom && app.querySelector("#inspector-dialog")?.open;
+  const now = previewTime();
+  app.replaceChildren(state.screen === "workspace" ? workspace(now) : el("div", { class: "setup-shell" }, el("header", { class: "setup-header" }, logo(), themePicker()), setup()));
+  rendered = state.screen === "workspace" ? { key: state.workspaceKey, roomId: state.roomId } : null;
+  const scroller = app.querySelector(".transcript");
+  if (scroller) scroller.scrollTop = scrollByRoom.get(state.roomId) ?? 0;
+  if (wasModal) app.querySelector("#inspector-dialog")?.showModal();
+  if (previousFocus?.id) {
+    const target = document.getElementById(previousFocus.id);
+    if (target && !target.disabled) {
+      target.focus({ preventScroll: true });
+      if (caret && target instanceof HTMLTextAreaElement) target.setSelectionRange(caret.start, caret.end, caret.direction);
+    } else if (target?.id === "decision-approve" || target?.id === "decision-deny") {
+      focusId("decision-title");
+    }
+  }
+  scheduleExpiry(now);
 }
 document.addEventListener("keydown", e => {
   if (e.key === "Escape" && navShown && compact.matches && !document.querySelector("dialog[open]")) { navShown = false; render(); focusId("nav-toggle"); }
@@ -239,6 +277,7 @@ document.addEventListener("keydown", e => {
     e.preventDefault(); navShown = !navShown; render(); focusId(navShown ? "room-search" : "nav-toggle");
   }
 });
-matchMedia("(min-width: 1280px)").addEventListener("change", () => { if (state.screen === "workspace") { rememberScroll(); render(); } });
-compact.addEventListener("change", () => { if (state.screen === "workspace") { rememberScroll(); navShown = false; render(); } });
+window.addEventListener("focus", () => { if (state.screen === "workspace" && state.approval.status === "pending" && approvalExpired(state.approval, previewTime())) render(); });
+matchMedia("(min-width: 1280px)").addEventListener("change", () => { if (state.screen === "workspace") render(); });
+compact.addEventListener("change", () => { if (state.screen === "workspace") { navShown = false; render(); } });
 render();
