@@ -223,6 +223,67 @@ async function readBounded(
   }
 }
 
+const SCHEMA = [{ type: "table", name: "artifact_intake_v1", table: "artifact_intake_v1", sql: `
+CREATE TABLE main.artifact_intake_v1 (
+          id TEXT PRIMARY KEY NOT NULL,
+          workspace_id TEXT NOT NULL,
+          subject_id TEXT NOT NULL,
+          authorization_revision TEXT NOT NULL,
+          request_key TEXT NOT NULL,
+          length_bytes INTEGER NOT NULL CHECK (length_bytes BETWEEN 0 AND ${MAX_ARTIFACT_BYTES}),
+          digest TEXT NOT NULL CHECK (length(digest) = 64),
+          content_type TEXT NOT NULL CHECK (content_type IN ('text/plain', 'application/json')),
+          state TEXT NOT NULL CHECK (state IN ('reserved', 'quarantined', 'ready', 'rejected')),
+          content BLOB,
+          UNIQUE (workspace_id, subject_id, request_key),
+          CHECK (
+            (state IN ('reserved', 'rejected') AND content IS NULL)
+            OR (state IN ('quarantined', 'ready') AND typeof(content) = 'blob'
+                AND length(content) = length_bytes)
+          )
+        ) STRICT
+` }] as const;
+
+function normalizedSql(value: string): string {
+  return value.trim().replace(/^CREATE (TABLE|INDEX) main\./, "CREATE $1 ").replace(/\s+/g, " ");
+}
+
+function ownedSchema(db: DatabaseSync): boolean {
+  const rows = db.prepare(`
+    SELECT type, name, tbl_name, sql FROM main.sqlite_schema
+    WHERE name NOT GLOB 'sqlite_*'
+    LIMIT ?
+  `).all(SCHEMA.length + 1);
+  if (rows.length === 0) return false;
+  if (rows.length !== SCHEMA.length || !SCHEMA.every(expected => rows.some(row =>
+    row.type === expected.type && row.name === expected.name && row.tbl_name === expected.table &&
+    typeof row.sql === "string" && normalizedSql(row.sql) === normalizedSql(expected.sql)))) {
+    fail("storage_unavailable");
+  }
+  return true;
+}
+
+function initializeStore(db: DatabaseSync): void {
+  const locations = db.prepare("PRAGMA database_list").all();
+  if (db.location() === null || locations.length !== 1 || locations[0].name !== "main") {
+    fail("storage_unavailable");
+  }
+  const existed = ownedSchema(db);
+  db.exec("PRAGMA busy_timeout = 3000; PRAGMA trusted_schema = OFF; PRAGMA main.synchronous = FULL;");
+  if (db.prepare("PRAGMA main.journal_mode = WAL").get()?.journal_mode !== "wal") {
+    fail("storage_unavailable");
+  }
+  if (existed) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!ownedSchema(db)) for (const entry of SCHEMA) db.exec(entry.sql);
+    db.exec("COMMIT");
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 export class ArtifactIntake {
   readonly #db: DatabaseSync;
   readonly #resolve: SessionResolver;
@@ -241,49 +302,26 @@ export class ArtifactIntake {
     this.#resolve = resolve;
     this.#now = now;
     try {
-      db.exec("PRAGMA busy_timeout = 3000; PRAGMA trusted_schema = OFF; PRAGMA synchronous = FULL;");
-      if (db.location() === null || db.prepare("PRAGMA journal_mode = WAL").get()?.journal_mode !== "wal") {
-        fail("storage_unavailable");
-      }
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS artifact_intake_v1 (
-          id TEXT PRIMARY KEY NOT NULL,
-          workspace_id TEXT NOT NULL,
-          subject_id TEXT NOT NULL,
-          authorization_revision TEXT NOT NULL,
-          request_key TEXT NOT NULL,
-          length_bytes INTEGER NOT NULL CHECK (length_bytes BETWEEN 0 AND ${MAX_ARTIFACT_BYTES}),
-          digest TEXT NOT NULL CHECK (length(digest) = 64),
-          content_type TEXT NOT NULL CHECK (content_type IN ('text/plain', 'application/json')),
-          state TEXT NOT NULL CHECK (state IN ('reserved', 'quarantined', 'ready', 'rejected')),
-          content BLOB,
-          UNIQUE (workspace_id, subject_id, request_key),
-          CHECK (
-            (state IN ('reserved', 'rejected') AND content IS NULL)
-            OR (state IN ('quarantined', 'ready') AND typeof(content) = 'blob'
-                AND length(content) = length_bytes)
-          )
-        ) STRICT
-      `);
-      this.#byId = db.prepare("SELECT * FROM artifact_intake_v1 WHERE workspace_id = ? AND subject_id = ? AND id = ?");
-      this.#byKey = db.prepare("SELECT * FROM artifact_intake_v1 WHERE workspace_id = ? AND subject_id = ? AND request_key = ?");
-      this.#count = db.prepare("SELECT count(*) AS total FROM artifact_intake_v1");
+      initializeStore(db);
+      this.#byId = db.prepare("SELECT * FROM main.artifact_intake_v1 WHERE workspace_id = ? AND subject_id = ? AND id = ?");
+      this.#byKey = db.prepare("SELECT * FROM main.artifact_intake_v1 WHERE workspace_id = ? AND subject_id = ? AND request_key = ?");
+      this.#count = db.prepare("SELECT count(*) AS total FROM main.artifact_intake_v1");
       this.#insert = db.prepare(`
-        INSERT INTO artifact_intake_v1 (
+        INSERT INTO main.artifact_intake_v1 (
           id, workspace_id, subject_id, authorization_revision, request_key, length_bytes,
           digest, content_type, state
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved')
       `);
       this.#setQuarantine = db.prepare(`
-        UPDATE artifact_intake_v1 SET state = 'quarantined', content = ?
+        UPDATE main.artifact_intake_v1 SET state = 'quarantined', content = ?
         WHERE workspace_id = ? AND subject_id = ? AND id = ? AND state = 'reserved'
       `);
       this.#setReady = db.prepare(`
-        UPDATE artifact_intake_v1 SET state = 'ready'
+        UPDATE main.artifact_intake_v1 SET state = 'ready'
         WHERE workspace_id = ? AND subject_id = ? AND id = ? AND state = 'quarantined'
       `);
       this.#setRejected = db.prepare(`
-        UPDATE artifact_intake_v1 SET state = 'rejected', content = NULL
+        UPDATE main.artifact_intake_v1 SET state = 'rejected', content = NULL
         WHERE workspace_id = ? AND subject_id = ? AND id = ? AND state = 'quarantined'
       `);
     } catch {

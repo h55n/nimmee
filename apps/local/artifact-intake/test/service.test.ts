@@ -44,10 +44,12 @@ function code(value: IntakeError["code"]): (error: unknown) => boolean {
 
 async function fixture(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), "nimmee-artifact-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
   const path = join(dir, "private.sqlite");
   let db = new DatabaseSync(path);
-  t.after(() => { if (db.isOpen) db.close(); });
+  t.after(async () => {
+    if (db.isOpen) db.close();
+    await rm(dir, { recursive: true, force: true });
+  });
   let authority: ArtifactAuthority | null = defaultAuthority;
   let now = 1;
   const setup = () => new ArtifactIntake(db, session => session === authToken ? authority : null, () => now);
@@ -353,6 +355,44 @@ test("does not present in-memory SQLite as a durable artifact store", () => {
   try {
     assert.throws(() => new ArtifactIntake(db, () => defaultAuthority, () => 1),
       code("storage_unavailable"));
+  } finally {
+    db.close();
+  }
+});
+
+test("foreign sqliteMetadata database is refused without touching rows or pragmas", async t => {
+  const home = await mkdtemp(join(tmpdir(), "nimmee-foreign-db-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const db = new DatabaseSync(join(home, "foreign.sqlite"));
+  try {
+    db.exec("PRAGMA journal_mode = DELETE; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 17");
+    db.exec("CREATE TABLE sqliteMetadata (label TEXT); INSERT INTO sqliteMetadata VALUES ('synthetic')");
+    const settings = () => ({
+      journal: db.prepare("PRAGMA journal_mode").get()?.journal_mode,
+      synchronous: db.prepare("PRAGMA synchronous").get()?.synchronous,
+      timeout: db.prepare("PRAGMA busy_timeout").get()?.timeout,
+      schemaTrust: db.prepare("PRAGMA trusted_schema").get()?.trusted_schema,
+    });
+    const before = settings();
+    assert.throws(() => new ArtifactIntake(db, () => defaultAuthority, () => 1), code("storage_unavailable"));
+    assert.deepEqual(settings(), before);
+    assert.equal(db.prepare("SELECT label FROM sqliteMetadata").get()?.label, "synthetic");
+    assert.deepEqual(db.prepare("SELECT name FROM sqlite_schema").all().map(x => x.name), ["sqliteMetadata"]);
+  } finally {
+    db.close();
+  }
+});
+
+test("unexpected reserved namesake schema is refused without altering its rows", async t => {
+  const home = await mkdtemp(join(tmpdir(), "nimmee-wrong-schema-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const db = new DatabaseSync(join(home, "namesake.sqlite"));
+  try {
+    db.exec("PRAGMA journal_mode = DELETE");
+    db.exec("CREATE TABLE artifact_intake_v1 (other TEXT); INSERT INTO artifact_intake_v1 VALUES ('synthetic')");
+    assert.throws(() => new ArtifactIntake(db, () => defaultAuthority, () => 1), code("storage_unavailable"));
+    assert.equal(db.prepare("PRAGMA journal_mode").get()?.journal_mode, "delete");
+    assert.equal(db.prepare("SELECT other FROM artifact_intake_v1").get()?.other, "synthetic");
   } finally {
     db.close();
   }
