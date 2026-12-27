@@ -1,0 +1,71 @@
+{
+  "message": {
+    "id": "m1",
+    "parts": [
+      {
+        "kind": "text",
+        "text": "Draft the weekly brief."
+      }
+    ],
+    "mentions": [
+      "a1"
+    ]
+  },
+  "decision": {
+    "decision": "approve_once",
+    "intentDigest": "d23be63e7d42de5f38471b09aff0037d829ab53089341254cd1943cba0cd08d2"
+  },
+  "effect": {
+    "v": 1,
+    "id": "effect-1",
+    "workspaceId": "w1",
+    "runId": "r1",
+    "grantRevision": "2",
+    "policyRevision": "5",
+    "intent": {
+      "accountId": "demo-account",
+      "operation": "demo.deliver",
+      "destination": "demo-inbox",
+      "payload": {
+        "text": "Review the draft."
+      },
+      "attachmentDigests": [],
+      "maxChargeMicroUsd": "0",
+      "preconditions": {
+        "resourceId": "draft-1",
+        "resourceVersion": "3"
+      }
+    },
+    "intentDigest": "d23be63e7d42de5f38471b09aff0037d829ab53089341254cd1943cba0cd08d2"
+  },
+  "page": {
+    "v": 1,
+    "workspaceId": "w1",
+    "epoch": "4",
+    "after": "cur_81",
+    "nextCursor": "cur_93",
+    "events": [
+      {
+        "v": 1,
+        "id": "ev89",
+        "workspaceId": "w1",
+        "epoch": "4",
+        "seq": "89",
+        "at": "2026-06-12T08:00:00.000Z",
+        "type": "run.queued",
+        "aggregate": {
+          "kind": "run",
+          "id": "r1",
+          "version": "1"
+        },
+        "causeId": "m1",
+        "traceId": "trace7",
+        "data": {
+          "taskId": "t1",
+          "agentId": "a1",
+          "conversationId": "c1"
+        }
+      }
+    ]
+  }
+}
