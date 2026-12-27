@@ -1,0 +1,7 @@
+# Scoped multiline composer
+
+D-056: a reusable plain-text composer using an accessible textarea, a visible send mode control and nested list controls. Enter sends in the default mode. Mod+Enter sends in either mode. Shift+Enter inserts a line; with Mod+Enter preference, Enter inserts a line. Never submit during input-method composition or auto-repeat. Provide explicit indent/outdent on selected list lines without trapping Tab. Limit input to 32,000 UTF-16 units and preserve text and selections.
+
+The host supplies exact current viewer, workspace, thread and authorization revision plus current submit availability. Before activation compare a fresh host snapshot, reject stale or unknown scope, and pass immutable scope/text plus AbortSignal to an injected submitter. The trusted submitter must authenticate, independently recheck authority and ensure idempotency before a real effect. Pending state fences duplicate submissions; context loss clears old text, invalidates work and aborts, without claiming committed effects can be undone. On uncertain completion keep text but disable further submissions until host reconciliation. No automatic retry.
+
+Draft is ephemeral only. D-055 durable persistence, real transport, actual message delivery, attachments, provider access, global settings sync and production architecture remain separate. The localhost fixture uses synthetic confirmation only. No shared dependency, schema or lockfile changes.
