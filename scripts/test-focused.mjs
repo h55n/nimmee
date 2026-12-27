@@ -48,6 +48,8 @@ function plan() {
       for (const required of [
         "packages/contracts/test/v1.test.ts",
         "packages/contracts/test/receipt-restart.test.ts",
+        "packages/contracts/test/projection-restart.test.ts",
+        "packages/contracts/test/review-regression.test.ts",
         wireContract,
       ]) {
         if (!tracked.has(required)) throw Error("Landed contract suite is incomplete: " + required);
@@ -67,6 +69,21 @@ function plan() {
     ["packages/connectors/src/note-selection.ts", "packages/connectors/test/note-selection.test.ts"],
     ["packages/ui/table/presentation.ts", "packages/ui/table/presentation.test.ts"],
     ["packages/ui/revisions/presentation.ts", "packages/ui/revisions/presentation.test.ts"],
+    ["apps/local/routines-ingress/ingress.ts", "apps/local/routines-ingress/test/ingress.test.ts", "apps/local/routines-ingress/test/ownership.test.ts"],
+    ["apps/local/routines-ingress/ownership.ts", "apps/local/routines-ingress/test/ownership.test.ts"],
+    ["apps/local/computer-control/control.ts", "apps/local/computer-control/control.test.ts"],
+    ["apps/local/artifact-intake/service.ts", "apps/local/artifact-intake/test/service.test.ts"],
+    ["apps/local/executor-leases/authority.ts", "apps/local/executor-leases/authority.test.ts"],
+    ["apps/local/stream-tickets/service.ts", "apps/local/stream-tickets/test/service.test.ts"],
+    ["packages/connectors/catalog/index.ts", "packages/connectors/catalog/test/catalog.test.ts"],
+    ["packages/connectors/catalog/cli.ts", "packages/connectors/catalog/test/catalog.test.ts"],
+    ["packages/connectors/src/authority.ts", "packages/connectors/test/conformance.test.ts"],
+    ["packages/connectors/src/catalog.ts", "packages/connectors/test/conformance.test.ts"],
+    ["packages/connectors/src/harness.ts", "packages/connectors/test/conformance.test.ts"],
+    ["packages/connectors/src/telegram.ts", "packages/connectors/test/telegram.test.ts", "packages/connectors/test/telegram-review.test.ts"],
+    ["packages/ui/shell-state.mjs", "packages/ui/test/shell-state.test.mjs", "packages/ui/test/workspace-scope-regression.test.mjs"],
+    ["packages/ui/transcript-search/model.ts", "packages/ui/transcript-search/model.test.ts"],
+    ["packages/ui/transcript-search/view.ts", "packages/ui/transcript-search/model.test.ts"],
   ];
   for (const [source, ...required] of requiredBySource) {
     if (!tracked.has(source)) continue;
