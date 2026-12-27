@@ -14,8 +14,8 @@ export function mountSidebarSections(container:HTMLElement,model:Sidebar){
   const nodes=new Map<string,HTMLElement>();
   let inputSequence=0;
   function focusable(node:HTMLElement,focusKey:string){node.dataset.focusKey=focusKey;nodes.set(focusKey,node);return node;}
-  function button(label:string,focusKey:string,enabled:boolean,action:()=>void){
-    const node=doc.createElement("button");node.type="button";node.textContent=label;node.disabled=!enabled;
+  function button(label:string,focusKey:string,enabled:boolean,action:()=>void,visibleLabel=label){
+    const node=doc.createElement("button");node.type="button";node.textContent=visibleLabel;node.setAttribute("aria-label",label);node.disabled=!enabled;
     focusable(node,focusKey);node.addEventListener("click",action);return node;
   }
   function move(scope:Scope,operation:Move,focusKey:string,fallback:string){
@@ -33,8 +33,8 @@ export function mountSidebarSections(container:HTMLElement,model:Sidebar){
       (target instanceof HTMLSelectElement)||(target instanceof HTMLInputElement))return;
     if(event.key==="ArrowUp"||event.key==="ArrowDown"){event.preventDefault();event.stopPropagation();action(event.key==="ArrowUp"?-1:1);}
   }
-  function source(node:HTMLElement,token:Drag){
-    node.draggable=latest.available;
+  function source(node:HTMLElement,token:Drag,label:string){
+    node.draggable=latest.available;node.className="sidebar-drag-handle";node.textContent="Drag";node.setAttribute("role","img");node.setAttribute("aria-label",label);
     node.addEventListener("dragstart",event=>{
       if(!latest.available||!latest.scope||!scopeEquals(token.scope,latest.scope)||!event.dataTransfer){event.preventDefault();return;}
       drag=token;event.dataTransfer.effectAllowed="move";event.dataTransfer.setData("text/plain","nimmee-local-section-move");
@@ -67,11 +67,11 @@ export function mountSidebarSections(container:HTMLElement,model:Sidebar){
       const collapse=button((group.collapsed?"Expand ":"Collapse ")+group.name,collapseKey,true,()=>{model.toggle(scope,group.id);});
       collapse.setAttribute("aria-expanded",String(!group.collapsed));collapse.setAttribute("aria-controls",id+"-items-"+index);
       const upKey=key("section",group.id,"up"),downKey=key("section",group.id,"down");
-      const up=button("Move "+group.name+" section up",upKey,view.available&&index>0,()=>moveRelative(scope,group.id,null,-1,upKey,sectionKey));
-      const down=button("Move "+group.name+" section down",downKey,view.available&&index<view.groups.length-1,()=>moveRelative(scope,group.id,null,1,downKey,sectionKey));
+      const up=button("Move "+group.name+" section up",upKey,view.available&&index>0,()=>moveRelative(scope,group.id,null,-1,upKey,sectionKey),"Up");
+      const down=button("Move "+group.name+" section down",downKey,view.available&&index<view.groups.length-1,()=>moveRelative(scope,group.id,null,1,downKey,sectionKey),"Down");
       const actions=doc.createElement("div");actions.className="sidebar-actions";actions.append(collapse,up,down);header.append(actions);
       header.addEventListener("keydown",event=>arrow(event,step=>moveRelative(scope,group.id,null,step,sectionKey,sectionKey)));
-      source(header,{scope,kind:"section",sectionId:group.id});
+      const sectionHandle=doc.createElement("span");source(sectionHandle,{scope,kind:"section",sectionId:group.id},"Drag "+group.name+" section");header.prepend(sectionHandle);
       target(header,token=>token.kind==="section"?{kind:"section",sectionId:token.sectionId,beforeSectionId:group.id}:
         {kind:"item",itemId:token.itemId,fromSectionId:token.sectionId,toSectionId:group.id,beforeItemId:null},sectionKey,sectionKey);
       section.append(header);
@@ -86,8 +86,8 @@ export function mountSidebarSections(container:HTMLElement,model:Sidebar){
           row.append(name,detail);
           const controls=doc.createElement("div");controls.className="sidebar-actions";
           const itemUp=key("item",item.id,"up"),itemDown=key("item",item.id,"down");
-          controls.append(button("Move "+item.label+" up",itemUp,view.available&&itemIndex>0,()=>moveRelative(scope,group.id,item.id,-1,itemUp,rowKey)),
-            button("Move "+item.label+" down",itemDown,view.available&&itemIndex<group.items.length-1,()=>moveRelative(scope,group.id,item.id,1,itemDown,rowKey)));
+          controls.append(button("Move "+item.label+" up",itemUp,view.available&&itemIndex>0,()=>moveRelative(scope,group.id,item.id,-1,itemUp,rowKey),"Up"),
+            button("Move "+item.label+" down",itemDown,view.available&&itemIndex<group.items.length-1,()=>moveRelative(scope,group.id,item.id,1,itemDown,rowKey),"Down"));
           const field=doc.createElement("select"),fieldId=id+"-move-"+ ++inputSequence;
           field.id=fieldId;field.disabled=!view.available;
           const moveLabel=doc.createElement("label");moveLabel.htmlFor=fieldId;moveLabel.textContent="Move "+item.label+" to section";
@@ -99,12 +99,12 @@ export function mountSidebarSections(container:HTMLElement,model:Sidebar){
           const moveKey=key("item",item.id,"move");
           const go=button("Move "+item.label+" to selected section",moveKey,false,()=>{
             if(field.value)move(scope,{kind:"item",itemId:item.id,fromSectionId:group.id,toSectionId:field.value,beforeItemId:null},moveKey,rowKey);
-          });
+          },"Move");
           field.addEventListener("change",()=>{go.disabled=!view.available||!field.value;});
           const chooser=doc.createElement("div");chooser.className="sidebar-chooser";chooser.append(moveLabel,field,go);controls.append(chooser);
           row.append(controls);
           row.addEventListener("keydown",event=>arrow(event,step=>moveRelative(scope,group.id,item.id,step,rowKey,rowKey)));
-          source(row,{scope,kind:"item",sectionId:group.id,itemId:item.id});
+          const itemHandle=doc.createElement("span");source(itemHandle,{scope,kind:"item",sectionId:group.id,itemId:item.id},"Drag "+item.label);row.prepend(itemHandle);
           target(row,token=>token.kind==="item"?{kind:"item",itemId:token.itemId,fromSectionId:token.sectionId,toSectionId:group.id,beforeItemId:item.id}:null,rowKey,rowKey);
           list.append(row);
         }

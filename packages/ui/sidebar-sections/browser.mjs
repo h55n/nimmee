@@ -31,7 +31,19 @@ try{
   await page.waitForFunction(()=>document.querySelector("#count")?.textContent==="Updates: 2");
   assert.deepEqual(await names(design),["Atlas <literal>","Planning room","Review room"]);
   const iris=ops.locator("li").filter({has:page.getByText("Iris",{exact:true})});
-  await atlas.locator("strong").dragTo(iris.locator("strong"));
+  async function visibleDrag(source,target){
+    await source.scrollIntoViewIfNeeded();
+    let a=await source.boundingBox(),b=await target.boundingBox();
+    assert.ok(a&&b);
+    await page.evaluate(({top,bottom})=>window.scrollBy(0,(top+bottom)/2-innerHeight/2),{top:a.y,bottom:b.y+b.height});
+    a=await source.boundingBox();b=await target.boundingBox();
+    assert.ok(a&&b);
+    const viewport=page.viewportSize(),sx=a.x+a.width/2,sy=a.y+a.height/2,tx=b.x+b.width/2,ty=b.y+b.height/2;
+    assert.ok(sy>=0&&sy<viewport.height&&ty>=0&&ty<viewport.height,"Both explicit pointer targets must be visible");
+    await page.mouse.move(sx,sy);await page.mouse.down();await page.mouse.move(sx+7,sy+5,{steps:3});
+    await page.mouse.move(tx,ty,{steps:12});await page.mouse.move(tx+1,ty+1);await page.mouse.up();
+  }
+  await visibleDrag(atlas.getByRole("img",{name:"Drag Atlas <literal>"}),iris.locator("strong"));
   await page.waitForFunction(()=>document.querySelector("#count")?.textContent==="Updates: 3");
   assert.deepEqual(await names(ops),["Atlas <literal>","Iris"]);
   assert.deepEqual(await names(design),["Planning room","Review room"]);
@@ -43,7 +55,7 @@ try{
   await design.getByRole("button",{name:"Move Design section down"}).click();
   await page.waitForFunction(()=>document.querySelector("#count")?.textContent==="Updates: 5");
   assert.deepEqual(await nav.locator("h2").allTextContents(),["Operations","Design","Archive"]);
-  await design.getByRole("heading",{name:"Design"}).dragTo(ops.getByRole("heading",{name:"Operations"}));
+  await visibleDrag(design.getByRole("img",{name:"Drag Design section"}),ops.getByRole("heading",{name:"Operations"}));
   await page.waitForFunction(()=>document.querySelector("#count")?.textContent==="Updates: 6");
   assert.deepEqual(await nav.locator("h2").allTextContents(),["Design","Operations","Archive"]);
   await page.getByRole("button",{name:"Hold next update"}).click();
