@@ -25,6 +25,7 @@ The demo chooses context within a token limit, estimates a sample model charge a
 |[Economics](docs/economics.md)|Plans, usage, resets, payment and risk assumptions|
 |[Experience](docs/experience.md) · [Desktop](docs/features-desktop.md)|UI, themes, accessibility and screen scenarios|
 |[Agents](docs/features-agents.md) · [Integrations](docs/features-integrations.md)|Runtime and connector requirements|
+|[Plugin inventory](docs/catalog.md)|269 stable plugin test IDs with display names|
 |[Delivery](docs/delivery.md) · [Contributor rules](AGENTS.md)|Milestones, ownership and merge protocol|
 
 Checkboxes describe intended behavior. The issue tracker records implementation and verification. All plans and prices are provisional. Private development repository. Distribution requires dependency, asset and vendor review.

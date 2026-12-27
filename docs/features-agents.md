@@ -100,4 +100,3 @@ Each unchecked item is a proposed requirement. Run the acceptance scenario on ea
 - [ ] **A-082 · Sources** — Connect mail and calendars independently. Show last review, exclusions, errors and usage. Revoking a source stops future checks.
 - [ ] **A-083 · Today** — Rank up to three items across hosts with pinned and urgent work prioritized. Group notifications privately even for shared chats.
 - [ ] **A-084 · Follow-up history** — Open source messages, snooze, dismiss, complete and restore. Synchronize changes to the owning host and suppress duplicate alerts.
-

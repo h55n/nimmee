@@ -99,4 +99,3 @@ Each unchecked item is a proposed requirement. Run the acceptance scenario on ea
 - [ ] **I-075 · Meeting disclosure** — Announce identity and transcription before capture. Leave on failed disclosure. Honor stop requests and enforce a four-hour limit.
 - [ ] **I-076 · Meeting notes** — Answer tagged questions under posting policy. Deliver transcript, attendees, decisions, open questions and action owners. Test opt-in calendar joining.
 - [ ] **I-077 · Transcription** — Show provider, quota and setup state. Support authorized ElevenLabs, Groq, OpenAI or local Whisper routes without exposing credentials to the meeting desktop.
-

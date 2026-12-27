@@ -12,3 +12,9 @@ for (const [area,prefix] of Object.entries({desktop:'D',agents:'A',integrations:
   console.log(area,checks.length)
 }
 console.log(ids.size,'catalog checks indexed')
+const catalog = readFileSync('docs/catalog.md','utf8')
+const plugins = [...catalog.matchAll(/^\| (I-002-\d{3}) \| `([^`]+)` \|/gm)]
+if (plugins.length !== 269 || [1,2].some(i=>new Set(plugins.map(row=>row[i])).size !== plugins.length)) {
+  throw Error('Missing or duplicate plugin identifiers')
+}
+console.log(plugins.length,'plugin records indexed')
