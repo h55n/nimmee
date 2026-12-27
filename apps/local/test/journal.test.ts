@@ -119,6 +119,8 @@ test('expired approval cannot be granted or dispatched', () => fixture(dir => {
         approve(j, y);
         time += 300000;
         assert.throws(() => approve(j, x), code('approval_expired'));
+        assert.equal(j.get(a.id).state, 'failed');
+        assert.equal(j.get(a.id).approval?.status, 'revoked');
         assert.equal(j.advance(b.id, p).state, 'failed');
         assert.equal(p.countNotes(), 0);
     }
@@ -175,11 +177,56 @@ for (const point of ['after_dispatch_intent', 'after_provider_commit']) {
         try {
             const r = j.get(v.id);
             assert.equal(r.effect, 'dispatching');
-            j.cancel(v.id, 'stop', r.version);
+            const cancelled = j.cancel(v.id, 'stop', r.version);
+            const dbPath = join(dir, 'journal.sqlite');
+            function durableRun() {
+                const db = new DatabaseSync(dbPath);
+                try {
+                    return db.prepare('SELECT * FROM run WHERE id=?').get(v.id);
+                }
+                finally { db.close(); }
+            }
+            const unchanged = durableRun();
             const final = j.advance(v.id, p);
+            assert.deepEqual(durableRun(), unchanged);
             assert.equal(final.state, 'cancelled');
+            assert.equal(final.version, cancelled.version);
             assert.equal(p.countNotes(), point === 'after_provider_commit' ? 1 : 0);
             assert.equal(Boolean(final.receipt), point === 'after_provider_commit');
+            assert.equal(final.effect, point === 'after_provider_commit' ? 'applied' : 'none');
+            j.close();
+            j = open(dir);
+            assert.deepEqual(j.get(v.id), final);
+            assert.deepEqual(j.resumePending(p), []);
+            assert.deepEqual(j.advance(v.id, p), final);
+            let cursor = '0', terminal: { state: string; version: string } | undefined;
+            let effect: { state: string; receipt?: string } | undefined;
+            let reconciliations = 0;
+            for (;;) {
+                const events = j.events(cursor, 2);
+                if (events.length === 0) break;
+                cursor = events.at(-1)!.seq;
+                for (const e of events) {
+                    if (e.aggregate.kind === 'run' && e.aggregate.id === v.id && e.type === 'run.cancelled')
+                        terminal = { state: e.type.slice(4), version: e.aggregate.version };
+                    if (e.aggregate.kind === 'effect' && e.type === 'effect.reconciled' && e.data.runId === v.id) {
+                        assert.equal(e.aggregate.id, j.effectPreview(v.id).id);
+                        assert.equal(e.aggregate.version, '1');
+                        assert.equal(e.data.effectId, e.aggregate.id);
+                        reconciliations++;
+                        if (e.data.outcome === 'applied' && typeof e.data.receipt === 'string')
+                            effect = { state: 'applied', receipt: e.data.receipt };
+                        else {
+                            assert.equal(e.data.outcome, 'absent');
+                            assert(!Object.hasOwn(e.data, 'receipt'));
+                            effect = { state: 'none' };
+                        }
+                    }
+                }
+            }
+            assert.equal(reconciliations, 1);
+            assert.deepEqual(terminal, { state: final.state, version: final.version });
+            assert.deepEqual(effect, { state: final.effect, ...(final.receipt ? { receipt: final.receipt } : {}) });
         }
         finally {
             j.close();
@@ -289,4 +336,73 @@ test('bounded restart scan skips blocked sessions rather than approving implicit
         j.close();
         p.close();
     }
+}));
+
+test('restart expires a pending same-session head and resumes its waiting follower', () => fixture(dir => {
+    let now = Date.parse('2026-12-20T00:00:00.000Z');
+    let journal = open(dir, () => now);
+    const fake = provider(dir);
+    try {
+        const head = journal.create('same-room', 'head', body());
+        const next = journal.create('same-room', 'next', body('m2'));
+        const waiting = journal.advance(head.id, fake);
+        assert.equal(waiting.state, 'waiting');
+        assert.equal(journal.advance(next.id, fake).state, 'queued');
+        journal.close();
+        now = Date.parse(waiting.approval!.expiresAt);
+        journal = open(dir, () => now);
+        const recovered = journal.resumePending(fake);
+        assert.deepEqual(recovered.map(v => [v.id, v.state]), [[head.id, 'failed'], [next.id, 'waiting']]);
+        assert.equal(journal.get(head.id).approval?.status, 'revoked');
+        assert.throws(() => approve(journal, waiting), code('version_conflict'));
+        assert.equal(fake.countNotes(), 0);
+        assert.deepEqual(journal.resumePending(fake), []);
+        assert.equal(journal.events().filter(e => e.type === 'run.failed' && e.data.reason === 'approval_expired').length, 1);
+    }
+    finally {
+        journal.close();
+        fake.close();
+    }
+}));
+
+test('direct follower advance releases a lapsed head without bypassing an unexpired wait', () => fixture(dir => {
+    let now = Date.parse('2026-12-20T00:00:00.000Z');
+    const journal = open(dir, () => now);
+    const fake = provider(dir);
+    try {
+        const head = journal.create('same-room', 'head', body());
+        const next = journal.create('same-room', 'next', body('m2'));
+        const waiting = journal.advance(head.id, fake);
+        now = Date.parse(waiting.approval!.expiresAt) - 1;
+        assert.equal(journal.advance(next.id, fake).state, 'queued');
+        now++;
+        assert.equal(journal.advance(next.id, fake).state, 'waiting');
+        assert.equal(journal.get(head.id).state, 'failed');
+        assert.equal(fake.countNotes(), 0);
+    }
+    finally {
+        journal.close();
+        fake.close();
+    }
+}));
+
+test('foreign sqliteMetadata rows and original application/version markers are untouched', () => fixture(dir => {
+    const file = join(dir, 'journal.sqlite');
+    writeFileSync(file, '', { mode: 0o600 });
+    const setup = new DatabaseSync(file);
+    try {
+        setup.exec("CREATE TABLE sqliteMetadata(v INTEGER); INSERT INTO sqliteMetadata VALUES(17);");
+        setup.exec("PRAGMA application_id=0; PRAGMA user_version=0; PRAGMA journal_mode=DELETE;");
+    }
+    finally { setup.close(); }
+    assert.throws(() => open(dir).close(), code('incompatible_database'));
+    const db = new DatabaseSync(file);
+    try {
+        assert.equal(db.prepare('SELECT v FROM sqliteMetadata').get()?.v, 17);
+        assert.equal(db.prepare('PRAGMA application_id').get()?.application_id, 0);
+        assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 0);
+        assert.equal(db.prepare('PRAGMA journal_mode').get()?.journal_mode, 'delete');
+        assert.deepEqual(db.prepare('SELECT name FROM sqlite_schema').all().map(r => r.name), ['sqliteMetadata']);
+    }
+    finally { db.close(); }
 }));

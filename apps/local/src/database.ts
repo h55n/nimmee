@@ -35,7 +35,7 @@ export function openDatabase(file: string, application: number, schema: string):
             const ver = db.prepare('PRAGMA user_version').get()!.user_version;
             if (app === application && ver === 1)
                 return;
-            const empty = db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").get()!.n === 0;
+            const empty = db.prepare('SELECT 1 FROM main.sqlite_schema LIMIT 1').get() === undefined;
             if (app !== 0 || ver !== 0 || !empty)
                 throw new JournalError('incompatible_database');
             db.exec(schema);

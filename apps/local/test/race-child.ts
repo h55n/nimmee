@@ -3,8 +3,9 @@ import { join } from 'node:path';
 import { LocalJournal } from '../src/journal.ts';
 import { FakeNoteProvider } from '../src/fake-provider.ts';
 import { JournalError } from '../src/database.ts';
-const [dir, id, mode, key] = process.argv.slice(2);
-const j = new LocalJournal(join(dir, 'journal.sqlite'), 'w1', 'owner');
+const [dir, id, mode, key, fixedTime] = process.argv.slice(2);
+const j = new LocalJournal(join(dir, 'journal.sqlite'), 'w1', 'owner',
+    fixedTime === undefined ? {} : { now: () => Number(fixedTime) });
 const p = new FakeNoteProvider(join(dir, 'provider.sqlite'));
 const before = j.get(id);
 process.once('message', () => {

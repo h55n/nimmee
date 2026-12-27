@@ -4,6 +4,24 @@ import { JournalError, journalSchema, openDatabase, transaction } from './databa
 import { digest, FakeNoteProvider, intentDigest } from './fake-provider.ts';
 import type { NoteIntent } from './fake-provider.ts';
 type Row = Record<string, unknown>;
+type EffectResolution =
+    | { runId: string; effectId: string; outcome: 'absent' }
+    | { runId: string; effectId: string; outcome: 'applied'; receipt: string };
+const lapsedDecision = Symbol('lapsedDecision');
+
+function effectResolution(value: unknown): EffectResolution | null {
+    if (typeof value !== 'object' || value === null || Array.isArray(value))
+        return null;
+    const data = value as Record<string, unknown>;
+    if (typeof data.runId !== 'string' || typeof data.effectId !== 'string' || !/^[0-9a-f]{64}$/.test(data.effectId))
+        return null;
+    if (data.outcome === 'absent' && Object.keys(data).length === 3)
+        return { runId: data.runId, effectId: data.effectId, outcome: 'absent' };
+    if (data.outcome === 'applied' && Object.keys(data).length === 4 &&
+        typeof data.receipt === 'string' && /^[-A-Za-z0-9_:.]{1,128}$/.test(data.receipt))
+        return { runId: data.runId, effectId: data.effectId, outcome: 'applied', receipt: data.receipt };
+    return null;
+}
 export interface AppendBody {
     id: string;
     parts: {
@@ -35,7 +53,7 @@ export interface EventV1 {
     at: string;
     type: string;
     aggregate: {
-        kind: 'run';
+        kind: 'run' | 'effect';
         id: string;
         version: string;
     };
@@ -127,15 +145,38 @@ export class LocalJournal {
         return { v: 1 as const, id: this.#effectId(id, hash), workspaceId: this.#workspace, runId: id,
             grantRevision: '1', policyRevision: '1', intent: this.#intent(r), intentDigest: hash };
     }
-    get(id: string): RunView {
-        const r = this.#row(id);
-        return { id: String(r.id), state: r.state as RunView['state'], version: String(r.version), effect: String(r.effect),
-            ...(r.approval_id ? { approval: { id: String(r.approval_id), digest: String(r.approval_digest), expiresAt: String(r.approval_expiry), status: String(r.approval), intent: this.#intent(r) } } : {}),
-            ...(r.provider_receipt ? { receipt: String(r.provider_receipt) } : {}) };
+    #reconciled(r: Row): EffectResolution | null {
+        if (r.state !== 'cancelled' || r.effect !== 'dispatching')
+            return null;
+        const event = this.#db.prepare(
+            "SELECT detail FROM events WHERE workspace=? AND run_id=? AND kind='effect.reconciled' ORDER BY seq DESC LIMIT 1"
+        ).get(this.#workspace, String(r.id));
+        if (!event)
+            return null;
+        const outcome = effectResolution(JSON.parse(String(event.detail)));
+        if (!outcome || outcome.runId !== r.id || typeof r.approval_digest !== 'string' ||
+            outcome.effectId !== this.#effectId(String(r.id), r.approval_digest))
+            throw new JournalError('invalid_effect_event');
+        return outcome;
     }
-    #event(r: Row, kind: string, cause: string, data: Record<string, unknown> = {}): void {
+    get(id: string): RunView {
+        const r = this.#row(id), resolved = this.#reconciled(r);
+        const effect = !resolved ? String(r.effect) : resolved.outcome === 'applied' ? 'applied' : 'none';
+        const receipt = resolved ? (resolved.outcome === 'applied' ? resolved.receipt : undefined) :
+            r.provider_receipt ? String(r.provider_receipt) : undefined;
+        return { id: String(r.id), state: r.state as RunView['state'], version: String(r.version), effect,
+            ...(r.approval_id ? { approval: { id: String(r.approval_id), digest: String(r.approval_digest), expiresAt: String(r.approval_expiry), status: String(r.approval), intent: this.#intent(r) } } : {}),
+            ...(receipt ? { receipt } : {}) };
+    }
+    #event(r: Row, kind: string, cause: string, data: Record<string, unknown> = {}, version = Number(r.version)): void {
         this.#db.prepare('INSERT INTO events(workspace,run_id,id,at,kind,version,cause,detail) VALUES(?,?,?,?,?,?,?,?)')
-            .run(this.#workspace, String(r.id), randomUUID(), new Date(this.#now()).toISOString(), kind, Number(r.version), cause, JSON.stringify(data));
+            .run(this.#workspace, String(r.id), randomUUID(), new Date(this.#now()).toISOString(), kind, version, cause, JSON.stringify(data));
+    }
+    #reconcileCancelled(r: Row, effectId: string, receipt: string | undefined): void {
+        const common = { runId: String(r.id), effectId };
+        const result: EffectResolution = receipt === undefined ?
+            { ...common, outcome: 'absent' } : { ...common, outcome: 'applied', receipt };
+        this.#event(r, 'effect.reconciled', 'fixture-worker', result, 1);
     }
     #change(id: string, state: string, cause: string, detail: Record<string, unknown> = {}): Row {
         this.#db.prepare('UPDATE run SET state=?,version=version+1 WHERE workspace=? AND id=?').run(state, this.#workspace, id);
@@ -144,9 +185,19 @@ export class LocalJournal {
         this.#event(row, 'run.' + state, cause, data);
         return row;
     }
-    #command(route: string, key: string, hash: string, action: () => RunView): RunView {
+    #expireApproval(r: Row, now: number): boolean {
+        if (r.state !== 'waiting' || r.approval !== 'pending' ||
+            !(Date.parse(String(r.approval_expiry)) <= now))
+            return false;
+        const id = String(r.id);
+        this.#db.prepare("UPDATE run SET approval='revoked' WHERE workspace=? AND id=?")
+            .run(this.#workspace, id);
+        this.#change(id, 'failed', 'approval-expiry', { reason: 'approval_expired' });
+        return true;
+    }
+    #command(route: string, key: string, hash: string, action: () => RunView | typeof lapsedDecision): RunView {
         ident(key);
-        return transaction(this.#db, () => {
+        const outcome = transaction(this.#db, () => {
             const prior = this.#db.prepare('SELECT digest,result FROM command_receipt WHERE workspace=? AND subject=? AND route=? AND key=?').get(this.#workspace, this.#owner, route, key);
             if (prior) {
                 if (prior.digest !== hash)
@@ -154,9 +205,13 @@ export class LocalJournal {
                 return JSON.parse(String(prior.result)) as RunView;
             }
             const result = action();
-            this.#db.prepare('INSERT INTO command_receipt VALUES(?,?,?,?,?,?)').run(this.#workspace, this.#owner, route, key, hash, JSON.stringify(result));
+            if (result !== lapsedDecision)
+                this.#db.prepare('INSERT INTO command_receipt VALUES(?,?,?,?,?,?)').run(this.#workspace, this.#owner, route, key, hash, JSON.stringify(result));
             return result;
         });
+        if (outcome === lapsedDecision)
+            throw new JournalError('approval_expired');
+        return outcome;
     }
     create(conversation: string, key: string, body: unknown): RunView {
         ident(conversation);
@@ -196,8 +251,8 @@ export class LocalJournal {
             this.#version(r, version);
             if (r.state !== 'waiting' || r.approval !== 'pending' || r.approval_id !== approvalId || r.approval_digest !== expectedDigest || intentDigest(this.#intent(r)) !== expectedDigest)
                 throw new JournalError('intent_mismatch');
-            if (Date.parse(String(r.approval_expiry)) <= this.#now())
-                throw new JournalError('approval_expired');
+            if (this.#expireApproval(r, this.#now()))
+                return lapsedDecision;
             this.#db.prepare('UPDATE run SET approval=? WHERE workspace=? AND id=?').run(allow ? 'approved' : 'denied', this.#workspace, id);
             this.#change(id, allow ? 'queued' : 'cancelled', key, { decision: allow ? 'approved' : 'denied' });
             this.#fault('before_decision_commit');
@@ -225,31 +280,52 @@ export class LocalJournal {
         natural(after);
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 256)
             throw new JournalError('invalid_page');
-        return this.#db.prepare('SELECT * FROM events WHERE workspace=? AND seq>? ORDER BY seq LIMIT ?').all(this.#workspace, Number(after), limit).map(e => ({
-            v: 1, id: String(e.id), workspaceId: this.#workspace, epoch: '1', seq: String(e.seq), at: String(e.at), type: String(e.kind),
-            aggregate: { kind: 'run', id: String(e.run_id), version: String(e.version) }, causeId: String(e.cause), traceId: String(e.run_id), data: JSON.parse(String(e.detail)) as Record<string, unknown>
-        }));
+        return this.#db.prepare('SELECT * FROM events WHERE workspace=? AND seq>? ORDER BY seq LIMIT ?').all(this.#workspace, Number(after), limit).map(e => {
+            const data = JSON.parse(String(e.detail)) as Record<string, unknown>;
+            const resolution = e.kind === 'effect.reconciled' ? effectResolution(data) : null;
+            return {
+                v: 1, id: String(e.id), workspaceId: this.#workspace, epoch: '1', seq: String(e.seq), at: String(e.at), type: String(e.kind),
+                aggregate: { kind: resolution ? 'effect' : 'run', id: resolution?.effectId ?? String(e.run_id), version: String(e.version) },
+                causeId: String(e.cause), traceId: String(e.run_id), data
+            };
+        });
     }
     // Bounded restart scan: a parked session must not starve an unrelated session.
     // This only advances work whose approval or queued input is already durable.
     resumePending(provider: FakeNoteProvider, limit = 32): RunView[] {
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 128)
             throw new JournalError('invalid_page');
+        const expired = transaction(this.#db, () => {
+            const now = this.#now();
+            const rows = this.#db.prepare(`
+                SELECT * FROM run WHERE workspace=? AND state='waiting' AND approval='pending'
+                AND approval_expiry<=? ORDER BY rowid LIMIT ?
+            `).all(this.#workspace, new Date(now).toISOString(), limit);
+            return rows.filter(r => this.#expireApproval(r, now)).map(r => this.get(String(r.id)));
+        });
         const ids = this.#db.prepare(`
       SELECT r.id FROM run r WHERE r.workspace=? AND (
-        r.effect='dispatching' OR (r.state='queued' AND NOT EXISTS (
+        (r.effect='dispatching' AND NOT EXISTS (
+          SELECT 1 FROM events e WHERE e.workspace=r.workspace AND e.run_id=r.id AND e.kind='effect.reconciled'))
+        OR (r.state='queued' AND NOT EXISTS (
           SELECT 1 FROM run ahead WHERE ahead.workspace=r.workspace
           AND ahead.conversation=r.conversation AND ahead.agent=r.agent
           AND ahead.state NOT IN ('succeeded','failed','cancelled') AND ahead.rowid<r.rowid)))
-      ORDER BY r.rowid LIMIT ?`).all(this.#workspace, limit);
-        return ids.map(r => this.advance(String(r.id), provider));
+      ORDER BY r.rowid LIMIT ?`).all(this.#workspace, limit - expired.length);
+        return [...expired, ...ids.map(r => this.advance(String(r.id), provider))];
     }
     // Trusted local executor entry point. No polling loop, public listener or arbitrary action.
     advance(id: string, provider: FakeNoteProvider, onDelta?: (d: Delta) => void): RunView {
         const plan = transaction(this.#db, () => {
             const r = this.#row(id);
+            const now = this.#now();
+            if (this.#expireApproval(r, now))
+                return 'none';
             if (r.state === 'queued' && r.approval === 'none') {
-                const head = this.#db.prepare("SELECT id FROM run WHERE workspace=? AND conversation=? AND agent=? AND state NOT IN ('succeeded','cancelled','failed') ORDER BY rowid LIMIT 1").get(this.#workspace, String(r.conversation), String(r.agent));
+                const findHead = this.#db.prepare("SELECT * FROM run WHERE workspace=? AND conversation=? AND agent=? AND state NOT IN ('succeeded','cancelled','failed') ORDER BY rowid LIMIT 1");
+                let head = findHead.get(this.#workspace, String(r.conversation), String(r.agent));
+                if (head && head.id !== id && this.#expireApproval(head, now))
+                    head = findHead.get(this.#workspace, String(r.conversation), String(r.agent));
                 if (head?.id !== id)
                     return 'none';
                 this.#db.prepare('UPDATE run SET generation=generation+1 WHERE workspace=? AND id=?').run(this.#workspace, id);
@@ -270,7 +346,7 @@ export class LocalJournal {
                 this.#change(id, 'running', 'fixture-worker', { effect: 'dispatching' });
                 return 'submit';
             }
-            return r.effect === 'dispatching' ? 'reconcile' : 'none';
+            return r.effect === 'dispatching' && !this.#reconciled(r) ? 'reconcile' : 'none';
         });
         if (plan === 'preview') {
             this.#fault('after_prepare');
@@ -285,7 +361,7 @@ export class LocalJournal {
             // check with simulated delivery; the independent provider enforces its effect key.
             transaction(this.#db, () => {
                 const r = this.#row(id);
-                if (r.effect !== 'dispatching')
+                if (r.effect !== 'dispatching' || this.#reconciled(r))
                     return;
                 if (r.provider_id !== provider.id)
                     throw new JournalError('wrong_provider');
@@ -293,11 +369,14 @@ export class LocalJournal {
                 if (r.approval !== 'consumed' || r.approval_digest !== hash)
                     throw new JournalError('intent_mismatch');
                 let receipt = provider.lookup(effectKey, hash);
+                if (r.state === 'cancelled') {
+                    this.#reconcileCancelled(r, effectKey, receipt);
+                    return;
+                }
                 if (!receipt) {
-                    if (r.state === 'cancelled' || Date.parse(String(r.approval_expiry)) <= this.#now()) {
+                    if (Date.parse(String(r.approval_expiry)) <= this.#now()) {
                         this.#db.prepare("UPDATE run SET effect='none' WHERE workspace=? AND id=?").run(this.#workspace, id);
-                        if (r.state !== 'cancelled')
-                            this.#change(id, 'failed', 'fixture-worker', { reason: 'approval_expired' });
+                        this.#change(id, 'failed', 'fixture-worker', { reason: 'approval_expired' });
                         return;
                     }
                     // Only this durable, idempotent fake provider can definitively report absence.
@@ -305,10 +384,7 @@ export class LocalJournal {
                     this.#fault('after_provider_commit');
                 }
                 this.#db.prepare("UPDATE run SET effect='applied',provider_receipt=? WHERE workspace=? AND id=?").run(receipt, this.#workspace, id);
-                if (r.state === 'cancelled')
-                    this.#event(r, 'effect.reconciled', 'fixture-worker', { receipt });
-                else
-                    this.#change(id, 'succeeded', 'fixture-worker', { receipt });
+                this.#change(id, 'succeeded', 'fixture-worker', { receipt });
             });
             this.#fault('after_receipt');
         }
