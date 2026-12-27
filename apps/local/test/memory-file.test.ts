@@ -149,6 +149,17 @@ test('observed same-size competing edit during the second read is rejected', asy
   interleaveRead(t,handle,async()=>writeFile(file,'WXYZ!').then(()=>writeFile(file,'WXYZ')),2);
   await assert.rejects(inspectMemoryFile(handle,64),fails('changed'));
 });
+test('second-read same-size write is rejected even when coarse metadata stays unchanged', async t => {
+  const {handle,file} = await fixture(t,'ABCD');
+  const observed=await handle.stat({bigint:true});
+  // Model the timestamps a filesystem may expose until the reader releases its handle.
+  // File content, the writer, and all positioned data reads remain real.
+  t.mock.method(handle,'stat',async()=>observed);
+  let wrote=false;
+  interleaveRead(t,handle,async()=>{await writeFile(file,'WXYZ');wrote=true;},2);
+  await assert.rejects(inspectMemoryFile(handle,64),fails('changed'));
+  assert.equal(wrote,true);
+});
 test('ordinary short reads preserve byte order and report exact revision', async t => {
   const {handle}=await fixture(t,'synthetic!');
   const read=handle.read.bind(handle);
