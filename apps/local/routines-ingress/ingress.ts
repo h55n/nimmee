@@ -1,5 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
+import { initializeRoutineStore, write } from './ownership.ts'
 
 type RouteState = 'active' | 'disabled' | 'membership-revoked'
 
@@ -66,7 +67,7 @@ const RATE_LIMIT = 60
 const INSTALLATION_CAPACITY = 4096
 
 const SCHEMA = `
-  CREATE TABLE IF NOT EXISTS routine_ingress_binding (
+  CREATE TABLE main.routine_ingress_binding (
     route_id TEXT PRIMARY KEY NOT NULL,
     workspace_id TEXT NOT NULL,
     installation_id TEXT NOT NULL,
@@ -81,7 +82,7 @@ const SCHEMA = `
     UNIQUE (workspace_id, installation_id),
     UNIQUE (workspace_id, installation_id, route_id)
   ) STRICT;
-  CREATE TABLE IF NOT EXISTS routine_ingress_inbox (
+  CREATE TABLE main.routine_ingress_inbox (
     workspace_id TEXT NOT NULL,
     installation_id TEXT NOT NULL,
     external_event_id TEXT NOT NULL,
@@ -97,9 +98,9 @@ const SCHEMA = `
     FOREIGN KEY (workspace_id, installation_id, route_id)
       REFERENCES routine_ingress_binding (workspace_id, installation_id, route_id)
   ) STRICT;
-  CREATE INDEX IF NOT EXISTS routine_ingress_rate_idx
+  CREATE INDEX main.routine_ingress_rate_idx
     ON routine_ingress_inbox (workspace_id, installation_id, received_at_ms);
-  CREATE TABLE IF NOT EXISTS routine_ingress_pending (
+  CREATE TABLE main.routine_ingress_pending (
     position INTEGER PRIMARY KEY,
     workspace_id TEXT NOT NULL,
     installation_id TEXT NOT NULL,
@@ -108,7 +109,7 @@ const SCHEMA = `
     FOREIGN KEY (workspace_id, installation_id, external_event_id)
       REFERENCES routine_ingress_inbox (workspace_id, installation_id, external_event_id)
   ) STRICT;
-  CREATE INDEX IF NOT EXISTS routine_ingress_pending_scope_idx
+  CREATE INDEX main.routine_ingress_pending_scope_idx
     ON routine_ingress_pending (workspace_id, position);
 `
 
@@ -160,18 +161,6 @@ function verify(key: Uint8Array, request: SignedEvent, body: Buffer): boolean {
   return timingSafeEqual(mac, Buffer.from(request.tag, 'hex'))
 }
 
-function write<T>(db: DatabaseSync, operation: () => T): T {
-  db.exec('BEGIN IMMEDIATE')
-  try {
-    const result = operation()
-    db.exec('COMMIT')
-    return result
-  } catch (error) {
-    if (db.isTransaction) db.exec('ROLLBACK')
-    throw error
-  }
-}
-
 function pending(row: Row): PendingEvent {
   const { workspaceId, installationId, externalEventId, routeId, memberId, routineId,
     senderRef, topic, bindingRevision, receivedAtMs, bodyDigest } = row
@@ -185,45 +174,44 @@ function pending(row: Row): PendingEvent {
 
 export function createRoutineIngress(db: DatabaseSync, options: IngressOptions) {
   const now = options.now ?? Date.now
-  db.exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL')
-  write(db, () => db.exec(SCHEMA))
+  initializeRoutineStore(db, SCHEMA)
 
   const findBinding = db.prepare(`
     SELECT route_id routeId, workspace_id workspaceId, installation_id installationId,
       member_id memberId, routine_id routineId, topic, sender_ref senderRef,
       state, key_ref keyRef, secret_revision secretRevision, revision
-    FROM routine_ingress_binding WHERE route_id = ?`)
+    FROM main.routine_ingress_binding WHERE route_id = ?`)
   const findInstallation = db.prepare(`
-    SELECT route_id FROM routine_ingress_binding WHERE workspace_id = ? AND installation_id = ?`)
+    SELECT route_id FROM main.routine_ingress_binding WHERE workspace_id = ? AND installation_id = ?`)
   const insertBinding = db.prepare(`
-    INSERT INTO routine_ingress_binding (route_id, workspace_id, installation_id, member_id,
+    INSERT INTO main.routine_ingress_binding (route_id, workspace_id, installation_id, member_id,
       routine_id, topic, sender_ref, state, key_ref, secret_revision, revision)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`)
   const updateBinding = db.prepare(`
-    UPDATE routine_ingress_binding SET member_id = ?, routine_id = ?, topic = ?, sender_ref = ?,
+    UPDATE main.routine_ingress_binding SET member_id = ?, routine_id = ?, topic = ?, sender_ref = ?,
       state = ?, key_ref = ?, secret_revision = ?, revision = revision + 1
     WHERE route_id = ? AND revision = ?`)
 
   const findEvent = db.prepare(`
     SELECT route_id routeId, member_id memberId, routine_id routineId, body_digest bodyDigest
-    FROM routine_ingress_inbox WHERE workspace_id = ? AND installation_id = ? AND external_event_id = ?`)
+    FROM main.routine_ingress_inbox WHERE workspace_id = ? AND installation_id = ? AND external_event_id = ?`)
   const rateCount = db.prepare(`
-    SELECT count(*) n FROM routine_ingress_inbox
+    SELECT count(*) n FROM main.routine_ingress_inbox
     WHERE workspace_id = ? AND installation_id = ? AND received_at_ms > ?`)
   const pendingCount = db.prepare(`
-    SELECT count(*) n FROM routine_ingress_pending WHERE workspace_id = ? AND installation_id = ?`)
+    SELECT count(*) n FROM main.routine_ingress_pending WHERE workspace_id = ? AND installation_id = ?`)
   const insertInbox = db.prepare(`
-    INSERT INTO routine_ingress_inbox (workspace_id, installation_id, external_event_id, route_id,
+    INSERT INTO main.routine_ingress_inbox (workspace_id, installation_id, external_event_id, route_id,
       member_id, routine_id, sender_ref, topic, binding_revision, received_at_ms, body_digest)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
   const insertPending = db.prepare(`
-    INSERT INTO routine_ingress_pending (workspace_id, installation_id, external_event_id)
+    INSERT INTO main.routine_ingress_pending (workspace_id, installation_id, external_event_id)
     VALUES (?, ?, ?)`)
   const readPending = db.prepare(`
     SELECT i.workspace_id workspaceId, i.installation_id installationId, i.external_event_id externalEventId,
       i.route_id routeId, i.member_id memberId, i.routine_id routineId, i.sender_ref senderRef,
       i.topic, i.binding_revision bindingRevision, i.received_at_ms receivedAtMs, i.body_digest bodyDigest
-    FROM routine_ingress_pending p JOIN routine_ingress_inbox i
+    FROM main.routine_ingress_pending p JOIN main.routine_ingress_inbox i
       USING (workspace_id, installation_id, external_event_id)
     WHERE p.workspace_id = ? ORDER BY p.position LIMIT ?`)
 
