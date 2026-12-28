@@ -1,3 +1,5 @@
+import { performance } from "node:perf_hooks";
+
 export type Computer = Readonly<{
   workspaceId: string;
   hostId: string;
@@ -118,12 +120,13 @@ async function settle<T>(call: () => Promise<T> | T): Promise<Settled<T>> {
   }
 }
 
-function bounded<T>(work: Promise<Settled<T>>, timeoutMs: number): Promise<Receipt<T>> {
+function bounded<T>(begin: () => Promise<Settled<T>>, timeoutMs: number): Promise<Receipt<T>> {
+  const deadline = performance.now() + timeoutMs;
   return new Promise(resolve => {
     const timer = setTimeout(() => resolve({ timedOut: true }), timeoutMs);
-    void work.then(result => {
+    void begin().then(result => {
       clearTimeout(timer);
-      resolve(result);
+      resolve(performance.now() >= deadline ? { timedOut: true } : result);
     });
   });
 }
@@ -237,7 +240,7 @@ export function createComputerControl(options: ControlOptions) {
       phase: "draining", generation: state.generation + 1n, owner: actor, from: state.generation,
     };
     state = waiting;
-    const result = await bounded(quiesce(), timeoutMs);
+    const result = await bounded(quiesce, timeoutMs);
     if (state !== waiting) return fail("stale");
     if ("timedOut" in result) {
       lock(actor, false);
@@ -277,7 +280,7 @@ export function createComputerControl(options: ControlOptions) {
     if (!fresh || !equal(actor, fresh)) return fail("denied");
     if (!matches(expected, admitted.generation) || state !== admitted) return fail("stale");
     if (inputPending) return fail("busy");
-    const result = await bounded(start(
+    const result = await bounded(() => start(
       async () => {
         const receipt = await driver.sendInput(event, ticket(admitted.generation));
         if (receipt?.state !== "settled" || !matches(receipt.ticket, admitted.generation)) {
@@ -300,7 +303,7 @@ export function createComputerControl(options: ControlOptions) {
     if (!matches(expected, admitted.generation)) return fail("stale");
     if (admitted.phase !== "agent") return fail("unavailable");
     if (framePending) return fail("busy");
-    const result = await bounded(start(
+    const result = await bounded(() => start(
       () => driver.readFrame(ticket(admitted.generation)),
       work => { framePending = work; },
     ), timeoutMs);
