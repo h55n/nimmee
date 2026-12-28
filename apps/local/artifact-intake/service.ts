@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 
 export const MAX_ARTIFACT_BYTES = 1_048_576;
@@ -181,11 +182,15 @@ async function readBounded(
   expected: ArtifactMetadata,
 ): Promise<Uint8Array> {
   if (!(source instanceof ReadableStream)) fail("source_failed");
+  const deadlineAt = performance.now() + STAGE_TIMEOUT_MS;
+  const checkDeadline = () => {
+    if (performance.now() >= deadlineAt) fail("stage_timeout");
+  };
   let reader: ReadableStreamDefaultReader<Uint8Array>;
   try {
     reader = source.getReader();
   } catch {
-    return fail("source_failed");
+    return fail(performance.now() >= deadlineAt ? "stage_timeout" : "source_failed");
   }
   const bytes = new Uint8Array(expected.length);
   let offset = 0;
@@ -193,11 +198,13 @@ async function readBounded(
   let finished = false;
   let timeout: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
-    timeout = setTimeout(() => reject(new IntakeError("stage_timeout")), STAGE_TIMEOUT_MS);
+    timeout = setTimeout(() => reject(new IntakeError("stage_timeout")), Math.max(1, Math.ceil(deadlineAt - performance.now())));
   });
   try {
     for (;;) {
+      checkDeadline();
       const result = await Promise.race([reader.read(), deadline]);
+      checkDeadline();
       if (result.done) {
         finished = true;
         break;
@@ -212,9 +219,11 @@ async function readBounded(
     }
     if (offset !== expected.length) fail("integrity_mismatch");
     verifyBytes(bytes, expected);
+    checkDeadline();
     return bytes;
   } catch (error) {
     if (error instanceof IntakeError) throw error;
+    checkDeadline();
     return fail("source_failed");
   } finally {
     if (timeout !== undefined) clearTimeout(timeout);
