@@ -83,7 +83,8 @@ function index(message: TranscriptMessage): Indexed {
     pieces.push(folded);
     for (let i = 0; i < folded.length; i++) offsets.push(part.index, part.index + part.segment.length);
   }
-  return { message, folded: pieces.join(""), offsets: Uint32Array.from(offsets) };
+  // Unicode sigma forms share one case match; the one-code-unit substitution retains source offsets. https://www.unicode.org/faq/casemap_charprop.html
+  return { message, folded: pieces.join("").replace(/\u03c2/gu, "\u03c3"), offsets: Uint32Array.from(offsets) };
 }
 
 function locate(entries: readonly Indexed[], query: string) {
