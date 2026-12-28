@@ -47,8 +47,9 @@ export function write<T>(db: DatabaseSync, operation: () => T): T {
 
 export function initializeRoutineStore(db: DatabaseSync, schema: string): void {
   const expected = expectedLayout(schema)
+  db.exec('PRAGMA busy_timeout=5000')
   ownership(db, expected)
-  db.exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON')
+  db.exec('PRAGMA foreign_keys=ON')
   write(db, () => {
     if (ownership(db, expected) === 'empty') {
       db.exec(schema)

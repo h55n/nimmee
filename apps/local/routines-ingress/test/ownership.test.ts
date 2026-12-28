@@ -12,6 +12,25 @@ const options = { resolveKey: (_: string, revision: number) => secret(revision),
 const expectedOwner = 0x4e4d5237
 const rejected = /Dedicated routine event database required/
 
+test('the first routine ownership read already has a bounded busy handler', t => {
+  const { location } = fixture(t)
+  const db = new DatabaseSync(location)
+  const prepare = db.prepare.bind(db)
+  let observed = false
+  t.mock.method(db, 'prepare', (sql: string) => {
+    if (!observed && sql === 'PRAGMA main.application_id') {
+      observed = true
+      assert.equal(prepare('PRAGMA busy_timeout').get()?.timeout, 5000)
+    }
+    return prepare(sql)
+  })
+  try {
+    db.exec('PRAGMA busy_timeout=0')
+    createRoutineIngress(db, options)
+    assert.equal(observed, true)
+  } finally { db.close() }
+})
+
 function fixture(t: TestContext, initialize?: (db: DatabaseSync) => void) {
   const dir = mkdtempSync(join(tmpdir(), 'routine-database-ownership-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))

@@ -10,7 +10,7 @@
     "apps/*"
   ],
   "scripts": {
-    "test": "tsc --noEmit && node --test \"packages/core/test/*.test.ts\" && node scripts/catalog.mjs",
+    "test": "node scripts/source-check.mjs && tsc --noEmit && node --test \"packages/core/test/*.test.ts\" && node scripts/catalog.mjs",
     "demo": "node apps/local/demo.ts"
   },
   "devDependencies": {
