@@ -11,6 +11,13 @@ export function mountCalendarPreview(container:HTMLElement,model:Model){
   const intro=doc.createElement("p");intro.textContent="Preview only. No routine will be created, saved or run.";
   const layout=doc.createElement("div");layout.className="calendar-fields";
   let controlSequence=0;
+  const rejected=new Set<HTMLInputElement|HTMLSelectElement>();
+  let requiresFreshPreview=false;
+  function clearRejection(control:HTMLInputElement|HTMLSelectElement){
+    const wasRejected=rejected.delete(control);
+    if(wasRejected){control.removeAttribute("aria-invalid");control.removeAttribute("aria-describedby");}
+    return wasRejected;
+  }
   function label(text:string,control:HTMLElement){
     const wrapper=doc.createElement("div");wrapper.className="calendar-control";
     const l=doc.createElement("label");control.id=id+"-field-"+ ++controlSequence;l.htmlFor=control.id;l.textContent=text;
@@ -18,7 +25,15 @@ export function mountCalendarPreview(container:HTMLElement,model:Model){
   }
   function field(name:string,max:number,placeholder:string,change:(value:string)=>boolean){
     const input=doc.createElement("input");input.type="text";input.maxLength=max;input.placeholder=placeholder;input.autocomplete="off";
-    input.addEventListener("input",()=>{if(!change(input.value))update(model.view());});
+    input.addEventListener("input",()=>{
+      if(!form.contains(input))return;
+      const recovering=clearRejection(input);
+      if(!change(input.value)){
+        rejected.add(input);requiresFreshPreview=true;
+        input.setAttribute("aria-invalid","true");input.setAttribute("aria-describedby",id+"-status");
+        update(model.view());
+      }else if(recovering)update(model.view());
+    });
     return {input,wrapper:label(name,input)};
   }
   const zone=field("Time zone (IANA name)",100,"Asia/Kolkata",value=>model.setZone(value));
@@ -35,7 +50,7 @@ export function mountCalendarPreview(container:HTMLElement,model:Model){
   const policy=doc.createElement("p");policy.className="calendar-policy";
   layout.append(label("Rule",select),zone.wrapper,zones,cursor.wrapper,ruleFields);
   const button=doc.createElement("button");button.type="submit";button.textContent="Preview next runs";
-  const status=doc.createElement("output");status.setAttribute("role","status");status.setAttribute("aria-live","polite");status.setAttribute("aria-atomic","true");
+  const status=doc.createElement("output");status.id=id+"-status";status.setAttribute("role","status");status.setAttribute("aria-live","polite");status.setAttribute("aria-atomic","true");
   const result=doc.createElement("section");result.className="calendar-result";result.setAttribute("aria-label","Next occurrences");result.hidden=true;
   form.append(title,intro,layout,policy,button,status,result);container.append(form);
   const controls=new Map<string,HTMLInputElement|HTMLSelectElement>();
@@ -46,6 +61,7 @@ export function mountCalendarPreview(container:HTMLElement,model:Model){
     controls.set(key,f.input);ruleFields.append(f.wrapper);
   }
   function rebuild(kind:Kind){
+    for(const control of controls.values())clearRejection(control);
     controls.clear();ruleFields.replaceChildren();shown=kind;
     if(kind==="once")ruleInput("date","Local date",10,"YYYY-MM-DD",false,"date");
     if(kind==="interval"){
@@ -72,32 +88,41 @@ export function mountCalendarPreview(container:HTMLElement,model:Model){
     const {draft}=view;
     if(shown!==draft.rule.kind)rebuild(draft.rule.kind);
     select.value=draft.rule.kind;
-    if(zone.input.value!==draft.zone)zone.input.value=draft.zone;
-    if(cursor.input.value!==draft.afterUtc)cursor.input.value=draft.afterUtc;
+    function sync(control:HTMLInputElement|HTMLSelectElement,value:string){
+      if(!rejected.has(control)&&control.value!==value)control.value=value;
+    }
+    sync(zone.input,draft.zone);sync(cursor.input,draft.afterUtc);
     for(const [name,value] of Object.entries(draft.rule)){
-      const control=controls.get(name);if(control&&control.value!==value)control.value=value;
+      const control=controls.get(name);if(control)sync(control,value);
     }
     policy.textContent=draft.rule.kind==="interval"
       ?"Intervals use elapsed UTC seconds from the anchor. Local clock times can change when the zone offset changes."
       :"Calendar rules use local wall time. Missing times or dates are skipped; repeated times use the earlier occurrence. The cursor is exclusive.";
-    status.textContent=view.message;
-    form.dataset.status=view.status;
-    result.replaceChildren();result.hidden=!view.result;
-    if(!view.result)return;
-    const heading=doc.createElement("h3");heading.textContent="Time zone: "+view.result.timeZone+(view.result.timeZone!==draft.zone?" (entered: "+draft.zone+")":"");
+    const invalidInput=rejected.size>0;
+    button.disabled=invalidInput;
+    status.textContent=invalidInput?"Correct the marked input. It contains unsupported characters or exceeds the field limit."
+      :requiresFreshPreview?"Inputs need a fresh preview. Preview the next runs again.":view.message;
+    form.dataset.status=invalidInput?"invalid":requiresFreshPreview?"idle":view.status;
+    const visibleResult=invalidInput||requiresFreshPreview?null:view.result;
+    result.replaceChildren();result.hidden=!visibleResult;
+    if(!visibleResult)return;
+    const heading=doc.createElement("h3");heading.textContent="Time zone: "+visibleResult.timeZone+(visibleResult.timeZone!==draft.zone?" (entered: "+draft.zone+")":"");
     result.append(heading);
-    if(view.result.occurrences.length===0){
+    if(visibleResult.occurrences.length===0){
       const empty=doc.createElement("p");empty.textContent="No future occurrence.";result.append(empty);return;
     }
     const list=doc.createElement("ol");list.className="calendar-occurrences";
-    for(const occurrence of view.result.occurrences){
+    for(const occurrence of visibleResult.occurrences){
       const row=doc.createElement("li"),details=doc.createElement("dl");
       item("Local time",occurrence.local,details);item("UTC",occurrence.utc,details);item("Offset",offsetLabel(occurrence.offsetSeconds),details);
       row.append(details);list.append(row);
     }
     result.append(list);
   }
-  form.addEventListener("submit",event=>{event.preventDefault();model.calculate();});
+  form.addEventListener("submit",event=>{
+    event.preventDefault();if(rejected.size)return;
+    requiresFreshPreview=false;model.calculate();
+  });
   const unsubscribe=model.subscribe(update);
   return {dispose(){unsubscribe();form.remove();model.dispose();}};
 }
