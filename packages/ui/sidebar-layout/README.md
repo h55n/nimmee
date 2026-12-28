@@ -1,0 +1,26 @@
+# Scoped sidebar layout
+
+Independent D-021 layout seam, not a change to the existing production shell or sidebar section organizer. The scope is a device-local cosmetic width and visibility preference. There are no conversation, roster, credential, remote state, tool capability or financial operations.
+
+## Boundaries and persistence
+
+The host supplies the current authorized viewer, workspace, device and authorization revision. The model accepts only a bounded exact data shape and reads the current scope before and after reading the preference. A changed or revoked scope discards the visible old layout and cancels previews until the host explicitly refreshes an authorized scope. The storage key contains only the bounded opaque viewer/workspace/device IDs; live authorization revision is not stored in the key, so an authorized restart can restore the same cosmetic preference. No content or secret data is stored.
+
+The adapter stores one canonical, bounded JSON record of schema version, local revision, preferred width in integer CSS pixels, and desktop hidden state. A missing record uses 280 px and visible with no automatic write. Desktop width range is 220–480 px. Exact canonical serialization rejects duplicate fields, unknown fields, trailing data, invalid types and corrupt/oversized values. A valid current scope with corrupt or unavailable storage uses a clearly labeled **temporary default layout**, with ephemeral show/hide available. It does not expose an old stored value, permit persistent resizing, silently replace, repair or delete the malformed record. A changed or revoked scope hides the layout. An explicit user-reviewed recovery operation is outside this seam.
+
+Before an actual local write the controller revalidates the exact scope and old record, then asks its storage adapter to compare the exact expected raw record and write the next local revision. Fresh authority and readback are checked before reporting success. An uncertain/refused write is not retried or rolled back over someone else's preference. The included synchronous localStorage adapter checks the current value, writes and reads back. It does not promise a globally atomic cross-tab transaction. An observed storage event cancels an active stale preview; a production host requiring cross-process linearizability must use a serialized local preference store. Production host identity/authority and any native desktop store are separate integration decisions.
+
+## Interaction
+
+The native view exposes a focusable vertical separator with numeric ARIA bounds and current effective width. Arrow keys change by 16 px, Home/End choose the current bounds. Desktop pointer capture previews a bounded width without a write for each move; one explicit valid release commits a changed width. Escape, pointer cancel, lost capture, stale scope/record or viewport change cancel the preview. Invalid pointer release cancels instead of leaving a stuck drag. The hide/show button keeps the preferred width. Keyboard modifiers and repeat are not handled as new resize actions.
+
+Responsive layout leaves at least 360 px for main content on desktop. A narrow desktop may display a clamped effective width without changing the stored preferred width. Below 768 px the sidebar opens as a local overlay; its compact visibility is ephemeral and never overwrites the desktop preference. Returning to desktop restores the preference. Actual physical-device touch, assistive-technology behavior, RTL treatment and full product layout review remain separate.
+
+## Run the isolated fixture
+
+- `node --test packages/ui/sidebar-layout/model.test.ts` exercises the actual unit behavior, exact scoping, failure and persistence adapter.
+- `node packages/ui/sidebar-layout/preview.mjs` serves the synthetic local fixture only, with a fixed loopback allowlist and blocked external connections. The fixture uses actual browser localStorage with synthetic opaque scopes. It is not connected to authenticated product data.
+- `node packages/ui/sidebar-layout/bench.ts` measures bounded pure pointer preview work and confirms zero writes before cancellation. It is not a device or DOM latency claim.
+- Optional `browser.mjs` uses an existing verified Chromium and Playwright with `CHROMIUM_PATH`, `CHROMIUM_SHA256`, `PROFILE_DIR` (new), `SCREENSHOT_DIR` (existing new directory), and optional `PLAYWRIGHT_MODULE`. Linux resource gate requires 3 GiB disk reserve, initial extra 48 MiB, bounded memory/load. No browser download. Actual fixture assertions include native pointer capture/release and cancel, keyboard, page reload, cross-tab storage event, compact width clamp, denied scope, refusal, corrupt/unavailable temporary fallback, four viewports and dark theme. Native desktop application restart is not established by browser reload.
+
+No shared schema, root script, dependency, global style, existing shell, sidebar sections or production dispatcher was changed. No migration. Rollback is a reviewed revert of the isolated directory and changes record; there is no cleanup of pre-existing user data. Codex/production client owner integrates the reviewed layout with the real host-owned cosmetic preference store and event lifecycle.
