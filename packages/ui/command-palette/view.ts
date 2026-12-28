@@ -77,7 +77,9 @@ export function mountCommandPalette(container: HTMLElement, model: Palette) {
         const reason = doc.createElement("small");
         reason.textContent = command.reason;
         row.append(reason);
-      } else if (!view.busy) row.addEventListener("click", () => { void model.activate(command.id); });
+      } else if (!view.busy) row.addEventListener("click", () => {
+        if (dialog.open && latest === view && row.isConnected && row.parentNode === list) void model.activate(command.id);
+      });
       if (selected) activeId = row.id;
       entries.append(row);
     }
