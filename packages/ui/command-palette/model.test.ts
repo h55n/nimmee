@@ -123,3 +123,22 @@ test("error is generic and never leaks dispatcher details or retries automatical
   assert.equal(model.open(), false);
   assert.equal(await model.activate(), false);
 });
+
+test("Greek sigma case variants match the same literal label and description terms",()=>{
+  const {model,requests,set}=harness();
+  const translated=[
+    {id:"label",label:"ΟΣ",description:"Greek label",available:true,reason:""},
+    {id:"description",label:"Greek note",description:"ΤΕΛΟΣ",available:true,reason:""},
+    {id:"disabled",label:"Σήμα",description:"Unavailable choice",available:false,reason:"No selection"},
+    {id:"accent",label:"Find café <literal>",description:"Search [.*]",available:true,reason:""},
+  ];
+  set({scope,commands:translated,shortcuts:true});assert.equal(model.refresh(),true);assert.equal(model.open(),true);
+  for(const query of ["Σ","σ","ς"]){
+    assert.equal(model.setQuery(query),true);assert.deepEqual(model.view().rows.map(row=>row.id),["label","description","disabled"]);
+    assert.equal(model.view().selectedId,"label");assert.equal(model.move(1),true);assert.equal(model.view().selectedId,"description");assert.equal(model.move(1),true);assert.equal(model.view().selectedId,"label");
+  }
+  assert.equal(model.setQuery("τελοσ"),true);assert.deepEqual(model.view().rows.map(row=>row.id),["description"]);
+  assert.equal(model.setQuery("Σ Greek"),true);assert.deepEqual(model.view().rows.map(row=>row.id),["label","description"]);
+  assert.equal(model.setQuery("CAFE\u0301 [.*]"),true);assert.deepEqual(model.view().rows.map(row=>row.id),["accent"]);
+  assert.deepEqual(requests,[]);model.dispose();
+});
