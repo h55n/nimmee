@@ -1,5 +1,6 @@
 import {createHash} from "node:crypto";
 import {performance} from "node:perf_hooks";
+import {types} from "node:util";
 
 export type ExportScope=Readonly<{workspace:string;member:string;device:string;thread:string;epoch:string;authorityRevision:string;snapshotId:string;snapshotRevision:string}>;
 export type ExportSelection=Readonly<{kind:"all"}>|Readonly<{kind:"ids";ids:readonly string[]}>;
@@ -30,7 +31,7 @@ const bounded=(v:unknown,bytes:number,lines:boolean):v is string=>typeof v==="st
   !(lines?/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\uD800-\uDFFF]/u:/[\u0000-\u001f\u007f\uD800-\uDFFF]/u).test(v);
 const sha=(v:Buffer|string)=>createHash("sha256").update(v).digest("hex");
 function fields(v:unknown,names:readonly string[]):boolean{
-  if(!v||typeof v!=="object"||(Object.getPrototypeOf(v)!==Object.prototype&&Object.getPrototypeOf(v)!==null))return false;
+  if(!v||typeof v!=="object"||types.isProxy(v)||(Object.getPrototypeOf(v)!==Object.prototype&&Object.getPrototypeOf(v)!==null))return false;
   const d=Object.getOwnPropertyDescriptors(v);
   return Reflect.ownKeys(d).length===names.length&&names.every(k=>Object.hasOwn(d,k)&&Object.hasOwn(d[k],"value"));
 }
@@ -66,16 +67,30 @@ function attachment(v:AttachmentMetadata):AttachmentMetadata{
   need(fields(v,["name","mediaType","size"])&&bounded(v.name,512,false)&&v.name.length>0&&!/[\\/]/.test(v.name)&&v.name!=="."&&v.name!==".."&&
     bounded(v.mediaType,127,false)&&/^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/.test(v.mediaType)&&
     Number.isSafeInteger(v.size)&&v.size>=0);
-  return {name:v.name,mediaType:v.mediaType,size:v.size};
+  return Object.freeze({name:v.name,mediaType:v.mediaType,size:v.size});
+}
+function attachmentsOf(v:unknown,policy:ExportRequest["attachments"]):readonly AttachmentMetadata[]{
+  need(!types.isProxy(v)&&Array.isArray(v)&&Object.getPrototypeOf(v)===Array.prototype);
+  const length=Object.getOwnPropertyDescriptor(v,"length");
+  need(length&&Object.hasOwn(length,"value"));
+  const n:unknown=length.value;
+  need(typeof n==="number"&&Number.isSafeInteger(n)&&n>=0&&n<=limits.attachmentsPerMessage);
+  need((policy==="metadata"||n===0)&&Reflect.ownKeys(v).length===n+1);
+  const result:AttachmentMetadata[]=[];
+  for(let i=0;i<n;i++){
+    const item=Object.getOwnPropertyDescriptor(v,String(i));
+    need(item&&item.enumerable===true&&Object.hasOwn(item,"value"));
+    result.push(attachment(item.value));
+  }
+  return Object.freeze(result);
 }
 function message(v:ExportMessage,policy:ExportRequest["attachments"]):ExportMessage{
   need(fields(v,["id","ordinal","revision","at","role","author","text","visibility","state","attachments"])&&
     id(v.id)&&ordinal(v.ordinal)&&ordinal(v.revision)&&utc(v.at)&&(v.role==="member"||v.role==="assistant")&&
-    bounded(v.author,512,false)&&v.author.length>0&&bounded(v.text,limits.textBytes,true)&&v.visibility==="visible"&&v.state==="final"&&
-    Array.isArray(v.attachments)&&v.attachments.length<=limits.attachmentsPerMessage);
-  need(policy==="metadata"||v.attachments.length===0);
+    bounded(v.author,512,false)&&v.author.length>0&&bounded(v.text,limits.textBytes,true)&&v.visibility==="visible"&&v.state==="final");
+  const attachments=attachmentsOf(v.attachments,policy);
   return {id:v.id,ordinal:v.ordinal,revision:v.revision,at:v.at,role:v.role,author:v.author,text:v.text,
-    visibility:"visible",state:"final",attachments:v.attachments.map(attachment)};
+    visibility:"visible",state:"final",attachments};
 }
 class Writer{
   readonly #chunks:Buffer[]=[];
@@ -94,10 +109,10 @@ function visibleRecord(v:ExportMessage,policy:ExportRequest["attachments"]){
 function display(w:Writer,v:ExportMessage,index:number,format:ExportFormat,policy:ExportRequest["attachments"]){
   if(format==="json"){w.add((index===1?"":",")+JSON.stringify(visibleRecord(v,policy)));return;}
   const prefix=format==="markdown"?"    ":"  ";
-  const literal=(line:string)=>prefix+line+"\n";
+  const literal=(line:string)=>prefix+line.replace(/\r\n|\r|\n|\u2028|\u2029/g,"\n"+prefix)+"\n";
   let output=(format==="markdown"?"## Message ":"Message ")+index+"\n\n";
   for(const line of ["ID: "+v.id,"Ordinal: "+v.ordinal,"Revision: "+v.revision,"Author: "+v.author+" ("+v.role+")","UTC: "+v.at,"Text:"])output+=literal(line);
-  output+=literal(v.text.replace(/\r\n|\r|\n|\u2028|\u2029/g,"\n"+prefix));
+  output+=literal(v.text);
   if(policy==="metadata"){
     output+=literal("Attachments (metadata only): "+v.attachments.length);
     for(const a of v.attachments)output+=literal(a.name+" ["+a.mediaType+", "+a.size+" bytes]");
