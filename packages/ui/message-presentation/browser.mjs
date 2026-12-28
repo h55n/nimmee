@@ -4,7 +4,7 @@ import{startPreview}from"./preview.mjs";
 const pw=await import(process.env.PLAYWRIGHT_MODULE??"playwright"),preview=await startPreview();
 let browser;
 try{
-  browser=await pw.chromium.launch({executablePath:process.env.CHROMIUM_PATH??undefined,headless:true,args:["--disable-dev-shm-usage","--disable-gpu","--renderer-process-limit=2"]});
+  browser=await pw.chromium.launch({executablePath:process.env.CHROMIUM_PATH??undefined,headless:true,chromiumSandbox:true,args:["--disable-dev-shm-usage","--disable-gpu","--renderer-process-limit=2"]});
   const context=await browser.newContext({viewport:{width:390,height:844},reducedMotion:"reduce"});
   const page=await context.newPage(),external=[],errors=[];
   page.setDefaultTimeout(3500);page.on("pageerror",e=>errors.push(e.message));
@@ -34,6 +34,32 @@ try{
   assert.ok(await recovered.getByText("Recovered synthetic message.",{exact:true}).isVisible());
   assert.ok(await recovered.evaluate(el=>el===document.activeElement));
   assert.equal(await panel.getByRole("heading",{name:"Message unavailable"}).count(),0);
+  const resetButton=page.getByRole("button",{name:"Reset synthetic snapshot",exact:true});
+  const holdButton=page.getByRole("button",{name:"Hold next recovery",exact:true});
+  const finishButton=page.getByRole("button",{name:"Complete held recovery",exact:true});
+  const recoveryRow=panel.locator('[data-message-key="message:recover"]');
+  async function startHeld(keyboard=false){
+    await resetButton.click();await holdButton.click();
+    if(keyboard){await retry.focus();await page.keyboard.press("Enter");}else await retry.click();
+    assert.ok(await panel.getByRole("button",{name:"Recovering message"}).isDisabled());
+    assert.ok(await finishButton.isEnabled());
+  }
+  async function completeHeld(){
+    await finishButton.evaluate(el=>el.click());
+    await recovered.getByText("Recovered synthetic message.",{exact:true}).waitFor({state:"visible"});
+    assert.equal(await page.locator("#count").textContent(),"Recovered: 1");
+  }
+  for(const [label,owner] of [["external control",resetButton],["other message row",first],["time zone input",zone]]){
+    await startHeld();await owner.focus();
+    assert.ok(await owner.evaluate(el=>el===document.activeElement),label+" owns focus before completion");
+    await completeHeld();
+    assert.ok(await owner.evaluate(el=>el===document.activeElement),label+" retains focus after same-scope completion");
+    assert.equal(await recovered.evaluate(el=>el===document.activeElement),false);
+  }
+  await startHeld(true);
+  assert.ok(await recoveryRow.evaluate(el=>el===document.activeElement),"pending keyboard recovery falls back to initiating row");
+  await completeHeld();
+  assert.ok(await recovered.evaluate(el=>el===document.activeElement),"held recovery keeps focus in its initiating row");
   await page.getByRole("button",{name:"Reset synthetic snapshot"}).click();
   await page.getByRole("button",{name:"Hold next recovery"}).click();await retry.click();
   const pending=panel.getByRole("button",{name:"Recovering message"});
