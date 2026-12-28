@@ -1,0 +1,26 @@
+# Private reviewed selected-note attachment intake
+
+Supporting I-056, D-059 and D-060. One explicit selected-text attachment from the existing note preview into the existing private ArtifactIntake. No whole-note fallback, file/vault/path lookup, plugin or browser integration, markdown/HTML rendering, transport, send, model invocation, share or production acceptance.
+
+This consumer runs only within a trusted host. The host already owns the exact private database, active editor adapter, authenticated session, subject, workspace and agent. It creates an explicit review for the selected note from the existing preview. The review binds the payload digest and byte cap to the exact agent/workspace, operation key, store/session/editor references, authorization, policy and selection revisions and exact independently approved review identity. Stable opaque references must be issued and checked by the host, not by a caller. An identical payload digest or a caller-supplied review ID is not approval. The host must bind the actual database, editor and session objects to those references and verify the current human-approved action; the module does not authenticate them or provide a grant.
+
+```ts
+const metadata = await intakeReviewedSelection(
+  borrowedDatabase, activeEditor, authenticatedSession,
+  independentlyReviewedSelection, resolveCurrentExactReview,
+);
+```
+
+The trusted synchronous resolver returns exact current authority, not just a boolean. It confirms the actual borrowed handles, the exact immutable reviewed binding, current approved intent, real expiry and read/write permissions. Invalid, unknown, expired, stale, revoked or throwing proofs fail opaque. The caller must not supply this resolver from an untrusted client. Initial and every fresh observation verify current authority before selected capture and again after it. Capture uses only the existing `previewFromNoteEditor` selection branch, compares the separately approved exact review digest and validates the supported plain-text byte/control-character limits. No full-note contents or path/title/range metadata is copied to storage or returned.
+
+Only after initial current approved capture does the module construct the existing private ArtifactIntake on the borrowed database. Its private session token is local to one invocation and accepts no ordinary session token. Every existing resolver invocation checks the token, fresh current exact review authority and fresh selected capture, including reserve's in-transaction check, stage's check after asynchronous source read, completion's in-transaction check and verified ready read. The per-action revision is a deterministic digest of the complete verified binding; it only narrows the current host's read/write permissions and expiry. Expiry is capped at the earliest verified expiry in the invocation. This intentionally confines the stored revision to the same approved review and trusted resolver for exact operation-key retries. It creates no grant or broader ordinary attachment session. An independently approved changed review requires a fresh operation key within the existing workspace/subject namespace even for identical bytes.
+
+The stream contains exactly one bounded UTF-8 encoding of the reviewed selection, as `text/plain`. Preserve CRLF, Unicode and whitespace. Use existing reserve, stage, quarantine, completion and actual read/digest verification. Ready data is inert content, never execution or permission to send. The explicit frozen result contains only `id`, `length`, `digest`, `contentType`, `state`; no text, bytes, authority proof, raw errors or unselected data. Revalidate exact current binding and selection before completion and again immediately before disclosure.
+
+No automatic retry/deletion. Revocation, drift and throwing input return only `NoteAttachmentUnavailable("unavailable")`. Existing committed reserved/quarantined/ready records remain; do not claim a completed durable write was undone. Exact independently authorized retry can use the existing reserve/complete replay after reopening; an ambiguous result is not an instruction to retry. Existing store initialization and content validation still belong to ArtifactIntake. The consumer never opens or closes a database or editor, changes schema, exposes the private token, manipulates rows directly or grants ordinary artifact lookup. The host owns DB lifecycle, durable authorization/review lifecycle, safe operating system storage, concurrency admission across invocations, cryptographic session verification, transport, and atomic coordination between current identity authority and database commits. This does not guarantee revocation atomic across independent processes; it uses the existing synchronous in-transaction resolver and final disclosure fences.
+
+```sh
+node --test apps/local/note-attachment-intake/intake.test.ts
+```
+
+Synthetic disposable SQLite fixtures only, exact selected bytes/receipt and restart/replay, separate host binding checks, actual async stage and completion denial, corrupted storage, strict malformed/accessor/proxy input and final disclosure tests. Retained synthetic files are private test evidence. No real Obsidian, identity/session issuance, external attachment transport or full scenario verified. Revert the isolated consumer and tests; retain preexisting private artifact data.
