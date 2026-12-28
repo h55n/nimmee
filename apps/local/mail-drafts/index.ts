@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
-import { id, parseContent, parseCreate, parseEdit, parseFence, parseSubject, revision, type CreateCommand, type DraftContent, type EditCommand, type Fence, type Subject } from './validation.ts';
+import { id, parseContent, parseCreate, parseEdit, parseFence, parseSubject, revision, validDraftSubject, MAX_SUBJECT_BYTES, type CreateCommand, type DraftContent, type EditCommand, type Fence, type Subject } from './validation.ts';
 import { openDraftDatabase, transaction } from './storage.ts';
 
 export type { AttachmentRef, CreateCommand, DraftContent, EditCommand, Fence, Subject } from './validation.ts';
@@ -12,12 +12,15 @@ export type FenceResult = {status:'updated'|'unchanged'|'stale'|'conflict'} | In
 export type WriteResult = {status:'saved';id:string;revision:number} | {status:'stale';revision:number} |
   {status:'key-reused'|'exists'} | Missing | Invalid | Capacity | Unavailable;
 export type ReadResult = {status:'found';id:string;revision:number;content:DraftContent} | Missing | Invalid | Unavailable;
+export type DraftSummary = {id:string;revision:number;subject:string};
+export type ListResult = {status:'listed';items:DraftSummary[]} | Missing | Unavailable;
 export interface LocalMailDraftStore {
   readonly control: { syncFence(fence:unknown):FenceResult };
   readonly drafts: {
     create(subject:unknown,command:unknown):WriteResult;
     edit(subject:unknown,command:unknown):WriteResult;
     read(subject:unknown,draftId:unknown):ReadResult;
+    list(subject:unknown):ListResult;
   };
   close():void;
 }
@@ -108,6 +111,34 @@ function read(db:DatabaseSync,scope:Subject,draftId:string):ReadResult{
   return {status:'found',id:draftId,revision:row.revision,content};
 }
 
+function summaries(db:DatabaseSync,scope:Subject):DraftSummary[]{
+  const rows=db.prepare(`SELECT
+    CASE WHEN length(CAST(draft_id AS BLOB))<=96 THEN draft_id END AS id,
+    revision,
+    CASE WHEN length(CAST(content AS BLOB))<=262144 THEN
+      CASE WHEN json_valid(content) THEN
+        CASE WHEN json_type(content)='object'
+          AND (SELECT count(*)=6 AND count(DISTINCT CASE
+            WHEN (key IN ('to','cc','bcc','attachments') AND type='array')
+              OR (key IN ('subject','body') AND type='text') THEN key END)=6
+            FROM json_each(content))
+          AND length(CAST(json_extract(content,'$.subject') AS BLOB))<=${MAX_SUBJECT_BYTES}
+        THEN CAST(json_extract(content,'$.subject') AS BLOB) END
+      END
+    END AS subject_bytes
+    FROM main.mail_draft WHERE ${FENCED} ORDER BY draft_id COLLATE BINARY LIMIT ?`)
+    .all(...fencedArgs(scope),DRAFT_CAP_SCOPE+1);
+  if(rows.length>DRAFT_CAP_SCOPE) throw new Error('invalid draft capacity');
+  const decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+  return rows.map(row=>{
+    if(!id(row.id)||!revision(row.revision)||!(row.subject_bytes instanceof Uint8Array)||
+      row.subject_bytes.byteLength>MAX_SUBJECT_BYTES) throw new Error('invalid stored draft summary');
+    const subject=decoder.decode(row.subject_bytes);
+    if(!validDraftSubject(subject)) throw new Error('invalid stored draft subject');
+    return {id:row.id,revision:row.revision,subject};
+  });
+}
+
 export function openMailDraftStore(path:string,mode:'create-new'|'open-existing'):LocalMailDraftStore{
   const db=openDraftDatabase(path,mode);
   let closed=false;
@@ -132,6 +163,19 @@ export function openMailDraftStore(path:string,mode:'create-new'|'open-existing'
     drafts:{
       create(subject,command){return mutation(subject,command,'create');},
       edit(subject,command){return mutation(subject,command,'edit');},
+      list(subject){
+        let scope:Subject|undefined;
+        try{scope=parseSubject(subject);}catch{return {status:'missing'};}
+        if(!scope) return {status:'missing'};
+        try{
+          const result=transaction(db,false,():ListResult=>{
+            if(!authorize(db,scope)) return {status:'missing'};
+            return {status:'listed',items:summaries(db,scope)};
+          });
+          if(result.status==='listed'&&!authorize(db,scope)) return {status:'missing'};
+          return result;
+        }catch{return {status:'unavailable'};}
+      },
       read(subject,draftId){
         const scope=parseSubject(subject);
         if(!scope) return {status:'missing'};
