@@ -52,11 +52,13 @@ export function mountCachedSearch(container:HTMLElement,port:CachedSearchPort){
   async function perform(kind:'search'|'next'){
     if(disposed||busy||kind==='next'&&!current?.hasNext)return false;
     const previous=current,captured=kind==='next'?previous!.query:query.value;let input:string;
+    if(kind==='next'&&query.value!==captured){clear('Search text changed. Search cache to continue.');return false;}
     try{input=literal(captured,256);}catch{clear('Search text exceeds the supported limit or is invalid.');return false;}
     const ticket=++generation;clear(kind==='search'?'Searching the selected local cache.':'Checking the next cached page.',true);
     try{
       const raw=kind==='search'?await port.search(input):await port.next(previous!.pageRevision);
       if(disposed||generation!==ticket)return false;
+      if(query.value!==input){clear('Search text changed. Search cache to continue.');return false;}
       const page=parseCachedPage(raw);
       if(page.status==='page'){
         if(page.query!==input||kind==='next'&&page.pageRevision<=previous!.pageRevision){clear('Cached page changed. Search again.');return false;}
