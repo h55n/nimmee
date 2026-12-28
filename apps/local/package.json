@@ -1,1 +1,9 @@
-{"name":"@nimmee/local","type":"module","private":true}
+{
+  "name": "@nimmee/local",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "node --test \"test/*.test.ts\"",
+    "demo:journal": "node run-demo.ts"
+  }
+}
