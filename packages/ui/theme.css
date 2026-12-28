@@ -88,7 +88,7 @@ select { padding-inline-end: 22px; }
 .welcome-footer { text-align: center; font-size: .8125rem; color: var(--secondary); }
 .setup-panel { background: var(--surface); padding: clamp(16px, 4vw, 36px); border: 1px solid var(--divider); border-radius: 16px; }
 .setup-panel .back { justify-self: start; }
-.workspace { min-height: 100dvh; height: 100dvh; display: grid; grid-template-columns: var(--nav-width) minmax(0,1fr); grid-template-areas: "nav chat"; background: var(--canvas); overflow: hidden; }
+.workspace { min-height: max(100dvh, 34rem); height: 100dvh; display: grid; grid-template-columns: var(--nav-width) minmax(0,1fr); grid-template-areas: "nav chat"; background: var(--canvas); overflow: hidden; }
 .workspace.show-inspector { grid-template-columns: var(--nav-width) minmax(0,1fr) var(--inspector-width); grid-template-areas: "nav chat inspector"; }
 .navigation { grid-area: nav; display: flex; flex-direction: column; min-width: 0; border-inline-end: 1px solid var(--divider); background: var(--surface); padding: 16px; gap: 8px; overflow: auto; }
 .nav-top { display: flex; justify-content: space-between; align-items: center; padding: 4px 0 16px; }
