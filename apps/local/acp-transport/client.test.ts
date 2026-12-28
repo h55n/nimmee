@@ -153,3 +153,62 @@ test("trusted fixture broker resolves a disposable cwd alias before opening stdi
   const result=await c.prompt("synthetic",s=>text.push(s));
   assert.equal(result.stopReason,"end_turn");assert.equal(text.join(""),"Namaste 🧱\nWelcome.");
 });
+
+for(const variant of ["end_turn","later delta and end_turn","end_turn after a real synchronous wait"] as const){
+  test("an over-deadline callback rejects same-chunk "+variant,async t=>{
+    let now=0;
+    const useRealTime=variant==="end_turn after a real synchronous wait";
+    if(!useRealTime)t.mock.method(performance,"now",()=>now);
+    const input=new PassThrough(),output=new PassThrough();
+    const budget=useRealTime?250:5000;
+    const c=new AcpTextClient(input,output,{cwd:process.cwd(),requestTimeoutMs:budget,cancelTimeoutMs:500});
+    t.after(()=>c.close());
+    const delta=(text:string)=>({jsonrpc:"2.0",method:"session/update",params:{sessionId:"fixture-session",
+      update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}}});
+    const line=(value:unknown)=>JSON.stringify(value)+"\n";
+    const requests:string[]=[];
+    output.on("data",raw=>{
+      const {method,id}=JSON.parse(raw.toString());
+      requests.push(method);
+      if(method==="initialize")input.write(line({jsonrpc:"2.0",id,result:{protocolVersion:1,authMethods:[],agentCapabilities:{}}}));
+      if(method==="session/new")input.write(line({jsonrpc:"2.0",id,result:{sessionId:"fixture-session"}}));
+      if(method==="session/prompt")input.write(line(delta("before"))+(variant==="later delta and end_turn"?line(delta("late")):"")+line({jsonrpc:"2.0",id,result:{stopReason:"end_turn"}}));
+    });
+    await c.initialize();await c.openSession();
+    const seen:string[]=[];
+    const turn=c.prompt("synthetic",text=>{
+      seen.push(text);
+      if(useRealTime)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,budget+10);
+      else now=budget+1;
+    });
+    await assert.rejects(turn,fail("timeout",true));
+    assert.deepEqual(seen,["before"]);
+    await assert.rejects(c.prompt("no retry",()=>{}),fail("invalid_state",false));
+    assert.deepEqual(requests,["initialize","session/new","session/prompt"]);
+  });
+}
+
+for(const scenario of [
+  {name:"late cancel call",cancelAt:20000,afterCall:20000,sent:false,timely:false},
+  {name:"ack at grace deadline",cancelAt:100,afterCall:5100,sent:true,timely:false},
+  {name:"ack at original deadline",cancelAt:18000,afterCall:20000,sent:true,timely:false},
+  {name:"ack just before grace deadline",cancelAt:100,afterCall:5099,sent:true,timely:true},
+]){
+  test("actual stdio cancellation deadline: "+scenario.name,async t=>{
+    const c=await ready(t,"cancel-error",{requestTimeoutMs:20000,cancelTimeoutMs:5000});
+    let now=0;
+    t.mock.method(performance,"now",()=>now);
+    const seen:string[]=[];
+    let sent:boolean|undefined;
+    const turn=c.prompt("synthetic",text=>{
+      seen.push(text);now=scenario.cancelAt;sent=c.cancel();now=scenario.afterCall;
+    });
+    if(scenario.timely){
+      const result=await turn;
+      assert.equal(result.stopReason,"cancelled");assert.equal(result.cancelRequested,true);
+    }else{
+      await assert.rejects(turn,fail("timeout",true));
+    }
+    assert.deepEqual(seen,["before"]);assert.equal(sent,scenario.sent);assert.equal(c.cancel(),false);
+  });
+}

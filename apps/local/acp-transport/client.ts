@@ -101,7 +101,12 @@ export class AcpTextClient {
     const uncertain=this.#phase==="prompting"||this.#phase==="finished";
     this.#fault("protocol_error");throw new AcpError("protocol_error",uncertain);
   }
+  #expirePending(now:number):boolean{
+    if(!this.#pending||now<this.#pending.deadline)return false;
+    this.#fault("timeout");return true;
+  }
   #message(value:unknown){
+    if(this.#expirePending(performance.now()))return;
     if(!plain(value)||value.jsonrpc!=="2.0"){this.#fault("protocol_error");return;}
     if(Object.hasOwn(value,"method")){
       if(!token(value.method)||Object.hasOwn(value,"result")||Object.hasOwn(value,"error")){this.#fault("protocol_error");return;}
@@ -181,9 +186,12 @@ export class AcpTextClient {
   }
   cancel():boolean{
     if(this.#phase!=="prompting"||!this.#pending||!this.#session||this.#cancelRequested)return false;
+    const now=performance.now();
+    if(this.#expirePending(now))return false;
     this.#cancelRequested=true;
     clearTimeout(this.#pending.timer);
-    this.#pending.timer=setTimeout(()=>this.#fault("timeout"),Math.max(1,Math.min(this.#options.cancelTimeoutMs,this.#pending.deadline-performance.now())));
+    this.#pending.deadline=Math.min(this.#pending.deadline,now+this.#options.cancelTimeoutMs);
+    this.#pending.timer=setTimeout(()=>this.#fault("timeout"),Math.ceil(this.#pending.deadline-now));
     return this.#send({jsonrpc:"2.0",method:"session/cancel",params:{sessionId:this.#session}});
   }
   close(){this.#fault("connection_closed");}
