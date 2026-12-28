@@ -1,0 +1,32 @@
+# Private normalized Telegram history cache
+
+Partial I-027. Local cached text history for one explicitly authorized sender/location partition, not a live Telegram integration. Nothing in this module connects to Telegram, receives raw provider updates, owns channel routing, requests tokens, retrieves attachments/files, sends messages, or issues grants.
+
+## Host authority
+
+`openTelegramHistoryCache(path, mode, trustedDependencies)` opens a dedicated owner-only Linux Node 24 database. The host supplies a current authority resolver and trusted UTC clock. A verified exact scope includes workspaceId, hostId, memberId, installationId, chatId, topicId (null for no topic), senderId, chatGeneration, bindingGeneration and visibilityRevision. The resolver supplies the current exact visible scope and separate allowed decision for read or ingest. It must come from the real host authority and verified ingress/session, not a client or model. The cache compares current authority before, inside and after the transaction. It does not assign whole-chat ownership, link/unlink accounts or change connection authority. Old generation partitions never transfer to a new binding. Authoritative generation/membership monotonicity and ingress authenticity are preconditions verified by the future host adapter, not by this cache.
+
+- `ingest(verifiedCurrentScope, normalizedEvent)`: event carries immutable capturedScope from verified ingress, messageId, sourceRevision, original sentAtMs, and either kind message/body or kind delete with no body. The captured scope must match current verified scope. Never capture a new scope on deferred/retried data. Source message time is immutable; stale revisions, conflicting duplicate body/time and invalid values are distinct outcomes. Delete dominates text in that exact scope, regardless of delayed edit order. The original scope/time must be available to a trusted deletion adapter; no Telegram platform guarantee is inferred.
+- `search(verifiedCurrentScope, {query,limit,cursor?})`: current exact sender partition only. Literal case-sensitive substring (empty means cached history). Query <=256 UTF-8 bytes, page 1–50, newest message time then stable binary ID order. Result contains visible items, exact retentionCutoffMs, and nextCursor or null, never global counts. Cursor is a private deterministic scope/query-fingerprint and visible anchor, not a bearer token or public signed cursor. Cross-scope/query, deleted, expired or no-longer-matching anchors reject stale-cursor.
+- `maintenance()`: trusted local host only. Advance trusted retention floor and remove expired local rows/tombstones/barriers. No idle scheduler, remote operation or provider acknowledgment.
+
+All subject/source IDs are bounded opaque ASCII identifiers; binding and source revisions are positive safe integers. Time is integer UTC milliseconds in supported date range. Plain text body <=4,096 UTF-8 bytes, well-formed Unicode and no NUL. Cached text is untrusted data, not instructions, HTML or authorization. Invalid content is not stored. No raw provider records, files, tokens or network operations.
+
+## Retention, completeness and capacity
+
+At every authorized operation, effective time is the maximum of trusted host time and persisted floor. Only source sent times strictly newer than effective now minus 90 times 24 hours are retained; exact boundary and earlier expire, future source time is invalid. Reopening and clock rollback cannot revive expired content. Existing deleted records contain no body. Unknown deletions record a text-free tombstone when space permits, and message events never resurrect tombstones. After original source age expires, older events are rejected even after tombstone purge. This requires authoritative original sent time, not fresh time attached by caller.
+
+Trusted local limits default 256 rows per scope, 8,192 total and 1,024 scope barriers; a trusted operator may lower these, never exceed them. New message at capacity returns capacity, no silent eviction. Unknown delete at capacity records a scope-only suppression barrier until the original message would expire. If barrier budget is full, a single global retention-clock suppression is the conservative fallback. Return guarded and suppress search/upsert in the affected scope (or store); known deletes continue. This can reduce availability rather than risk deleted text returning. No exact count is exposed; capacity/suppressed indicate a bounded safe operational state, not complete provider history. A trusted upstream dispatcher must reconcile these statuses before claiming provider delivery.
+
+Authorized operations prune all expired cache partitions under the fixed local retention policy; explicit trusted maintenance can run while idle, but must be scheduled by future host integration. User-supplied query/time cannot modify this clock. No platform deletion event coverage, remote retention or synchronization is claimed.
+
+## Dedicated file boundary and rollback
+
+Explicit create-new exclusively creates the file; open-existing validates owner-only real directory, regular single-link private file/sidecars, exact application identification/version/schema, immutable read-only preflight and current WAL snapshot before a writable owned handle. No foreign DB adoption or migration; WAL/FULL and secure_delete enabled for local writes. Application marker is not cryptographic identity; private directory and trusted filesystem writer are preconditions. Deleted logical records are removed or contain no text; SQLite WAL, backups, OS storage and historical copies may retain old bytes. No forensic erase, production at-rest encryption or idle retention scheduler proof. See decision 73 and [SQLite WAL](https://www.sqlite.org/wal.html), [secure_delete](https://www.sqlite.org/pragma.html#pragma_secure_delete) and [URI options](https://sqlite.org/uri.html).
+
+```sh
+node --test apps/local/telegram-history/test/history.test.ts
+node apps/local/telegram-history/test/bench.ts
+```
+
+Actual disposable SQLite data and independent process races, restart/abort/committed response loss, current scope/rebinding/visibility checks, 90-day exact expiry/rollback, deletion/tombstones/cap guards, scoped literal cursor query, unrelated file and WAL preservation. No full I-027 acceptance, genuine service history or real user data. Revert isolated module/docs without deleting private data. Complete future host integration, retention scheduler, list of authorized places, file fetch and verified provider semantics after Codex review.
