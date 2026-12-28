@@ -1,3 +1,4 @@
+import { types } from 'node:util';
 import { previewCalendar, type CalendarRule, type CalendarPreview } from '../../../packages/core/src/calendar-occurrences.ts';
 
 export type MissedPolicy =
@@ -37,10 +38,29 @@ function checkedPolicy(raw: unknown): MissedPolicy {
   throw new RangeError('invalid_missed_policy');
 }
 
+function ruleSnapshot(raw: unknown): Record<string, unknown> {
+  const invalid = (): never => { throw new RangeError('Unsupported or invalid calendar preview input'); };
+  if (raw === null || typeof raw !== 'object' || types.isProxy(raw) || Array.isArray(raw)) return invalid();
+  const prototype = Object.getPrototypeOf(raw);
+  if (prototype !== Object.prototype && prototype !== null) return invalid();
+  const keys = Reflect.ownKeys(raw);
+  if (keys.length < 2 || keys.length > 4) return invalid();
+  const detached: Record<string, unknown> = Object.create(null);
+  for (const key of keys) {
+    if (typeof key !== 'string') return invalid();
+    const entry = Object.getOwnPropertyDescriptor(raw, key);
+    if (!entry || !entry.enumerable || !Object.hasOwn(entry, 'value')) return invalid();
+    const value: unknown = entry.value;
+    if (typeof value !== 'string' && typeof value !== 'number') return invalid();
+    detached[key] = value;
+  }
+  return detached;
+}
 export function reviewedSchedule(rule: unknown, timeZone: string, missed: unknown, now: number):
   { schedule: Schedule; preview: CalendarPreview } {
-  const preview = previewCalendar(rule, timeZone, instantText(now));
-  const checkedRule = JSON.parse(JSON.stringify(rule)) as CalendarRule;
+  const stableRule = ruleSnapshot(rule);
+  const preview = previewCalendar(stableRule, timeZone, instantText(now));
+  const checkedRule = JSON.parse(JSON.stringify(stableRule)) as CalendarRule;
   return { schedule: { rule: checkedRule, timeZone: preview.timeZone, missed: checkedPolicy(missed) }, preview };
 }
 
