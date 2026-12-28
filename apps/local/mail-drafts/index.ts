@@ -116,7 +116,7 @@ function summaries(db:DatabaseSync,scope:Subject):DraftSummary[]{
     CASE WHEN length(CAST(draft_id AS BLOB))<=96 THEN draft_id END AS id,
     revision,
     CASE WHEN length(CAST(content AS BLOB))<=262144 THEN
-      CASE WHEN json_valid(content) THEN
+      CASE WHEN instr(CAST(content AS BLOB),x'00')=0 AND json_valid(content) THEN
         CASE WHEN json_type(content)='object'
           AND (SELECT count(*)=6 AND count(DISTINCT CASE
             WHEN (key IN ('to','cc','bcc','attachments') AND type='array')

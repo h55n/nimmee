@@ -381,7 +381,7 @@ test('metadata draft recovery rejects corrupted projected records without exposi
   const update=raw.prepare("UPDATE main.mail_draft SET content=? WHERE draft_id='draft1'");
   const original=JSON.stringify(content);
   const malformed=[
-    'not-json', JSON.stringify({...content,subject:null}), JSON.stringify({...content,subject:[]}),
+    'not-json', original+'\u0000synthetic-private-canary', original+'\u0000', JSON.stringify({...content,subject:null}), JSON.stringify({...content,subject:[]}),
     JSON.stringify({...content,subject:'\u0000hidden-subject'}), JSON.stringify({...content,subject:'\u2028bad'}),
     JSON.stringify({...content,subject:'🧱'.repeat(129)}), JSON.stringify({...content,subject:'\ud800'}),
     original.slice(0,-1)+',"subject":"ambiguous"}',
