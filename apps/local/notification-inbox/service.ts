@@ -1,3 +1,4 @@
+import { types } from "node:util";
 import { createHash } from "node:crypto";
 import { closeSync, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
@@ -102,10 +103,19 @@ function zoneFormatter(zone: unknown): Intl.DateTimeFormat {
     return new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", hour: "2-digit", minute: "2-digit" });
   } catch { return fail("invalid"); }
 }
+function categoryList(value: unknown): Category[] {
+  if (types.isProxy(value) || !Array.isArray(value) || value.length > CATEGORIES.length || Reflect.ownKeys(value).length !== value.length + 1) return fail("invalid");
+  const requested: Category[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const entry = Object.getOwnPropertyDescriptor(value, String(i));
+    if (!entry || !entry.enumerable || !Object.hasOwn(entry, "value")) return fail("invalid");
+    requested.push(category(entry.value));
+  }
+  return requested;
+}
 function settingsOf(value: unknown): Preferences {
   const r = record(value, ["categories", "preview", "sound", "quietHours", "attentionLimit"]);
-  if (!Array.isArray(r.categories) || r.categories.length > CATEGORIES.length) return fail("invalid");
-  const requested = r.categories.map(category);
+  const requested = categoryList(r.categories);
   if (new Set(requested).size !== requested.length || (r.preview !== "generic" && r.preview !== "category")) return fail("invalid");
   let quietHours: Preferences["quietHours"] = null;
   if (r.quietHours !== null) {
