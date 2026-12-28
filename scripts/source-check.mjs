@@ -18,7 +18,9 @@ for (const file of files) {
   visit(tree)
   for (const [start,end] of ranges) {
     const comment = source.slice(start,end)
-    if (/https?:\/\/[^\s*]+/i.test(comment) || /copyright|SPDX-License-Identifier|@license/i.test(comment)) continue
+    const suppression = /@ts-(?:ignore|expect-error|nocheck)\b|\b(?:eslint|tslint)-disable\b|\bbiome-ignore\b|\b(?:istanbul|c8|v8|node:coverage)\s+ignore\b/i.test(comment)
+    const notice = /^\/(?:\/|\*+!?)\s*(?:copyright\b|SPDX-License-Identifier:|@license\b)/i.test(comment)
+    if (!suppression && (/https?:\/\/[^\s*]+/i.test(comment) || notice)) continue
     const line = tree.getLineAndCharacterOfPosition(start).line + 1
     console.error(file + ':' + line + ' Remove the comment or cite the external constraint.')
     process.exitCode = 1

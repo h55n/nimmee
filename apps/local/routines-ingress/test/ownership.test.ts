@@ -69,6 +69,19 @@ function assertUnchanged(location: string) {
   assert.deepEqual(readFileSync(location), prior)
 }
 
+test('refusal restores the borrowed connection timeout and preserves an existing transaction', () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    db.exec('CREATE TABLE other(id INTEGER); PRAGMA busy_timeout=37')
+    assert.throws(() => createRoutineIngress(db, options), rejected)
+    assert.equal(db.prepare('PRAGMA busy_timeout').get()?.timeout, 37)
+    db.exec('BEGIN')
+    assert.throws(() => createRoutineIngress(db, options))
+    assert.equal(db.isTransaction, true)
+    assert.equal(db.prepare('PRAGMA busy_timeout').get()?.timeout, 37)
+  } finally { db.close() }
+})
+
 test('refuse a foreign database with a legitimate sqliteMetadata table before any persistent write', t => {
   const { location } = fixture(t, db => db.exec(`
     CREATE TABLE sqliteMetadata (note TEXT NOT NULL);
