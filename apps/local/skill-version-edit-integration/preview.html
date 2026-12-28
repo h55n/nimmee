@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="nimmee-fixture-session" content=""><title>Private skill version review</title><link rel="stylesheet" href="/preview.css"></head>
+<body><main><header><p class="eyebrow">Local review fixture</p><h1>Edit a private skill version</h1><p>Review exact instructions before saving. Existing agent pins remain unchanged.</p></header>
+<section aria-labelledby="edit-heading"><h2 id="edit-heading">Current version</h2><p id="revision"></p><button id="load" type="button">Load current version</button><label for="title">Title</label><input id="title" autocomplete="off"><label for="markdown">Instructions</label><textarea id="markdown" rows="8"></textarea><button id="preview" type="button">Review changes</button></section>
+<section id="review" hidden aria-labelledby="review-heading"><h2 id="review-heading">Exact review</h2><div class="comparison"><article><h3>Previous version</h3><p id="before-title"></p><pre id="before-text"></pre></article><article><h3>Candidate version</h3><p id="after-title"></p><pre id="after-text"></pre></article></div><p id="digest"></p><div class="actions"><button id="check" type="button">Check independent review</button><button id="discard" type="button">Discard review</button><button id="save" type="button">Save reviewed version</button></div></section>
+<p id="status" role="status" aria-live="polite"></p><button id="inspect" type="button" hidden>Inspect saved version</button>
+<section id="result" hidden aria-labelledby="result-heading"><h2 id="result-heading"></h2><p id="saved-revision"></p><p id="saved-title"></p><pre id="saved-markdown"></pre></section>
+</main><script type="module" src="/panel.ts"></script></body></html>
