@@ -2,6 +2,6 @@ main > section { margin-block: 1rem; }
 #facts { display:grid; grid-template-columns:minmax(0,1fr); gap:.35rem; }
 #facts dt { font-weight:700; }
 #facts dd { margin:0 0 .5rem; overflow-wrap:anywhere; }
-#payload { white-space:pre-wrap; overflow-wrap:anywhere; max-height:18rem; overflow:auto; padding:.6rem; border:1px solid var(--border); border-radius:8px; }
+#payload { white-space:pre-wrap; overflow-wrap:anywhere; max-height:18rem; overflow:auto; overscroll-behavior-y:contain; padding:.6rem; border:1px solid var(--border); border-radius:8px; }
 #run-id,#receipt { overflow-wrap:anywhere; }
 [hidden] { display:none !important; }
