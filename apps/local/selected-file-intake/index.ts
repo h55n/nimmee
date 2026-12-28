@@ -8,6 +8,9 @@ export type UploadResult=Readonly<{status:'ready';length:number;digest:string;co
 const INVALID=Object.freeze({status:'invalid'} as const),REJECTED=Object.freeze({status:'rejected'} as const),UNKNOWN=Object.freeze({status:'unknown'} as const);
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,96}(?![\s\S])/.test(v);
 const hash=(v:Uint8Array)=>createHash('sha256').update(v).digest('hex');
+const typedArrayPrototype=Object.getPrototypeOf(Uint8Array.prototype) as object;
+const nativeBuffer=Object.getOwnPropertyDescriptor(typedArrayPrototype,'buffer')?.get;
+const nativeByteLength=Object.getOwnPropertyDescriptor(typedArrayPrototype,'byteLength')?.get;
 function fields(raw:unknown,keys:readonly string[]):Record<string,unknown>{
  if(!raw||typeof raw!=='object'||Array.isArray(raw)||types.isProxy(raw))throw new Error('Invalid upload input');
  const proto=Object.getPrototypeOf(raw),d=Object.getOwnPropertyDescriptors(raw);
@@ -23,7 +26,8 @@ function request(raw:unknown):UploadReview{
  return Object.freeze({requestKey:o.requestKey,length:o.length,digest:o.digest,contentType:o.contentType});
 }
 function copy(raw:unknown,review:UploadReview):Uint8Array{
- if(!raw||typeof raw!=='object'||types.isProxy(raw)||!(raw instanceof Uint8Array)||Object.getPrototypeOf(raw)!==Uint8Array.prototype||!(raw.buffer instanceof ArrayBuffer)||raw.byteLength!==review.length)throw new Error('Invalid upload bytes');
+ if(!raw||typeof raw!=='object'||types.isProxy(raw)||!types.isUint8Array(raw)||Object.getPrototypeOf(raw)!==Uint8Array.prototype||Object.hasOwn(raw,'buffer')||Object.hasOwn(raw,'byteLength')||!nativeBuffer||!nativeByteLength)throw new Error('Invalid upload bytes');
+ if(!(Reflect.apply(nativeBuffer,raw,[]) instanceof ArrayBuffer)||Reflect.apply(nativeByteLength,raw,[])!==review.length)throw new Error('Invalid upload bytes');
  const bytes=new Uint8Array(raw);if(bytes.byteLength!==review.length||hash(bytes)!==review.digest)throw new Error('Changed upload bytes');return bytes;
 }
 function match(m:ArtifactMetadata,r:UploadReview,expectedId?:string){
