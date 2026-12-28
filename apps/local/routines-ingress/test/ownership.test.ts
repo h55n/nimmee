@@ -31,6 +31,27 @@ test('the first routine ownership read already has a bounded busy handler', t =>
   } finally { db.close() }
 })
 
+test('a concurrent initialization between marker reads cannot split the ownership snapshot', t => {
+  const { location } = fixture(t, db => db.exec('PRAGMA journal_mode=WAL'))
+  const first = new DatabaseSync(location)
+  const second = new DatabaseSync(location)
+  const prepare = first.prepare.bind(first)
+  let raced = false
+  t.mock.method(first, 'prepare', (sql: string) => {
+    if (!raced && sql === 'PRAGMA main.user_version') {
+      raced = true
+      createRoutineIngress(second, options)
+    }
+    return prepare(sql)
+  })
+  try {
+    createRoutineIngress(first, options)
+    assert.equal(raced, true)
+    assert.equal(first.isTransaction, false)
+    assert.equal(prepare('PRAGMA main.application_id').get()?.application_id, expectedOwner)
+  } finally { second.close(); first.close() }
+})
+
 function fixture(t: TestContext, initialize?: (db: DatabaseSync) => void) {
   const dir = mkdtempSync(join(tmpdir(), 'routine-database-ownership-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
