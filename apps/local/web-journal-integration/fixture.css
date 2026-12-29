@@ -31,3 +31,7 @@ main { max-inline-size: 70rem; padding: max(1rem,env(safe-area-inset-top)) max(1
 @media(min-width:58rem){ .fixture-layout{grid-template-columns:minmax(0, .8fr) minmax(0,1.2fr);align-items:start;gap:1.5rem;} }
 
 .fixture-header h1 { overflow-wrap:anywhere; }
+
+.workspace-scope{margin:.65rem 0;padding-inline-start:.75rem;border-inline-start:3px solid var(--accent);color:var(--secondary);font-size:.9rem;overflow-wrap:anywhere;}
+#history{margin-top:1rem;min-width:0;}
+#selected-heading:focus-visible{outline:2px solid var(--accent);outline-offset:.2rem;}
