@@ -15,7 +15,6 @@ try {
     journal.close();
     journal = new LocalJournal(journalFile, 'demo-workspace', 'demo-owner');
     const recovered = journal.get(run.id), approval = recovered.approval!;
-    // This demonstration approves only its newly created disposable fixture.
     journal.decide(run.id, 'fixture-approve', recovered.version, approval.id, approval.digest, true);
     const final = journal.advance(run.id, provider);
     console.log(JSON.stringify({ run: final.id, state: final.state, receipt: final.receipt, providerNotes: provider.countNotes(), events: journal.events().map(e => e.type) }));
