@@ -44,7 +44,7 @@ CREATE TABLE usage_hold (
   included amount NOT NULL, prepaid amount NOT NULL, created_at timestamptz NOT NULL,
   week_kind text NOT NULL DEFAULT 'week' CHECK(week_kind='week'), week_id ident NOT NULL,
   month_kind text NOT NULL DEFAULT 'month' CHECK(month_kind='month'), month_id ident NOT NULL,
-  state text NOT NULL CHECK(state IN ('held','unknown','settled')),
+  state text NOT NULL CHECK(state IN ('held','unknown','settled','cancelled')),
   logical_key bytea GENERATED ALWAYS AS (tuple_key(workspace_id,run_id,step_id)) STORED,
   pricing_key bytea GENERATED ALWAYS AS (tuple_key(workspace_id,route_id,rate_revision)) STORED,
   PRIMARY KEY(workspace_id,id), UNIQUE(workspace_id,logical_key,attempt),
@@ -211,6 +211,80 @@ BEGIN
   IF risk>0 THEN INSERT INTO quarantined_route VALUES(w,h.route_id,h.id) ON CONFLICT DO NOTHING; END IF;
   UPDATE usage_hold SET state='settled' WHERE workspace_id=w AND id=p_id;
   RETURN jsonb_build_object('id',p_id,'included',inc::text,'prepaid',extra::text,'operatorRisk',risk::text,'replay',false);
+END $$;
+
+CREATE FUNCTION take_synthetic(p_id ident,p_at timestamptz) RETURNS jsonb
+LANGUAGE plpgsql SET search_path=pg_catalog,nimmee_billing AS $$
+DECLARE w text:=require_context(); h usage_hold%ROWTYPE; consent boolean;
+BEGIN
+  SELECT allow_prepaid INTO consent FROM wallet WHERE workspace_id=w FOR UPDATE;
+  SELECT u.* INTO h FROM usage_hold u JOIN dispatch_outbox o
+    ON (o.workspace_id,o.hold_id)=(u.workspace_id,u.id)
+    WHERE u.workspace_id=w AND u.id=p_id AND u.provider_id='synthetic' FOR UPDATE OF u;
+  IF NOT FOUND THEN RAISE EXCEPTION 'dispatch_unavailable'; END IF;
+  IF h.state<>'held' THEN RETURN jsonb_build_object('dispatch',false,'state',h.state); END IF;
+  IF p_at IS NULL OR NOT isfinite(p_at) OR p_at<h.created_at OR (h.prepaid>0 AND NOT consent)
+    OR EXISTS(SELECT FROM charge_binding WHERE workspace_id=w AND hold_id=p_id)
+    OR EXISTS(SELECT FROM quarantined_route WHERE workspace_id=w AND route_id=h.route_id)
+    OR NOT EXISTS(SELECT FROM rate WHERE workspace_id=w AND row_key=h.pricing_key
+      AND route_id=h.route_id AND revision=h.rate_revision AND provider_id=h.provider_id
+      AND starts_at<=p_at AND p_at<ends_at)
+    OR (SELECT count(*) FROM allowance WHERE workspace_id=w AND starts_at<=p_at AND p_at<ends_at)<>2
+    OR (SELECT count(*) FROM allowance WHERE workspace_id=w AND starts_at<=p_at AND p_at<ends_at
+      AND ((kind='week' AND id=h.week_id) OR (kind='month' AND id=h.month_id)))<>2
+    THEN RAISE EXCEPTION 'dispatch_unavailable'; END IF;
+  UPDATE usage_hold SET state='unknown' WHERE workspace_id=w AND id=p_id;
+  RETURN jsonb_build_object('dispatch',true,'state','unknown','hold',h.id,'workspace',w,
+    'run',h.run_id,'step',h.step_id,'attempt',h.attempt,'provider',h.provider_id,
+    'account',h.account_id,'route',h.route_id,'revision',h.rate_revision,'maximum',h.max_cost::text);
+END $$;
+
+CREATE FUNCTION cancel_pending(p_id ident) RETURNS text
+LANGUAGE plpgsql SET search_path=pg_catalog,nimmee_billing AS $$
+DECLARE w text:=require_context(); h usage_hold%ROWTYPE;
+BEGIN
+  PERFORM 1 FROM wallet WHERE workspace_id=w FOR UPDATE;
+  SELECT * INTO h FROM usage_hold WHERE workspace_id=w AND id=p_id AND provider_id='synthetic' FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'cancel_unavailable'; END IF;
+  IF h.state='cancelled' THEN RETURN h.state; END IF;
+  IF h.state<>'held' OR EXISTS(SELECT FROM charge_binding WHERE workspace_id=w AND hold_id=p_id)
+    THEN RAISE EXCEPTION 'cancel_unavailable'; END IF;
+  UPDATE allowance SET included_held=included_held-h.included
+    WHERE workspace_id=w AND kind='week' AND id=h.week_id;
+  UPDATE allowance SET included_held=included_held-h.included, prepaid_held=prepaid_held-h.prepaid
+    WHERE workspace_id=w AND kind='month' AND id=h.month_id;
+  UPDATE wallet SET prepaid_held=prepaid_held-h.prepaid WHERE workspace_id=w;
+  UPDATE usage_hold SET state='cancelled' WHERE workspace_id=w AND id=p_id;
+  RETURN 'cancelled';
+END $$;
+
+CREATE FUNCTION reconcile_bound(p_id ident,p_at timestamptz) RETURNS jsonb
+LANGUAGE plpgsql SET search_path=pg_catalog,nimmee_billing AS $$
+DECLARE w text:=require_context(); b charge_binding%ROWTYPE;
+BEGIN
+  SELECT c.* INTO b FROM charge_binding c JOIN usage_hold h
+    ON (c.workspace_id,c.hold_id)=(h.workspace_id,h.id)
+    WHERE c.workspace_id=w AND c.hold_id=p_id AND h.state IN ('unknown','settled')
+      AND h.provider_id='synthetic' AND h.created_at<=p_at;
+  IF NOT FOUND THEN RAISE EXCEPTION 'reconciliation_pending'; END IF;
+  RETURN settle(p_id,b.provider_id,b.account_id,b.receipt_id,b.reported,p_at);
+END $$;
+
+CREATE INDEX synthetic_recovery_queue ON usage_hold(workspace_id,created_at,id)
+  WHERE provider_id='synthetic' AND state='unknown';
+
+CREATE FUNCTION reconcile_next(p_at timestamptz) RETURNS jsonb
+LANGUAGE plpgsql SET search_path=pg_catalog,nimmee_billing AS $$
+DECLARE w text:=require_context(); pending ident;
+BEGIN
+  IF p_at IS NULL OR NOT isfinite(p_at) THEN RAISE EXCEPTION 'invalid_recovery_clock'; END IF;
+  PERFORM 1 FROM wallet WHERE workspace_id=w FOR UPDATE;
+  SELECT h.id INTO pending FROM usage_hold h
+    JOIN charge_binding c ON (c.workspace_id,c.hold_id)=(h.workspace_id,h.id)
+    WHERE h.workspace_id=w AND h.state='unknown' AND h.provider_id='synthetic'
+      AND h.created_at<=p_at ORDER BY h.created_at,h.id LIMIT 1 FOR UPDATE OF h;
+  IF NOT FOUND THEN RETURN jsonb_build_object('recovered',false); END IF;
+  RETURN jsonb_build_object('recovered',true,'settlement',reconcile_bound(pending,p_at));
 END $$;
 
 -- No callable PUBLIC interfaces. Deployment roles and any RLS/service-proxy decisions need separate review.
