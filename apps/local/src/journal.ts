@@ -112,6 +112,19 @@ export type HistoryAgent = Readonly<{ agentId: string; location: 'device'; total
     statusCounts: Readonly<Record<HistoryState,number>> }>;
 export type JournalHistoryPage = Readonly<{ scope: PendingApprovalScope; anchorSeq: string; revision: string;
     observedAt: string; agent: HistoryAgent; rows: readonly HistoryRow[]; nextCursor: HistoryCursor | null }>;
+export type DirectoryMessage = Readonly<{messageId:string;author:'member';text:string;createdAt:string;status:Readonly<{state:HistoryState;changedAt:string}>}>;
+export type DirectoryMessageCursor = Readonly<{anchorSeq:string;revision:string;beforeSeq:string}>;
+export type JournalDirectoryMessagePage = Readonly<{messages:readonly DirectoryMessage[];nextCursor:DirectoryMessageCursor|null}>;
+function directoryCursor(value:unknown):DirectoryMessageCursor|null {
+    if(value===null)return null;
+    if(!value||typeof value!=='object'||types.isProxy(value)||Array.isArray(value))throw new JournalError('invalid_fields');
+    const proto=Object.getPrototypeOf(value), keys=['anchorSeq','revision','beforeSeq'];
+    if((proto!==null&&proto!==Object.prototype)||Reflect.ownKeys(value).length!==keys.length)throw new JournalError('invalid_fields');
+    const get=(key:string):unknown=>{const field=Object.getOwnPropertyDescriptor(value,key);if(!field||!field.enumerable||!Object.hasOwn(field,'value'))throw new JournalError('invalid_fields');return field.value;};
+    const anchorSeq=get('anchorSeq'),revision=get('revision'),beforeSeq=get('beforeSeq');
+    if(!projectionVersion(anchorSeq,true)||typeof revision!=='string'||!/^[0-9a-f]{64}$/.test(revision)||!projectionVersion(beforeSeq,true)||Number(beforeSeq)>Number(anchorSeq))throw new JournalError('invalid_fields');
+    return Object.freeze({anchorSeq,revision,beforeSeq});
+}
 const historyCap = 4096;
 const historyStates = new Set<HistoryState>(['queued','running','waiting','cancelled','succeeded','failed']);
 function historyState(value: unknown): value is HistoryState {
@@ -301,6 +314,69 @@ export class LocalJournal {
                     requestedAt: row.requested_at, expiresAt: row.approval_expiry }));
         }
         return Object.freeze({ scope, revision, observedAt, rows: Object.freeze(rows) });
+    }
+    directoryMessagePage(value:unknown,rawCursor:unknown=null):JournalDirectoryMessagePage {
+        const scope=this.#projectionScope(value),cursor=directoryCursor(rawCursor),anchorInput=cursor?.anchorSeq??null;
+        const now=this.#now();
+        if(!Number.isSafeInteger(now)||Object.is(now,-0)||now<0||now>253402300799999)throw new JournalError('projection_unavailable');
+        const observedAt=new Date(now).toISOString();
+        const unavailable=():never=>{throw new JournalError('projection_unavailable');};
+        this.#db.exec('BEGIN');
+        try {
+            if(!this.#db.prepare('SELECT 1 FROM binding WHERE singleton=1 AND workspace=? AND owner=?').get(scope.workspace,scope.owner))throw new JournalError('not_found');
+            const cohort=this.#db.prepare(historyCohort+`
+                SELECT c.id,c.state,CAST(c.version AS TEXT) AS version,
+                    CAST(c.created_count AS TEXT) AS created_count,CAST(c.creation_seq AS TEXT) AS created_seq,c.created_at,
+                    CAST(c.current_count AS TEXT) AS current_count,CAST(c.current_seq AS TEXT) AS current_seq,c.state_at,
+                    CAST(c.high_water AS TEXT) AS high_water,r.message,r.body_hash,
+                    length(CAST(r.payload AS BLOB)) AS payload_bytes
+                FROM cohort c JOIN run r ON r.workspace=c.workspace AND r.id=c.id
+                ORDER BY c.creation_seq DESC,c.id LIMIT ?
+            `).all(scope.workspace,scope.thread,scope.agent,scope.workspace,scope.thread,scope.agent,anchorInput,anchorInput,historyCap+1);
+            if(cohort.length>historyCap)unavailable();
+            let previous=Infinity;
+            const rows=cohort.map(row=>{
+                const {id,message,body_hash,created_seq,created_at,state,state_at,version,current_seq,high_water,payload_bytes}=row;
+                if(!projectionId(id)||!projectionId(message)||typeof body_hash!=='string'||!/^[0-9a-f]{64}$/.test(body_hash)||
+                    !historyState(state)||!projectionVersion(version,true)||row.created_count!=='1'||row.current_count!=='1'||
+                    !projectionVersion(created_seq,true)||!projectionVersion(current_seq,true)||!projectionVersion(high_water,true)||
+                    !projectionInstant(created_at)||!projectionInstant(state_at)||created_at>state_at||state_at>observedAt||
+                    Number(created_seq)>=previous||Number(created_seq)>Number(current_seq)||Number(current_seq)>Number(high_water)||
+                    (version==='1'?(state!=='queued'||current_seq!==created_seq):current_seq===created_seq)||
+                    typeof payload_bytes!=='number'||!Number.isInteger(payload_bytes)||payload_bytes<1||payload_bytes>8192)
+                    return unavailable();
+                previous=Number(created_seq);
+                return {id,message,body_hash,created_seq,created_at,state,state_at,version,current_seq,high_water,payload_bytes};
+            });
+            const anchorSeq=rows[0]?.created_seq??'0',revision=digest([JSON.stringify(rows)]);
+            if(cursor&&(cursor.anchorSeq!==anchorSeq||cursor.revision!==revision||!rows.some(r=>r.created_seq===cursor.beforeSeq)))throw new JournalError('version_conflict');
+            const candidates=rows.filter(r=>!cursor||Number(r.created_seq)<Number(cursor.beforeSeq)).slice(0,21);
+            const initial=this.#db.prepare(`SELECT CAST(seq AS TEXT) AS seq,at,kind,cause,
+                CASE WHEN length(CAST(detail AS BLOB))<=2048 THEN CAST(detail AS BLOB) END AS detail
+                FROM events WHERE workspace=? AND run_id=? AND version=1 LIMIT 2`);
+            const payload=this.#db.prepare(`SELECT CASE WHEN length(CAST(payload AS BLOB))<=8192 THEN CAST(payload AS BLOB) END AS text
+                FROM run WHERE workspace=? AND conversation=? AND agent=? AND id=? AND typeof(payload)='text'`);
+            const decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}),messages:DirectoryMessage[]=[];
+            let bytes=2,last:string|undefined;
+            for(const row of candidates.slice(0,20)){
+                const events=initial.all(scope.workspace,row.id),event=events[0],raw=payload.get(scope.workspace,scope.thread,scope.agent,row.id)?.text;
+                if(events.length!==1||!event||event.seq!==row.created_seq||event.at!==row.created_at||event.kind!=='run.queued'||
+                    event.cause!==row.message||!(event.detail instanceof Uint8Array)||!(raw instanceof Uint8Array)||raw.byteLength!==row.payload_bytes)return unavailable();
+                let detail:string,text:string;
+                try{detail=decoder.decode(event.detail);text=decoder.decode(raw);}catch{return unavailable();}
+                if(detail!==JSON.stringify({taskId:row.id,agentId:scope.agent,conversationId:scope.thread})||
+                    !text.trim()||digest([scope.thread,row.message,text,[scope.agent]])!==row.body_hash)return unavailable();
+                const message:DirectoryMessage=Object.freeze({messageId:row.message,author:'member',text,createdAt:row.created_at,
+                    status:Object.freeze({state:row.state,changedAt:row.state_at})});
+                const cost=Buffer.byteLength(JSON.stringify(message))+(messages.length?1:0);
+                if(bytes+cost>112*1024)break;
+                messages.push(message);bytes+=cost;last=row.created_seq;
+            }
+            if(candidates.length&&!last)unavailable();
+            const nextCursor=last&&messages.length<candidates.length?Object.freeze({anchorSeq,revision,beforeSeq:last}):null;
+            const page=Object.freeze({messages:Object.freeze(messages),nextCursor});
+            this.#db.exec('COMMIT');return page;
+        }catch(error){this.#db.exec('ROLLBACK');throw error;}
     }
     runHistoryProjection(value: unknown, rawCursor: unknown = null, limit = 20): JournalHistoryPage {
         const scope=this.#projectionScope(value),cursor=historyCursor(rawCursor);

@@ -15,12 +15,12 @@
     <div class="toolbar"><button type="button" id="open-room-menu" aria-controls="room-drawer" aria-expanded="false" hidden>Room navigation</button><button id="reconnect" type="button">Reconnect / refresh selected run</button><output id="connection" role="status" aria-live="polite">Disconnected</output></div>
   </header>
   <div class="fixture-layout">
-    <aside id="room-rail"><nav id="room-nav" aria-label="Room navigation"><p class="eyebrow">Local workspace</p><h2>Current room</h2><p class="muted">One room in this session.</p>
+    <aside id="room-rail"><nav id="room-nav" aria-label="Room navigation"><p class="eyebrow">Local workspace</p><h2>Rooms</h2><div id="directory-rooms" aria-label="Available rooms"></div>
       <button type="button" data-panel="compose">Conversation</button><button type="button" data-panel="inbox">Approval inbox</button><button type="button" data-panel="history">Run history</button>
       <details id="scope-details"><summary>Bound room and agent IDs</summary><p id="scope-ids">Not connected.</p></details></nav></aside>
     <dialog id="room-drawer" aria-labelledby="drawer-title"><div class="drawer-header"><h2 id="drawer-title">Room navigation</h2><button type="button" id="close-room-menu">Close navigation</button></div><div id="drawer-content"></div></dialog>
     <div class="work-column">
-      <section id="room-compose" aria-labelledby="room-heading"><p class="eyebrow">Current conversation</p><h2 id="room-heading" tabindex="-1">Room workspace</h2><p class="muted">Compose a request for this synthetic room. Review its exact effect before deciding.</p><div id="composer"></div></section>
+      <section id="room-compose" aria-labelledby="room-heading"><p class="eyebrow" id="directory-mode">Room unavailable</p><h2 id="room-heading" tabindex="-1">Room workspace</h2><p class="muted" id="directory-description">Connect to view this room.</p><ol id="directory-messages" aria-label="Member messages"></ol><p role="status" id="directory-status"></p><button type="button" id="directory-older" hidden>Load older messages</button><div id="composer"></div></section>
       <section aria-label="Selected run" id="selected" hidden>
         <button type="button" id="back-to-inbox" hidden>Back to inbox</button>
         <button type="button" id="back-to-history" hidden>Back to history</button>
@@ -31,7 +31,7 @@
         <p id="decision-status" role="status"></p>
       </section>
     </div>
-    <div class="inbox-column">
+    <div class="inbox-column" id="bound-panels">
       <p id="inbox-scope" tabindex="-1"><strong>Local approval inbox</strong><br>This fixture room and agent only; not a workspace-wide inbox.</p>
       <div id="inbox" aria-describedby="inbox-scope"></div>
       <p id="inbox-message" role="status" aria-live="polite"></p>

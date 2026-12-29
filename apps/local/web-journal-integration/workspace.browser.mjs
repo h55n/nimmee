@@ -4,6 +4,10 @@ import {join} from 'node:path';
 import {statfsSync} from 'node:fs';
 import {createFixture,launchFixture} from './runner.ts';
 import {intentDigest} from '../../../packages/contracts/v1/policy.ts';
+import {createFixtureHost} from './host.ts';
+import {startFixtureServer} from './server.ts';
+import {LocalJournal} from '../src/journal.ts';
+import {rmSync} from 'node:fs';
 
 if(!process.env.PLAYWRIGHT_MODULE||!process.env.CHROMIUM_PATH)throw Error('Use an independently installed Playwright module and sandbox-capable Chromium executable.');
 const disk=statfsSync(process.cwd(),{bigint:true});if(disk.bavail*disk.bsize<3254779904n)throw Error('Fixture disk reserve unavailable.');
@@ -134,7 +138,9 @@ try{
   await next.click();await stalePage;await page.waitForFunction(()=>document.querySelector('#history .host-workspace')?.getAttribute('data-state')==='unknown');
   assert.equal(await rows.count(),0);assert.equal(await history.locator('.history-summary').isVisible(),false);assert.equal(await history.locator('.history-exact,.history-run-id,.history-technical-toggle').count(),0);
   assert.ok(!await approve.isVisible()&&!await deny.isVisible());
-  await reconnect.click();await connected();await historyCount(23);await inboxCount(1);await changePage(next,newLast);
+  await reconnect.click();await connected();await historyCount(23);await inboxCount(1);
+  await page.locator('#directory-older').press('Enter');await page.waitForFunction(text=>[...document.querySelectorAll('#directory-messages li p')].some(el=>el.textContent===text),text);
+  assert.equal(await page.locator('#directory-messages li p').filter({hasText:'नमस्ते'}).textContent(),text);await changePage(next,newLast);
   const readBefore=counts(),waiting=await choose(created[0]);assert.equal(waiting.state,'waiting');assert.equal(waiting.approval.effect.intent.payload.text,text);
   assert.equal(waiting.approval.effect.intentDigest,await intentDigest(waiting.approval.effect.intent));assert.equal(await page.locator('#payload').textContent(),text);
   const effect=waiting.approval.effect;
@@ -172,12 +178,12 @@ try{
   assert.ok(await history.evaluate(el=>el.contains(document.activeElement)));
   await context.setOffline(false);await page.waitForFunction(()=>navigator.onLine);
   assert.equal(historyRequests.length,requestsBefore);assert.equal(await rows.count(),0);
-  await reconnect.click();await connected();await historyCount(23);await changePage(next,newLast);await choose(created[0]);await toggle.press('Enter');await back.focus();
+  await reconnect.click();await connected();await historyCount(23);await changePage(next,newLast);await choose(created[0]);await toggle.press('Enter');await page.getByRole('textbox',{name:'Message',exact:true}).fill('Synthetic unsent draft across directory expiry');await back.focus();
   await page.waitForFunction(()=>document.querySelector('#history .history-status')?.textContent?.startsWith('The history snapshot has expired.'),undefined,{timeout:35000});
   assert.equal(await rows.count(),0);assert.equal(await history.locator('.history-exact,.history-run-id,.history-technical-toggle').count(),0);assert.equal(await selected.isVisible(),false);
   assert.ok(await history.evaluate(el=>el.contains(document.activeElement)));
   assert.deepEqual(counts(),readBefore);assert.equal(decisionRequests.length,0);
-  await refresh.click();await historyCount(23);await changePage(next,newLast);const exact=await choose(created[0]);
+  await refresh.click();await historyCount(23);assert.equal(await page.getByRole('textbox',{name:'Message',exact:true}).inputValue(),'Synthetic unsent draft across directory expiry');await page.getByRole('textbox',{name:'Message',exact:true}).fill('');await changePage(next,newLast);const exact=await choose(created[0]);
   const recorded=page.waitForRequest(r=>r.url().includes('/approval/')&&r.method()==='POST');
   await approve.click();const decision=await recorded;await state('queued · none');await historyCount(23);await inboxCount(0);
   assert.equal(JSON.parse(decision.postData()).decision,'approve_once');assert.equal(JSON.parse(decision.postData()).intentDigest,exact.approval.effect.intentDigest);
@@ -225,5 +231,51 @@ try{
   if(process.env.SCREENSHOT_DIR)await history.screenshot({path:join(process.env.SCREENSHOT_DIR,'workspace-history-mobile.png')});
   await page.setViewportSize({width:1440,height:900});if(process.env.SCREENSHOT_DIR)await page.screenshot({path:join(process.env.SCREENSHOT_DIR,'workspace-history-desktop.png'),fullPage:true});
   assert.equal(decisionRequests.length,2);assert.deepEqual(ledger(),committed);assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
+  const extra=createFixture(),file=join(extra.directory,'journal-a.sqlite');
+  const seed=new LocalJournal(file,'fixture-workspace-a','fixture-owner-a');
+  const literal='  Authorized member text <literal> नमस्ते  ';
+  function addRoomMessage(thread,id,value){seed.create(thread,'directory-browser-'+id,{id,parts:[{kind:'text',text:value}],mentions:['fixture-agent-a']});}
+  try{addRoomMessage('fixture-room-a','bound-message','Bound member text');addRoomMessage('fixture-room-other','other-message',literal);addRoomMessage('fixture-ungranted','ungranted-message','Never display this synthetic message');}finally{seed.close();}
+  const local=createFixtureHost(extra.directory,extra.tokens,{rooms:{a:[{thread:'fixture-room-other',agent:'fixture-agent-a',label:'Other room'},{thread:'fixture-room-empty',agent:'fixture-agent-a',label:'Empty room'}]}});
+  const localServer=await startFixtureServer(local),localUrl='http://127.0.0.1:'+localServer.port;
+  const roomContext=await browser.newContext({viewport:{width:1440,height:900},reducedMotion:'reduce',extraHTTPHeaders:{'x-nimmee-fixture-session':extra.tokens[0]}});
+  try{
+    await roomContext.route('**/*',route=>{if(new URL(route.request().url()).origin===localUrl)return route.continue();external.push('Non-fixture directory request');return route.abort();});
+    const roomPage=await roomContext.newPage();roomPage.setDefaultTimeout(5000);roomPage.on('pageerror',()=>errors.push('Directory page error'));
+    const writes=[];roomPage.on('request',r=>{if(r.method()==='POST')writes.push(new URL(r.url()).pathname);});
+    const measure=()=>{const db=new DatabaseSync(file,{readOnly:true});try{return ['run','events','command_receipt'].map(t=>db.prepare('SELECT COUNT(*) AS n FROM '+t).get().n);}finally{db.close();}};
+    const before=measure();
+    await roomPage.goto(localUrl);await roomPage.waitForFunction(()=>document.querySelector('#connection')?.textContent==='Connected: fixture-workspace-a');
+    const button=label=>roomPage.getByRole('button',{name:label,exact:true});
+    const current=button('Current room · Current'),other=button('Other room'),empty=button('Empty room');
+    const messages=roomPage.locator('#directory-messages li p');
+    assert.deepEqual(await messages.allTextContents(),['Bound member text']);
+    await roomPage.evaluate(()=>{const real=window.fetch;let resume;const wait=new Promise(resolve=>{resume=resolve;});window.releaseRoom=resume;window.fetch=async function(...args){const r=await real.apply(this,args);if(new URL(r.url).pathname.includes('/messages')){window.fetch=real;window.heldRoom=true;await wait;window.retiredRoomSettled=true;}return r;};});
+    await other.focus();await other.press('Enter');await roomPage.waitForFunction(()=>window.heldRoom);
+    assert.equal(await messages.count(),0);assert.ok(!await roomPage.locator('#composer').isVisible());assert.ok(!await roomPage.locator('#bound-panels').isVisible());
+    assert.ok(await roomPage.locator('#room-heading').evaluate(el=>el===document.activeElement));
+    await current.press('Enter');await roomPage.waitForFunction(()=>document.querySelector('#directory-messages p')?.textContent==='Bound member text');
+    await roomPage.evaluate(()=>window.releaseRoom());await roomPage.waitForFunction(()=>window.retiredRoomSettled);
+    assert.deepEqual(await messages.allTextContents(),['Bound member text']);
+    await other.press('Enter');await roomPage.waitForFunction(text=>document.querySelector('#directory-messages p')?.textContent===text,literal);
+    assert.equal(await roomPage.locator('#directory-mode').textContent(),'Viewing · read-only');assert.ok(!await roomPage.locator('#composer').isVisible());
+    await empty.press('Enter');await roomPage.waitForFunction(()=>document.querySelector('#directory-status')?.textContent==='No accepted member messages in this room.');
+    assert.equal(await messages.count(),0);
+    for(const width of [320,390,1440]){
+      await roomPage.setViewportSize({width,height:844});
+      for(const scale of [100,200]){
+        await roomPage.evaluate(v=>{document.documentElement.style.fontSize=v+'%';},scale);
+        assert.ok(await roomPage.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      }
+    }
+    await roomPage.evaluate(()=>{document.documentElement.style.fontSize='';});
+    await roomPage.evaluate(()=>{const real=window.fetch;let resume;const wait=new Promise(resolve=>{resume=resolve;});window.releaseRevoked=resume;window.fetch=async function(...args){const r=await real.apply(this,args);if(new URL(r.url).pathname.includes('/messages')){window.fetch=real;window.heldRevoked=true;await wait;window.revokedSettled=true;}return r;};});
+    await other.press('Enter');await roomPage.waitForFunction(()=>window.heldRevoked);
+    local.revokeDirectory('a');await current.press('Enter');await roomPage.waitForFunction(()=>document.querySelector('#connection')?.textContent?.startsWith('Disconnected.'));
+    await roomPage.evaluate(()=>window.releaseRevoked());await roomPage.waitForFunction(()=>window.revokedSettled);
+    assert.equal(await messages.count(),0);assert.ok(!await roomPage.locator('#approve').isVisible());assert.ok(!await roomPage.getByRole('button',{name:'Send message'}).isEnabled());
+    assert.deepEqual(writes,[]);assert.deepEqual(measure(),before);assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
+    process.stdout.write('Actual directory browser: two granted rooms and empty room, actual accepted member text, late selection and late revoked read retired, bound controls retired, responsive and no new writes passed.\n');
+  }finally{await roomContext.close();await localServer.close();local.close();rmSync(extra.directory,{recursive:true,force:true});}
   process.stdout.write('Actual browser host-backed synthetic workspace: 23 persisted runs, 20-row pages, immutable anchored ordering, new append excluded, changed anchored state refused, exact review, keyboard navigation, delayed reply retired, offline and freshness retirement, explicit decision, durable restart receipt, genuine stale decision refusal with visible status and focus, 12 responsive configurations passed.\n');
 }finally{try{await browser?.close();}finally{await host?.close();}}

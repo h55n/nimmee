@@ -3,6 +3,7 @@ import {tmpdir} from 'node:os';
 import {lstatSync,realpathSync} from 'node:fs';
 import {LocalJournal,type RunView,type PendingApprovalScope,type PendingApprovalProjection,type PendingApprovalRow,type HistoryCursor,type JournalHistoryPage} from '../src/journal.ts';
 import {performance} from 'node:perf_hooks';
+import {createFixtureDirectory,DirectoryUnavailable,type FixtureDirectoryOptions} from './directory.ts';
 import {historyPageLimit,beginHistory,assertHistoryFresh,historyCursorFor,issueHistoryPage,exactHistoryRow,validPageId,HistoryWindowError,type HistoryWindow,type FixtureHistoryPage} from './workspace-projection.ts';
 export type {FixtureHistoryPage} from './workspace-projection.ts';
 import {FakeNoteProvider} from '../src/fake-provider.ts';
@@ -57,21 +58,23 @@ const states=new Set(['queued','running','waiting','cancelled','succeeded','fail
 function result(run:RunView):FixtureRun{
   if(!states.has(run.state))return refused();return Object.freeze({runId:id.read(run.id),state:run.state,version:ordinal.read(run.version)});
 }
-export function createFixtureHost(directory:string,tokens:readonly [string,string]){
+export function createFixtureHost(directory:string,tokens:readonly [string,string],options:FixtureDirectoryOptions={}){
   privateFixtureDirectory(directory);if(!fixtureTokens(tokens))return refused();
   let crashTenant:Tenant|null=null;
   type IssuedPending=Readonly<{challenge:string;projection:PendingApprovalProjection;issuedMono:number}>;
-  type Session={scope:Scope;agent:string;journal:LocalJournal;provider:FakeNoteProvider;
+  type Session={scope:Scope;agent:string;journal:LocalJournal;provider:FakeNoteProvider;directory:ReturnType<typeof createFixtureDirectory>;
     pending?:IssuedPending;history?:HistoryWindow;lastProjectionAt?:string};
   const tenants=new Map<Tenant,Session>(),sessions=new Map<string,Session>();
-  const close=()=>{for(const s of tenants.values()){try{s.journal.close();}finally{s.provider.close();}}tenants.clear();sessions.clear();};
+  const close=()=>{for(const s of tenants.values()){s.directory.revoke();try{s.journal.close();}finally{s.provider.close();}}tenants.clear();sessions.clear();};
   try{
     for(const [index,tenant] of (['a','b'] as const).entries()){
       const scope=Object.freeze({viewer:`fixture-owner-${tenant}`,workspace:`fixture-workspace-${tenant}`,thread:`fixture-room-${tenant}`,revision:'1'});
+      const agent=`fixture-agent-${tenant}`;
+      const roomDirectory=createFixtureDirectory({thread:scope.thread,agent,label:'Current room'},options.rooms?.[tenant],options.monotonicNow);
       const provider=new FakeNoteProvider(join(directory,`provider-${tenant}.sqlite`));
       try{
         const journal=new LocalJournal(join(directory,`journal-${tenant}.sqlite`),scope.workspace,scope.viewer,{fault(point){if(point==='after_provider_commit'&&crashTenant===tenant)process.exit(87);}});
-        const session:Session={scope,agent:`fixture-agent-${tenant}`,journal,provider};tenants.set(tenant,session);sessions.set(tokens[index],session);
+        const session:Session={scope,agent,journal,provider,directory:roomDirectory};tenants.set(tenant,session);sessions.set(tokens[index],session);
       }catch(error){provider.close();throw error;}
     }
   }catch(error){close();throw error;}
@@ -151,6 +154,14 @@ export function createFixtureHost(directory:string,tokens:readonly [string,strin
   return {
     context(token:unknown):FixtureContext{const s=session(token);return Object.freeze({scope:s.scope,agent:s.agent});},
     authorized(token:unknown):void{session(token);},
+    directory(token:unknown){
+      const s=session(token);return s.directory.list(()=>session(token)===s?s.scope.revision:undefined);
+    },
+    directoryMessages(token:unknown,handle:unknown,continuation:unknown=null){
+      const s=session(token);return s.directory.page(()=>session(token)===s?s.scope.revision:undefined,
+        {owner:s.scope.viewer,workspace:s.scope.workspace},handle,continuation,(scope,cursor)=>s.journal.directoryMessagePage(scope,cursor));
+    },
+    revokeDirectory(tenant:Tenant):void{trusted(tenant).directory.revoke();},
     append(token:unknown,key:string,bytes:Uint8Array):FixtureRun{
       const s=session(token),body=parseCommandBytes(1,'append',bytes);id.read(key);
       if(body.parts.length!==1||body.mentions.length!==1||body.mentions[0]!==s.agent)return refused('invalid_input',422);
@@ -252,6 +263,7 @@ export function createFixtureHost(directory:string,tokens:readonly [string,strin
 }
 export type FixtureHost=ReturnType<typeof createFixtureHost>;
 export const errorResult=(error:unknown):Readonly<{status:number;code:string}>=>{
+  if(error instanceof DirectoryUnavailable)return {status:404,code:'not_found'};
   if(error instanceof FixtureError)return {status:error.status,code:error.code};
   if(error instanceof JournalError){
     const code=error.code;
