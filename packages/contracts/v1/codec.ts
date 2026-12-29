@@ -1,4 +1,3 @@
-// Each declaration drives the runtime parser, inferred TS type and printable JSON Schema.
 export type Schema = Readonly<Record<string, unknown>>;
 export interface Codec<T> { readonly schema: Schema; read(value: unknown): T }
 export type Value<C> = C extends Codec<infer T> ? T : never;
@@ -24,7 +23,6 @@ export function string(min: number, max: number, pattern?: RegExp): Codec<string
   return {
     schema: {type: "string", minLength: min, maxLength: max, ...(pattern && {pattern: pattern.source})},
     read(x) {
-      // A Unicode scalar can use two UTF-16 code units. Reject obvious excess before allocating.
       if (typeof x !== "string" || x.length > 2 * max) return fail();
       const n = Array.from(x).length;
       return n >= min && n <= max && (!pattern || pattern.test(x)) ? x : fail();
@@ -37,7 +35,6 @@ export function list<T>(item: Codec<T>, min: number, max: number, unique = false
     read(x) {
       if (!Array.isArray(x) || x.length < min || x.length > max) return fail();
       const values = Array.from(x, value => item.read(value));
-      // unique is only used for primitive identifier arrays.
       if (unique && new Set(values).size !== values.length) return fail();
       return values;
     },
@@ -54,7 +51,6 @@ export function object<const F extends Fields>(fields: F, response = false): Cod
         if (!Object.hasOwn(x,k)) return fail();
         return [k,fields[k].read(x[k])];
       }));
-      // Only declared fields are projected, including when additive response fields are allowed.
       return out as Shape<F>;
     },
   };

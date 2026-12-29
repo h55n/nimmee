@@ -1,4 +1,3 @@
-// Input must already be filtered by the authority for tenant, ACL and freshness.
 export type Candidate = Readonly<{id:string, score:number, tokens:number}>
 
 export function selectContext(items: readonly Candidate[], capacity:number): string[] {

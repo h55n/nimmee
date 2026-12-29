@@ -28,5 +28,5 @@ Read SECURITY.md before any work. Activate the staged scanner in every clone. No
 - Start an isolated test workspace and disposable database. Never verify edits against a real user profile. Test restart and rollback for persistent changes.
 - Exercise server changes through the public service contract and replay client events. Include denied and offline cases. For multiple hosts check that disconnecting one leaves other sessions intact.
 - Reuse shared UI components. For desktop and phone check keyboard focus, safe areas, text expansion, empty, error, loading and reconnect states. Attach sanitized proof.
-- Explain only non-obvious constraints and public contracts in comments. Keep notices. Use direct product language with the next available action.
+- Retain required legal notices. Other code comments must cite an external URL explaining an external constraint. Record internal reasoning in the ADR or change record. Run node scripts/test-focused.mjs after npm test. Use direct product language with the next available action.
 - Run focused tests while iterating, then the full applicable gate. Record untested platforms explicitly. Use docs/work-map.md for status transitions.

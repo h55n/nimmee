@@ -1,8 +1,3 @@
-/**
- * I-047: inert, bounded MCP setup preview. Not a wire contract, executor,
- * URL policy, credential vault, package installer or permission grant.
- * The result belongs to the requesting user's private review UI only.
- */
 import { isIP } from 'node:net'
 
 export type DiagnosticCode =
@@ -89,9 +84,6 @@ function str(v: unknown, field: string, allowEmpty = false): string {
   return v
 }
 
-/** JSON.parse validates syntax first. Walk the already valid JSON tokens so
- * escaped duplicate keys are rejected rather than silently using the last key.
- */
 function parseJson(raw: string): unknown {
   let value: unknown
   try { value = JSON.parse(raw) } catch { fail('invalid-json', 'input') }
@@ -191,8 +183,6 @@ function referenceMap(input: unknown, field: string, header: boolean, review: Re
     }
     seen.add(canonical)
     const value = str(raw, location, true)
-    // Values are never populated from process.env or a URL. Even nonsecret
-    // literal env/header values require a future, explicitly reviewed path.
     if (!value || !secretReference(value, header)) fail('literal-secret', location)
     review.variable(value, location)
     safe[key] = value
@@ -253,8 +243,6 @@ function checkArgs(args: readonly string[], field: string, review: Review): void
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]
     const location = field + '.' + i
-    // JSON argv is still only reviewed as literal arguments; reject common
-    // shell syntax except an exact placeholder such as <TOKEN>.
     if (SHELL.test(arg) && !secretReference(arg) || /\$\(/.test(arg)) fail('unsafe-shell', location)
     if (needsRef) {
       if (!secretReference(arg, true)) fail('literal-secret', location)
@@ -273,8 +261,6 @@ function checkArgs(args: readonly string[], field: string, review: Review): void
       if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(arg)) {
         if (/[?#]/.test(arg) || /^[^:]+:\/\/[^/]*@/.test(arg)) fail('literal-secret', location)
         if (!/^https?:\/\//i.test(arg)) fail('unsafe-url', location)
-        // The remote-server URL verifier covers transport endpoints. An argv
-        // string is not a destination grant, regardless of its syntax.
       }
     }
     review.variable(arg, location)
@@ -396,11 +382,6 @@ function inputRows(raw: string): readonly [string, unknown][] {
   return [['mcp', { command, args }]]
 }
 
-/** Pure parser: no host, filesystem, process, resolver, fetch or runtime calls.
- * Every result requires review. Raw input and unknown values are never echoed
- * in diagnostics. Arbitrary executable arguments can still contain sensitive
- * data; keep previews private and out of logs/model prompts.
- */
 export function parseMcpInstallPreview(input: unknown): McpInstallPreview {
   try {
     if (typeof input !== 'string') fail('invalid-input', 'input')
