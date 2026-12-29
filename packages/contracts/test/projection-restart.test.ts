@@ -36,7 +36,6 @@ test("a missing aggregate version prevents durable cursor advance until authoriz
     assert.equal(db.prepare("SELECT count(*) AS n FROM seen").get()?.n,0);
     assert.equal(db.prepare("SELECT count(*) AS n FROM aggregate").get()?.n,0);
     assert.equal(JSON.parse(String(db.prepare("SELECT value FROM checkpoint").get()?.value)).cursor,p.after);
-    // Fixture supplies the verified resource refresh at version 2; no stale v1 projection is applied.
     db.prepare("INSERT INTO aggregate VALUES(?,?)").run(e1.aggregate.id,"2");
     assert.equal(apply(),"apply");
     db.close();db=new DatabaseSync(path);

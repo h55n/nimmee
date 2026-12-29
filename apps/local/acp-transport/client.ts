@@ -54,8 +54,8 @@ export class AcpTextClient {
   #phase:Phase="fresh";#failure:AcpError|null=null;#nextId=1;#pending:Pending|null=null;#session:string|null=null;
   #visibleBytes=0;#denied=0;#cancelRequested=false;#onDelta:((text:string)=>void)|null=null;
 
-  // The authenticated host already owns and isolates these binary streams. This adapter cannot
-  // launch, authorize, resume, or terminate a provider process; it only closes its connection.
+  // The authenticated host already owns and isolates these binary streams. ACP uses the child process's stdio. https://agentclientprotocol.com/protocol/v1/transports
+  // This adapter cannot launch, authorize, resume, or terminate a provider process; it only closes its connection. https://nodejs.org/api/child_process.html#subprocesskillsignal
   constructor(fromAgent:Readable,toAgent:Writable,options:Options){
     const checked=snapshotOptions(options);
     this.#fromAgent=fromAgent;this.#toAgent=toAgent;this.#options=checked;
@@ -137,7 +137,7 @@ export class AcpTextClient {
         if(value.method==="session/request_permission"&&this.#phase==="prompting"&&plain(value.params)&&value.params.sessionId===this.#session){
           if(this.#send({jsonrpc:"2.0",id:value.id,result:{outcome:{outcome:"cancelled"}}}))this.cancel();
         }else if(this.#send({jsonrpc:"2.0",id:value.id,error:{code:-32601,message:"Method not available"}})){
-          // Never forward an agent-origin request to a local tool or grant policy.
+          // Never forward an agent-origin request to a local tool or grant policy. ACP permissions require a separate decision. https://agentclientprotocol.com/protocol/v1/prompt-turn
           if(this.#phase==="prompting")this.cancel();
         }
         return;
@@ -166,7 +166,7 @@ export class AcpTextClient {
       if(cancelled){this.#phase="finished";active.resolve({stopReason:"cancelled"});return;}
       this.#fault("provider_error");active.reject(new AcpError("provider_error",active.method==="session/prompt"));return;
     }
-    // Complete the phase synchronously before any following frame can be interpreted.
+    // Complete the phase synchronously before any following frame can be interpreted. Node invokes listeners synchronously. https://nodejs.org/api/events.html#asynchronous-vs-synchronous
     if(active.method==="session/prompt")this.#phase="finished";
     active.resolve(value.result);
   }
