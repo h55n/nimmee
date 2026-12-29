@@ -311,3 +311,113 @@ test("unexpected reserved namesake schema is refused without altering its rows",
     db.close();
   }
 });
+
+function clockWater(db: DatabaseSync) {
+  return db.prepare("SELECT high_water_ms FROM stream_ticket_clock_v1 WHERE slot = 1").get()?.high_water_ms;
+}
+
+test("session-aligned expiry on issue or consume persists denial across restart", async t => {
+  for (const operation of ["issue", "consume"] as const) {
+    const f = await fixture(t);
+    f.grant({ ...authority, expiresAt: 1005 });
+    const old = f.tickets.issue(f.session);
+    f.time(1005);
+    assert.throws(() => operation === "issue" ? f.tickets.issue(f.session) :
+      f.tickets.consume(f.session, old.token), errorCode("unauthorized"));
+    assert.equal(f.count(), 1);
+    assert.equal(f.db.prepare("SELECT consumed FROM stream_ticket_v1").get()?.consumed, 0);
+    const resumed = f.reopen();
+    f.time(1004);
+    assert.throws(() => resumed.consume(f.session, old.token), errorCode("clock_unavailable"));
+    assert.equal(clockWater(f.db), 1005);
+    f.grant(authority);
+    f.time(1005);
+    const fresh = resumed.issue(f.session);
+    assert.throws(() => resumed.consume(f.session, old.token), errorCode("ticket_unavailable"));
+    assert.deepEqual(resumed.consume(f.session, fresh.token), expectedScope);
+  }
+});
+
+test("session expires under lock without reverting a valid renewed clock observation", async t => {
+  for (const operation of ["issue", "consume"] as const) {
+    const f = await fixture(t);
+    const aligned = { ...authority, expiresAt: 1005 };
+    f.grant(aligned);
+    const old = f.tickets.issue(f.session);
+    const racing = new StreamTickets(f.db, () => aligned,
+      (() => { let i = 0; return () => i++ === 0 ? 1004 : 1005; })());
+    assert.throws(() => operation === "issue" ? racing.issue(f.session) :
+      racing.consume(f.session, old.token), errorCode("unauthorized"));
+    assert.equal(f.count(), 1);
+    assert.equal(f.db.prepare("SELECT consumed FROM stream_ticket_v1").get()?.consumed, 0);
+    const resumed = f.reopen();
+    f.time(1004);
+    assert.throws(() => resumed.consume(f.session, old.token), errorCode("clock_unavailable"));
+    assert.equal(clockWater(f.db), 1005);
+  }
+});
+
+test("a valid initial observation survives a locked invalid or backwards clock without touching tickets", async t => {
+  for (const next of [NaN, 1003]) {
+    const f = await fixture(t);
+    const old = f.tickets.issue(f.session);
+    let calls = 0;
+    const racing = new StreamTickets(f.db, () => authority,
+      () => calls++ === 0 ? 1004 : next);
+    assert.throws(() => racing.consume(f.session, old.token), errorCode("clock_unavailable"));
+    assert.equal(clockWater(f.db), 1004);
+    assert.equal(f.count(), 1);
+    assert.equal(f.db.prepare("SELECT consumed FROM stream_ticket_v1").get()?.consumed, 0);
+    f.time(1004);
+    assert.deepEqual(f.reopen().consume(f.session, old.token), expectedScope);
+  }
+});
+
+test("initial unauthorized or malformed token persists valid time without admitting a changed session", async t => {
+  const f = await fixture(t);
+  const old = f.tickets.issue(f.session);
+  let resolved = 0;
+  const denied = new StreamTickets(f.db, () => ++resolved === 1 ? null : authority, () => 1002);
+  assert.throws(() => denied.consume(f.session, old.token), errorCode("unauthorized"));
+  assert.equal(resolved, 1);
+  assert.equal(clockWater(f.db), 1002);
+  const invalidToken = new StreamTickets(f.db, () => authority, () => 1003);
+  assert.throws(() => invalidToken.consume(f.session, "malformed"), errorCode("ticket_unavailable"));
+  assert.equal(clockWater(f.db), 1003);
+  assert.equal(f.db.prepare("SELECT consumed FROM stream_ticket_v1").get()?.consumed, 0);
+  f.time(NaN);
+  assert.throws(() => f.tickets.issue(f.session), errorCode("clock_unavailable"));
+  assert.equal(clockWater(f.db), 1003);
+  f.time(1003);
+  assert.deepEqual(f.tickets.consume(f.session, old.token), expectedScope);
+});
+
+test("scope drift after admission preserves both valid clock observations but cannot move ticket authority", async t => {
+  const f = await fixture(t);
+  const old = f.tickets.issue(f.session);
+  let resolveCalls = 0, clockCalls = 0;
+  const drift = new StreamTickets(f.db,
+    () => resolveCalls++ === 0 ? authority : { ...authority, workspaceId: "other-workspace" },
+    () => clockCalls++ === 0 ? 1002 : 1005);
+  assert.throws(() => drift.consume(f.session, old.token), errorCode("unauthorized"));
+  assert.equal(clockWater(f.db), 1005);
+  assert.equal(f.count(), 1);
+  assert.equal(f.db.prepare("SELECT consumed FROM stream_ticket_v1").get()?.consumed, 0);
+  f.time(1004);
+  assert.throws(() => f.reopen().consume(f.session, old.token), errorCode("clock_unavailable"));
+});
+
+test("unexpected SQLite failure with later clock rolls back all observations and ticket changes", async t => {
+  const f = await fixture(t);
+  const old = f.tickets.issue(f.session);
+  let calls = 0;
+  const race = new StreamTickets(f.db, () => authority, () => calls++ === 0 ? 1002 : 1005);
+  f.db.exec("CREATE TRIGGER fail_test_rollback BEFORE UPDATE ON stream_ticket_v1 " +
+    "BEGIN SELECT RAISE(ABORT, 'synthetic refusal'); END");
+  assert.throws(() => race.consume(f.session, old.token), errorCode("storage_unavailable"));
+  assert.equal(clockWater(f.db), 1000);
+  assert.equal(f.db.prepare("SELECT consumed FROM stream_ticket_v1").get()?.consumed, 0);
+  f.db.exec("DROP TRIGGER fail_test_rollback");
+  f.time(1004);
+  assert.deepEqual(f.reopen().consume(f.session, old.token), expectedScope);
+});
