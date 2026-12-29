@@ -1,0 +1,16 @@
+:root{color-scheme:light dark;font:100%/1.55 system-ui,sans-serif;--canvas:#F6F7F4;--surface:#FFFFFF;--ink:#182B2C;--secondary:#526566;--border:#788C8B;--wash:#E0F4EF;--accent:#006B60;--divider:#D8E1DF;}
+@media(prefers-color-scheme:dark){:root{--canvas:#141B1C;--surface:#1B2426;--ink:#EFF6F5;--secondary:#AEC1C0;--border:#829796;--wash:#173D38;--accent:#75E1CD;--divider:#354447;}}
+*{box-sizing:border-box;}body{margin:0;background:var(--canvas);color:var(--ink);}main{max-width:52rem;margin:auto;padding:1rem;}.brand{font-weight:700;color:var(--accent);}h1,h2,h3{line-height:1.2;}
+.toolbar{display:flex;flex-wrap:wrap;gap:.5rem;margin:1rem 0;}
+button,input{min-height:44px;max-width:100%;font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:.45rem .65rem;}
+button{cursor:pointer;}button:disabled{cursor:default;opacity:.65;}:focus-visible{outline:2px solid var(--accent);outline-offset:2px;}
+.nimmee-message-presentation label{display:block;}.nimmee-message-presentation input{display:block;width:100%;margin-top:.25rem;}
+.nimmee-message-presentation output,.nimmee-message-presentation input+p{color:var(--secondary);display:block;}
+.message-day h3{font-size:.9rem;color:var(--secondary);font-weight:650;text-align:center;margin:1.2rem 0 .5rem;font-variant-numeric:tabular-nums;}
+.visible-message,.broken-message{background:var(--surface);padding:1rem;border-radius:12px;margin:.5rem 0;overflow-wrap:anywhere;}
+.visible-message header{display:flex;flex-wrap:wrap;align-items:baseline;gap:.5rem;color:var(--secondary);}
+.visible-message strong{color:var(--ink);}.visible-message time{font-size:.85rem;font-variant-numeric:tabular-nums;}
+.message-indicators{display:flex;gap:.4rem;flex-wrap:wrap;}.message-indicators span{font-size:.8rem;color:var(--secondary);border:1px solid var(--divider);padding:0 .4rem;border-radius:6px;}
+.message-text{white-space:pre-wrap;unicode-bidi:plaintext;margin:.6rem 0 0;}
+.broken-message{border:1px dashed var(--border);}.broken-message h3{margin:0 0 .4rem;color:var(--ink);font-size:1rem;}
+.broken-message p{color:var(--secondary);margin:.4rem 0;}.broken-message button{margin-top:.4rem;}
