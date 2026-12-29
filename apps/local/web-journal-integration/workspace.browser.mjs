@@ -278,11 +278,7 @@ try{
     process.stdout.write('Actual directory browser: two granted rooms and empty room, actual accepted member text, late selection and late revoked read retired, bound controls retired, responsive and no new writes passed.\n');
   }finally{await roomContext.close();await localServer.close();local.close();rmSync(extra.directory,{recursive:true,force:true});}
   const cfg=createFixture();
-  const switching=createFixtureHost(cfg.directory,cfg.tokens,{rooms:{a:[
-    {thread:'fixture-switch-room',agent:'fixture-agent-a',label:'Studio',writable:true},
-    {thread:'fixture-read-only',agent:'fixture-agent-a',label:'Archive'}
-  ]}});
-  const service=await startFixtureServer(switching),origin='http://127.0.0.1:'+service.port;
+  const switching=await launchFixture({...cfg,roomSwitching:true}),origin=switching.url;
   const scoped=await browser.newContext({viewport:{width:1440,height:900},extraHTTPHeaders:{'x-nimmee-fixture-session':cfg.tokens[0]}});
   try{
     await scoped.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
@@ -312,6 +308,6 @@ try{
     await button('Studio').click();await button('Switch to Studio').click();await ready('Studio');
     assert.deepEqual(await messages.allTextContents(),[text]);assert.deepEqual(errors,[]);
     process.stdout.write('PASS explicit room binding, draft retention, accepted transcript refresh, scoped reload and read-only archive.\n');
-  }finally{await scoped.close();await service.close();switching.close();}
+  }finally{await scoped.close();await switching.close();}
   process.stdout.write('Actual browser host-backed synthetic workspace: 23 persisted runs, 20-row pages, immutable anchored ordering, new append excluded, changed anchored state refused, exact review, keyboard navigation, delayed reply retired, offline and freshness retirement, explicit decision, durable restart receipt, genuine stale decision refusal with visible status and focus, 12 responsive configurations passed.\n');
 }finally{try{await browser?.close();}finally{await host?.close();}}

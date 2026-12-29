@@ -176,3 +176,38 @@ test('late duplicate If-Match after the header count cap cannot decide the selec
   assert.deepEqual(headerFixtureState(f.config),after);await p.advance('a',run.runId);assert.deepEqual(await snapshot(p,run.runId),denied);assert.deepEqual(headerFixtureState(f.config),after);
   assert.equal((await p.request('b',pathFor(run.runId))).status,404);
 });
+test('explicit child room switch keeps approval replay and synthetic delivery in the reviewed destination',async t=>{
+  const config={...createFixture(),roomSwitching:true as const};
+  const p=await launchFixture(config);t.after(()=>p.close());
+  const context=async()=>await (await p.request('a','/fixture/context')).json() as {binding:string};
+  const headers=(binding:string)=>({'x-nimmee-room-binding':binding});
+  const list=async(binding:string)=>await (await p.request('a','/fixture/directory',{headers:headers(binding)})).json() as {rooms:{handle:string;label:string}[]};
+  async function change(binding:string,label:string){
+    const room=(await list(binding)).rooms.find(r=>r.label===label);assert.ok(room);
+    const changed=await p.request('a','/fixture/directory/'+room.handle+'/activate',{method:'POST',body:'{}',headers:headers(binding)});
+    assert.equal(changed.status,200);
+    const next=(await context()).binding;await list(next);return next;
+  }
+  const studio=await change((await context()).binding,'Studio');
+  const accepted=await p.request('a','/fixture/append',{method:'POST',headers:{...headers(studio),'idempotency-key':'studio-send'},body:append('studio-one')});
+  assert.equal(accepted.status,202);
+  const {runId}=await accepted.json() as {runId:string};
+  await p.advance('a',runId);
+  const pending=await (await p.request('a',pathFor(runId),{headers:headers(studio)})).json() as FixtureSnapshot;
+  assert.ok(pending.approval);const effect=pending.approval.effect;
+  assert.equal(effect.intent.destination,'fixture-switch-room');
+  const approve=(binding:string)=>p.request('a',decisionPath(pending),{method:'POST',
+    headers:{...headers(binding),'idempotency-key':'studio-choice','if-match':'"'+pending.version+'"'},
+    body:JSON.stringify({decision:'approve_once',intentDigest:effect.intentDigest})});
+  const home=await change(studio,'Home room');
+  assert.equal((await approve(studio)).status,412);assert.equal((await approve(home)).status,404);
+  assert.equal(ledger(config).length,0);
+  const back=await change(home,'Studio');
+  assert.equal((await approve(studio)).status,412);
+  assert.deepEqual(await (await p.request('a',pathFor(runId),{headers:headers(back)})).json(),pending);
+  const decision=await approve(back);assert.equal(decision.status,200);
+  assert.deepEqual(await (await approve(back)).json(),await decision.json());
+  await p.advance('a',runId);await p.advance('a',runId);
+  assert.equal(ledger(config).length,1);assert.equal(ledger(config)[0].target,'fixture-switch-room');
+  assert.equal(ledger(config)[0].digest,effect.intentDigest);assert.equal(ledger(config,'b').length,0);
+});

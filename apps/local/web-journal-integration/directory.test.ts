@@ -154,3 +154,31 @@ test('explicit switch fences old sends across A-B-A, restart, expiry and grant r
   const restored=await page(await restarted.req(pagePath(again.rooms[1].handle),'a',{headers:headers(fresh.binding)}));
   assert.deepEqual(restored.messages.map(m=>m.text),['Only in other room']);
 });
+test('a send paused after authorization cannot land after a concurrent room switch',async t=>{
+  const config=createFixture();
+  const host=createFixtureHost(config.directory,config.tokens,{rooms:{a:[{...other,writable:true}]}});
+  let started!:()=>void;
+  const authorized=new Promise<void>(resolve=>{started=resolve;});
+  const server=await startFixtureServer({...host,authorized(token){host.authorized(token);started();}});
+  t.after(async()=>{await server.close();host.close();});
+  const origin='http://127.0.0.1:'+server.port;
+  const session=config.tokens[0],binding=host.context(session).binding!;
+  const directory=host.directory(session);
+  const {request}=await import('node:http');
+  const headers={origin,'x-nimmee-fixture-session':session,'x-nimmee-room-binding':binding,'content-type':'application/json','idempotency-key':'delayed-append'};
+  const payload=JSON.stringify(messageInput('late-member',fixtureAgent,'Not delivered'));
+  const delayed=request(origin+'/fixture/append',{method:'POST',headers:{...headers,'content-length':Buffer.byteLength(payload)}});
+  const status=new Promise<number|undefined>((resolve,reject)=>{
+    delayed.once('response',response=>{response.resume();resolve(response.statusCode);});
+    delayed.once('error',reject);
+  });
+  delayed.write(payload.slice(0,1));
+  try{
+    await Promise.race([authorized,status.then(()=>{throw Error('Early response');})]);
+    const change=await fetch(origin+base+'/'+directory.rooms[1].handle+'/activate',{method:'POST',headers,body:'{}'});
+    assert.equal(change.status,200);
+  }finally{delayed.end(payload.slice(1));}
+  assert.equal(await status,412);
+  const after=host.directory(session);
+  for(const room of after.rooms)assert.deepEqual(host.directoryMessages(session,room.handle).messages,[]);
+});
