@@ -22,6 +22,48 @@ try {
   const trigger = page.getByRole("button", { name: "Commands", exact: true });
   const field = dialog.getByRole("combobox", { name: "Filter commands" });
   const active = () => field.evaluate(el => document.getElementById(el.getAttribute("aria-activedescendant"))?.textContent);
+  const staleRowOutcome = async (refresh) => {
+    await page.reload();
+    await trigger.click();
+    const old = await dialog.getByRole("option", { name: /Open home/ }).elementHandle();
+    assert.ok(old);
+    await refresh();
+    assert.ok(await dialog.getByRole("option", { name: /Open home/ }).isVisible());
+    assert.equal(await page.locator("#destination").textContent(), "No command opened.");
+    assert.equal(await old.evaluate(node => node.isConnected), false);
+    await old.evaluate(node => node.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    await old.dispose();
+    const outcome = {
+      destination: await page.locator("#destination").textContent(),
+      open: await dialog.isVisible(),
+    };
+    if (!outcome.open) await trigger.click();
+    await dialog.getByRole("option", { name: /Open home/ }).click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await page.locator("#destination").textContent(), "Opened: Open home");
+    return outcome;
+  };
+  const scopeStale = await staleRowOutcome(async () => {
+    await field.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    const switchWorkspace = page.getByRole("button", { name: "Switch workspace" });
+    await switchWorkspace.click();
+    await trigger.click();
+    assert.ok(await dialog.getByRole("option", { name: /Open library/ }).isVisible());
+    await field.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    await switchWorkspace.click();
+    await trigger.click();
+  });
+  const rebuildStale = await staleRowOutcome(async () => {
+    await field.fill("home");
+    assert.equal(await dialog.getByRole("option").count(), 1);
+  });
+  assert.deepEqual({ scopeStale, rebuildStale }, {
+    scopeStale: { destination: "No command opened.", open: true },
+    rebuildStale: { destination: "No command opened.", open: true },
+  }, "Detached command rows must not activate the current view");
+  await page.reload();
   await draft.fill("Unsent fixture");
   await draft.focus();
   await page.keyboard.press("Control+k");
