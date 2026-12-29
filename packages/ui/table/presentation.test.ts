@@ -134,7 +134,6 @@ test("untrusted formula-looking strings and nonprinting controls are refused wit
     const s = sheet([[value]], ["A"]);
     assert.deepEqual(prepareTsv(s, parseRangeA1(s, "A1")), { status: "blocked", reason: "unsafe-control", address: "A1" });
   }
-  // The same untrusted text may be presented as literal accessible cell data.
   const literal = sheet([["=SUM(A1)"]], ["Data"]);
   assert.equal(accessibleTable(literal, parseRangeA1(literal, "A1")).rows[0].cells[0].text, "=SUM(A1)");
 });

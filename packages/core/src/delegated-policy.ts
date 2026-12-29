@@ -1,5 +1,3 @@
-// A private, pure necessary check on an authority snapshot. A match is not an approval or bearer grant.
-// Never accept these hops from a client/model; re-read current authority in the effect transaction.
 type Operation = "contact.initiate" | "history.read" | "artifact.send"
 type Scope = Readonly<{operation: Operation; accountId: string; resourceId: string; targetId: string}>
 type Grant = Readonly<{scope: Scope; active: boolean; notBeforeMs: number; expiresAtMs: number; delegateTo: readonly string[]}>
@@ -23,7 +21,6 @@ const record = (v: unknown, keys: readonly string[]): v is Record<string, unknow
   if (!v || typeof v !== "object") return false
   const proto = Object.getPrototypeOf(v)
   if (proto !== null && proto !== Object.prototype) return false
-  // Do not invoke accessors or accept an old validator silently ignoring new policy restrictions.
   return Reflect.ownKeys(v).length === keys.length && keys.every(k => {
     const d = Object.getOwnPropertyDescriptor(v, k)
     return d !== undefined && d.enumerable === true && "value" in d
@@ -66,7 +63,6 @@ function snapshot(v: unknown): v is EffectiveDelegationSnapshot {
     list(v.allowedScopes,maxGrants,scope) && list(v.hops,maxHops,hop)
 }
 
-/** Unknown JSON-compatible values fail closed. The trusted broker supplies the snapshot and current clock. */
 export function matchesDelegatedScope(request: unknown, current: unknown, nowMs: number): boolean {
   if (!time(nowMs) || !intent(request) || !snapshot(current) || !current.active) return false
   const {hops} = current
@@ -80,7 +76,6 @@ export function matchesDelegatedScope(request: unknown, current: unknown, nowMs:
         h.parentId !== (i === 0 ? null : hops[i-1].subjectId) || seen.has(h.subjectId) ||
         nowMs < h.notBeforeMs || nowMs >= h.expiresAtMs) return false
     seen.add(h.subjectId)
-    // Keep scope AND delegation edge in the very same grant. Independent column union would expand authority.
     if (!h.grants.some(g => g.active && g.notBeforeMs <= nowMs && nowMs < g.expiresAtMs &&
         equal(g.scope,request.scope) && (next === undefined || g.delegateTo.includes(next)))) return false
   }

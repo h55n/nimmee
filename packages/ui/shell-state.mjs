@@ -1,7 +1,3 @@
-/**
- * Isolated fixture UI state. These records are not the v1 transport contract.
- * All authority, execution, payments and external effects remain unimplemented.
- */
 export const paths = Object.freeze([
   { id: "local", label: "On this computer", detail: "Keep work on your device. Jobs pause when it sleeps.", action: "Continue locally" },
   { id: "hosted", label: "Managed cloud", detail: "Keep eligible work running while your device sleeps, within your allowance.", action: "Review hosted setup" },
@@ -92,7 +88,6 @@ export function sendDraft(state) {
   return { ...state, nextMessageId: state.nextMessageId + 1, drafts: { ...state.drafts, [state.roomId]: "" },
     messages: { ...state.messages, [state.roomId]: [...state.messages[state.roomId], msg] } };
 }
-/** First valid preview decision wins. No dispatch, queue, transport or persistence. */
 export function decide(state, request, now) {
   if (state.screen !== "workspace" || state.status !== "ready" || state.roomId !== "studio" ||
       state.approval.status !== "pending" || approvalExpired(state.approval, now) || request?.id !== state.approval.id || request?.version !== state.approval.version ||
