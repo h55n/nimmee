@@ -13,7 +13,7 @@ export interface ApprovedDirectory {
 
 export function validBasename(name: unknown): name is string {
   return typeof name === 'string' && name !== '' && name !== '.' && name !== '..' &&
-    name.length <= 255 && Buffer.byteLength(name) <= 255 && !/[\/\\\x00-\x1f\x7f]/u.test(name);
+    name.length <= 255 && Buffer.byteLength(name) <= 255 && Buffer.from(name, 'utf8').toString('utf8') === name && !/[\/\\\x00-\x1f\x7f]/u.test(name);
 }
 
 export function absoluteSegments(value: unknown): string[] | undefined {
