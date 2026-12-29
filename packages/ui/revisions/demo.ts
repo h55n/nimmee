@@ -1,6 +1,5 @@
 import { compareArtifactText, revisionPresentation, validateArtifactRevisions } from "./presentation.ts";
 
-// Synthetic deterministic fixture. No file import, account, renderer, or provider.
 const list = validateArtifactRevisions({
   artifactId: "review-plan",
   title: "Studio review plan",

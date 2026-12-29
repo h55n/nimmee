@@ -2,7 +2,7 @@
 
 A personal agent workspace designed for local execution and managed cloud jobs that can continue while your computer sleeps.
 
-**Current build** · Offline TypeScript policy kernel and demo. There is no running assistant service, desktop client or payment collection yet. See [progress](progress.md) and [handoff](handoff.md).
+**Current build** · Offline policy and wire contracts, local persistence, browser UI fixtures and connector previews. No production agent service or payment collection is enabled. See [progress](progress.md) and [handoff](handoff.md).
 
 ## Try it locally
 
