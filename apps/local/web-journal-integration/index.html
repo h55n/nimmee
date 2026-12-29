@@ -9,31 +9,35 @@
   <link rel="stylesheet" href="/packages/ui/host-workspace/workspace.css">
   <link rel="stylesheet" href="/fixture.css">
 </head>
-<body><main>
-  <header class="fixture-header"><p class="brand">nimmee <span>Local fixture</span></p><h1>Synthetic local journal</h1>
-    <p>Review requests and inspect their results in this disposable journal. No live tools, accounts or external effects.</p>
-    <p class="workspace-scope">Synthetic fixture room and agent only. Not a workspace-wide inbox, agent roster or run history.</p>
-    <div class="toolbar"><button id="reconnect" type="button">Reconnect / refresh selected run</button><output id="connection" role="status" aria-live="polite">Disconnected</output></div>
+<body><a class="skip-workspace" href="#room-heading">Skip to current conversation</a><main>
+  <header class="fixture-header"><div><p class="brand">nimmee <span>Local fixture</span></p><h1>Synthetic local journal</h1>
+    <p class="workspace-scope">Synthetic fixture room and agent only. No live tools, accounts or external effects.</p></div>
+    <div class="toolbar"><button type="button" id="open-room-menu" aria-controls="room-drawer" aria-expanded="false" hidden>Room navigation</button><button id="reconnect" type="button">Reconnect / refresh selected run</button><output id="connection" role="status" aria-live="polite">Disconnected</output></div>
   </header>
   <div class="fixture-layout">
-    <div class="inbox-column">
-      <p id="inbox-scope" tabindex="-1"><strong>Local approval inbox</strong><br>This fixture room and agent only; not a workspace-wide inbox.</p>
-      <div id="inbox" aria-describedby="inbox-scope"></div>
-      <p id="inbox-message" role="status" aria-live="polite"></p>
-      <div id="history" aria-label="Scoped synthetic history"></div>
-    </div>
+    <aside id="room-rail"><nav id="room-nav" aria-label="Room navigation"><p class="eyebrow">Local workspace</p><h2>Current room</h2><p class="muted">One room in this session.</p>
+      <button type="button" data-panel="compose">Conversation</button><button type="button" data-panel="inbox">Approval inbox</button><button type="button" data-panel="history">Run history</button>
+      <details id="scope-details"><summary>Bound room and agent IDs</summary><p id="scope-ids">Not connected.</p></details></nav></aside>
+    <dialog id="room-drawer" aria-labelledby="drawer-title"><div class="drawer-header"><h2 id="drawer-title">Room navigation</h2><button type="button" id="close-room-menu">Close navigation</button></div><div id="drawer-content"></div></dialog>
     <div class="work-column">
-      <section aria-label="Compose"><div id="composer"></div></section>
+      <section id="room-compose" aria-labelledby="room-heading"><p class="eyebrow">Current conversation</p><h2 id="room-heading" tabindex="-1">Room workspace</h2><p class="muted">Compose a request for this synthetic room. Review its exact effect before deciding.</p><div id="composer"></div></section>
       <section aria-label="Selected run" id="selected" hidden>
         <button type="button" id="back-to-inbox" hidden>Back to inbox</button>
         <button type="button" id="back-to-history" hidden>Back to history</button>
-        <h2 id="selected-heading" tabindex="-1">Selected run</h2><p id="run-id"></p><output id="run-state" role="status" aria-live="polite"></output><p id="receipt"></p>
-        <div id="approval" hidden><h3 id="review-heading" tabindex="-1">Review the exact synthetic effect</h3><dl id="facts"></dl><h4 id="payload-heading">Literal payload</h4><pre id="payload" role="region" aria-labelledby="payload-heading" tabindex="0"></pre>
+        <h2 id="selected-heading" tabindex="-1">Selected run</h2><output id="run-state" role="status" aria-live="polite"></output><p id="receipt-summary" hidden>Synthetic receipt recorded.</p><details id="run-details"><summary>Run and receipt identifiers</summary><p id="run-id"></p><p id="receipt"></p></details>
+        <div id="approval" hidden><h3 id="review-heading" tabindex="-1">Review the exact synthetic effect</h3><dl id="facts"></dl><details id="approval-details"><summary>Resource revision and intent digest</summary><dl id="technical-facts"></dl></details><h4 id="payload-heading">Literal payload</h4><pre id="payload" role="region" aria-labelledby="payload-heading" tabindex="0"></pre>
           <div class="toolbar"><button id="approve" type="button">Approve once</button><button id="deny" type="button">Deny</button></div>
         </div>
         <p id="decision-status" role="status"></p>
       </section>
     </div>
+    <div class="inbox-column">
+      <p id="inbox-scope" tabindex="-1"><strong>Local approval inbox</strong><br>This fixture room and agent only; not a workspace-wide inbox.</p>
+      <div id="inbox" aria-describedby="inbox-scope"></div>
+      <p id="inbox-message" role="status" aria-live="polite"></p>
+      <div id="history" tabindex="-1" aria-label="Scoped synthetic history"></div>
+    </div>
+
   </div>
 </main><script type="module" src="/client.ts"></script></body>
 </html>

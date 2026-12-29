@@ -59,6 +59,31 @@ try{
   }
   await page.goto(url);await connected();await historyCount(0);assert.equal(await rows.count(),0);
   assert.match(await page.locator('.workspace-scope').innerText(),/Synthetic fixture room and agent only/);
+  const menu=page.locator('#open-room-menu'),drawer=page.locator('#room-drawer'),nav=page.locator('#room-nav');
+  assert.equal(await nav.count(),1);
+  const navRequests=[],trackNav=request=>navRequests.push(request.method());
+  page.on('request',trackNav);
+  await menu.focus();await page.keyboard.press('Enter');assert.ok(await drawer.evaluate(node=>node.matches(':modal')));
+  assert.ok(await page.locator('#close-room-menu').evaluate(node=>node===document.activeElement));
+  await page.keyboard.press('Shift+Tab');assert.ok(await page.locator('#scope-details summary').evaluate(node=>node===document.activeElement));
+  await page.keyboard.press('Tab');assert.ok(await page.locator('#close-room-menu').evaluate(node=>node===document.activeElement));
+  await page.setViewportSize({width:320,height:700});await page.evaluate(()=>{document.documentElement.style.fontSize='200%';});
+  assert.ok(await drawer.evaluate(node=>node.getBoundingClientRect().width<=innerWidth&&node.scrollWidth<=node.clientWidth));
+  await page.evaluate(()=>{document.documentElement.style.fontSize='';});
+  await page.keyboard.press('Escape');assert.ok(!await drawer.isVisible());assert.ok(await menu.evaluate(node=>node===document.activeElement));
+  await menu.press('Enter');await nav.getByRole('button',{name:'Approval inbox',exact:true}).press('Enter');
+  assert.ok(!await drawer.isVisible());assert.ok(await page.locator('#inbox-scope').evaluate(node=>node===document.activeElement));
+  await menu.press('Enter');await nav.getByRole('button',{name:'Conversation',exact:true}).press('Enter');
+  assert.ok(await page.getByRole('textbox',{name:'Message',exact:true}).evaluate(node=>node===document.activeElement));
+  await menu.press('Enter');await page.setViewportSize({width:1440,height:844});
+  await page.waitForFunction(()=>!document.querySelector('#room-drawer').open&&document.querySelector('#room-rail').contains(document.querySelector('#room-nav')));
+  assert.ok(!await menu.isVisible());assert.ok(await nav.isVisible());assert.ok(await nav.evaluate(node=>node.contains(document.activeElement)));
+  await nav.getByRole('button',{name:'Run history',exact:true}).press('Enter');
+  assert.ok(await page.locator('#history h2').evaluate(node=>node===document.activeElement));
+  const binding=await host.request('a','/fixture/context');assert.equal(binding.status,200);const bound=await binding.json();
+  assert.equal(await page.locator('#scope-ids').textContent(),'Room: '+bound.scope.thread+' · Agent: '+bound.agent);
+  page.off('request',trackNav);assert.deepEqual(navRequests,[]);
+  await page.setViewportSize({width:390,height:844});await menu.waitFor();
   const created=[];for(let i=0;i<22;i++)created.push(await add(i));await historyCount(0);
   await refresh.click();await historyCount(22);const first=created.slice().reverse().slice(0,20),last=created.slice().reverse().slice(20);
   assert.deepEqual(await ids(),first);assert.match(await history.locator('.history-agent').innerText(),/fixture-agent-a/);assert.ok(await next.isEnabled()&&await previous.isDisabled());
@@ -77,7 +102,18 @@ try{
   await reconnect.click();await connected();await historyCount(23);await inboxCount(1);await changePage(next,newLast);
   const readBefore=counts(),waiting=await choose(created[0]);assert.equal(waiting.state,'waiting');assert.equal(waiting.approval.effect.intent.payload.text,text);
   assert.equal(waiting.approval.effect.intentDigest,await intentDigest(waiting.approval.effect.intent));assert.equal(await page.locator('#payload').textContent(),text);
+  const effect=waiting.approval.effect;
+  assert.equal(await page.locator('#technical-facts').isVisible(),false);assert.equal(await page.locator('#run-id').isVisible(),false);
+  assert.deepEqual(await page.locator('#facts dt').allTextContents(),['Action','Destination','Account','Expires','Maximum charge (microUSD)','Resource']);
+  assert.deepEqual(await page.locator('#facts dd').allTextContents(),[effect.intent.operation,effect.intent.destination,effect.intent.accountId,waiting.approval.expiresAt,effect.intent.maxChargeMicroUsd,effect.intent.preconditions.resourceId]);
+  assert.ok(await page.locator('#facts').isVisible()&&await page.locator('#payload').isVisible());
+  await page.locator('#approval-details summary').press('Enter');
+  assert.ok(await page.locator('#technical-facts').isVisible());
+  assert.deepEqual(await page.locator('#technical-facts dd').allTextContents(),[effect.intent.preconditions.resourceVersion,effect.intentDigest]);
+  await page.locator('#run-details summary').press('Enter');assert.ok(await page.locator('#run-id').isVisible());
   assert.deepEqual(counts(),readBefore);assert.equal(ledger().length,0);await back.click();
+  assert.equal(await page.locator('#technical-facts *').count(),0);assert.equal(await page.locator('#run-id').textContent(),'');
+  assert.ok(!await page.locator('#approval-details').evaluate(el=>el.open)&&!await page.locator('#run-details').evaluate(el=>el.open));
   assert.equal(await selected.isVisible(),false);assert.ok(await rows.last().evaluate(el=>el===document.activeElement));
   await page.evaluate(()=>{
     const normal=window.fetch;let release;const held=new Promise(resolve=>{release=resolve;});
@@ -97,6 +133,7 @@ try{
   const requestsBefore=historyRequests.length;
   await context.setOffline(true);await page.waitForFunction(()=>!navigator.onLine&&document.querySelector('#history .host-workspace')?.getAttribute('data-state')==='offline');
   assert.equal(await rows.count(),0);assert.equal(await selected.isVisible(),false);assert.ok(!await approve.isVisible());
+  assert.equal(await page.locator('#scope-ids').textContent(),'Not connected.');assert.equal(await page.locator('#technical-facts *').count(),0);assert.equal(await page.locator('#run-id').textContent(),'');
   assert.ok(await history.evaluate(el=>el.contains(document.activeElement)));
   await context.setOffline(false);await page.waitForFunction(()=>navigator.onLine);
   assert.equal(historyRequests.length,requestsBefore);assert.equal(await rows.count(),0);
