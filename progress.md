@@ -1,6 +1,10 @@
-# Progress through f67b0b8
+# Progress through 998873d
 
 ## Verified integration
+
+- #314 introduced single-room navigation. #313 verifies reply and catalog rendering. #316 and #318 added localized history with exact disclosure and keyboard focus checks.
+- #320 d03d6d9 connected granted rooms to durable accepted member text. Browsing another room cannot select its write destination. #321 tracks explicit switching separately.
+- #235 998873d verified private read markers with synthetic display proof in [Chrome](https://github.com/h55n/nimmee/actions/runs/52577839763). Directory messages have no canonical conversation ordinal. Keep automatic marker updates disabled.
 
 - Browser CI #308 dfa490b requires the approval and history suites. Chat preview #310 e26039e supports literal lists, quotations and fenced code with explicit copy. Catalog #311 f67b0b8 keeps all 269 entries readable if scripting fails. [Chrome run](https://github.com/h55n/nimmee/actions/runs/52529006635) used an instrumented clipboard and verified blocked script fallback. Live connector access is separate.
 
