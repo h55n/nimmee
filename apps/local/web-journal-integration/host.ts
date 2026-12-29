@@ -1,8 +1,10 @@
 import {join,basename,dirname,isAbsolute} from 'node:path';
 import {tmpdir} from 'node:os';
 import {lstatSync,realpathSync} from 'node:fs';
-import {LocalJournal,type RunView,type PendingApprovalScope,type PendingApprovalProjection,type PendingApprovalRow} from '../src/journal.ts';
+import {LocalJournal,type RunView,type PendingApprovalScope,type PendingApprovalProjection,type PendingApprovalRow,type HistoryCursor,type JournalHistoryPage} from '../src/journal.ts';
 import {performance} from 'node:perf_hooks';
+import {historyPageLimit,beginHistory,assertHistoryFresh,historyCursorFor,issueHistoryPage,exactHistoryRow,validPageId,HistoryWindowError,type HistoryWindow,type FixtureHistoryPage} from './workspace-projection.ts';
+export type {FixtureHistoryPage} from './workspace-projection.ts';
 import {FakeNoteProvider} from '../src/fake-provider.ts';
 import {JournalError} from '../src/database.ts';
 import {id,ordinal,instant} from '../../../packages/contracts/v1/codec.ts';
@@ -60,7 +62,7 @@ export function createFixtureHost(directory:string,tokens:readonly [string,strin
   let crashTenant:Tenant|null=null;
   type IssuedPending=Readonly<{challenge:string;projection:PendingApprovalProjection;issuedMono:number}>;
   type Session={scope:Scope;agent:string;journal:LocalJournal;provider:FakeNoteProvider;
-    pending?:IssuedPending;lastProjectionAt?:string};
+    pending?:IssuedPending;history?:HistoryWindow;lastProjectionAt?:string};
   const tenants=new Map<Tenant,Session>(),sessions=new Map<string,Session>();
   const close=()=>{for(const s of tenants.values()){try{s.journal.close();}finally{s.provider.close();}}tenants.clear();sessions.clear();};
   try{
@@ -83,6 +85,28 @@ export function createFixtureHost(directory:string,tokens:readonly [string,strin
     if(s.lastProjectionAt!==undefined&&value.observedAt<s.lastProjectionAt)return refused();
     s.lastProjectionAt=value.observedAt;
     return value;
+  }
+  function historyProjection(s:Session,cursor:HistoryCursor|null):JournalHistoryPage{
+    const value=s.journal.runHistoryProjection(nativeScope(s),cursor,historyPageLimit);
+    if(s.lastProjectionAt!==undefined&&value.observedAt<s.lastProjectionAt)return refused();
+    s.lastProjectionAt=value.observedAt;
+    return value;
+  }
+  function activeHistory(s:Session,rawChallenge:unknown):HistoryWindow{
+    const challenge=checkedChallenge(rawChallenge),window=s.history;
+    if(!window||window.scope.challenge!==challenge)return refused('version_conflict',412);
+    return window;
+  }
+  function checkedHistory(s:Session,window:HistoryWindow){
+    if(s.history!==window||window.scope.viewerId!==s.scope.viewer||window.scope.workspaceId!==s.scope.workspace||
+      window.scope.threadId!==s.scope.thread||window.scope.agentId!==s.agent||
+      window.scope.authorizationRevision!==safeRevision(s.scope.revision,true))return refused('version_conflict',412);
+    assertHistoryFresh(window,nowUtc(),performance.now());
+  }
+  function retireHistory(s:Session,window:HistoryWindow,error:unknown):never{
+    if(s.history===window)s.history=undefined;
+    if(error instanceof HistoryWindowError)return refused('version_conflict',412);
+    throw error;
   }
   function pendingDto(s:Session,issued:IssuedPending):FixturePending{
     const {projection:p,challenge}=issued;
@@ -155,9 +179,44 @@ export function createFixtureHost(directory:string,tokens:readonly [string,strin
       }
       return view;
     },
+    history(token:unknown,rawChallenge:unknown):FixtureHistoryPage{
+      const s=session(token);s.history=undefined;
+      const challenge=checkedChallenge(rawChallenge),issuedMono=performance.now(),p=historyProjection(s,null);
+      try{
+        const window=beginHistory({viewerId:s.scope.viewer,workspaceId:s.scope.workspace,threadId:s.scope.thread,
+          agentId:s.agent,authorizationRevision:safeRevision(s.scope.revision,true),challenge},p,issuedMono);
+        assertHistoryFresh(window,nowUtc(),performance.now());
+        const result=issueHistoryPage(window,window.currentPageId,p);s.history=window;return result;
+      }catch(error){if(error instanceof HistoryWindowError)return refused('version_conflict',412);throw error;}
+    },
+    historyPage(token:unknown,rawChallenge:unknown,pageId:unknown):FixtureHistoryPage{
+      const s=session(token),window=activeHistory(s,rawChallenge);
+      if(!validPageId(pageId))return refused('invalid_input',422);
+      try{
+        checkedHistory(s,window);const cursor=historyCursorFor(window,pageId,true),p=historyProjection(s,cursor);
+        checkedHistory(s,window);return issueHistoryPage(window,pageId,p);
+      }catch(error){return retireHistory(s,window,error);}
+    },
+    async historyDetail(token:unknown,rawChallenge:unknown,pageId:unknown,runId:string,version:string):Promise<FixtureSnapshot>{
+      const s=session(token),window=activeHistory(s,rawChallenge);
+      if(!validPageId(pageId))return refused('invalid_input',422);
+      id.read(runId);safeRevision(version,true);
+      try{
+        checkedHistory(s,window);const cursor=historyCursorFor(window,pageId,false);
+        const row=exactHistoryRow(window,pageId,historyProjection(s,cursor),runId,version),view=await selected(s,row.runId);
+        if(session(token)!==s)return refused('version_conflict',412);
+        checkedHistory(s,window);historyCursorFor(window,pageId,false);
+        const current=exactHistoryRow(window,pageId,historyProjection(s,cursor),runId,version);
+        checkedHistory(s,window);
+        if(current.runId!==row.runId||current.version!==row.version||current.createdSeq!==row.createdSeq||
+          current.state!==row.state||view.runId!==row.runId||view.version!==row.version||view.state!==row.state)
+          return refused('version_conflict',412);
+        return view;
+      }catch(error){return retireHistory(s,window,error);}
+    },
     decide(token:unknown,runId:string,approvalId:string,key:string,version:string,bytes:Uint8Array):FixtureRun{
       const s=session(token),body=parseCommandBytes(1,'decision',bytes);
-      s.journal.assertRunScope(nativeScope(s),id.read(runId));s.pending=undefined;
+      s.journal.assertRunScope(nativeScope(s),id.read(runId));s.pending=undefined;s.history=undefined;
       return result(s.journal.decideCommand(id.read(runId),id.read(key),ordinal.read(version),id.read(approvalId),body));
     },
     advance(tenant:Tenant,runId:string,crash=false):FixtureRun{
