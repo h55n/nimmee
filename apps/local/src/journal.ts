@@ -104,6 +104,66 @@ export type PendingApprovalRow = Readonly<{
 export type PendingApprovalProjection = Readonly<{
     scope: PendingApprovalScope; revision: string; observedAt: string; rows: readonly PendingApprovalRow[];
 }>;
+export type HistoryState = RunView['state'];
+export type HistoryCursor = Readonly<{ anchorSeq: string; revision: string; beforeSeq: string | null }>;
+export type HistoryRow = Readonly<{ runId: string; createdSeq: string; createdAt: string; state: HistoryState;
+    stateChangedAt: string; version: string }>;
+export type HistoryAgent = Readonly<{ agentId: string; location: 'device'; total: number;
+    statusCounts: Readonly<Record<HistoryState,number>> }>;
+export type JournalHistoryPage = Readonly<{ scope: PendingApprovalScope; anchorSeq: string; revision: string;
+    observedAt: string; agent: HistoryAgent; rows: readonly HistoryRow[]; nextCursor: HistoryCursor | null }>;
+const historyCap = 4096;
+const historyStates = new Set<HistoryState>(['queued','running','waiting','cancelled','succeeded','failed']);
+function historyState(value: unknown): value is HistoryState {
+    return typeof value === 'string' && historyStates.has(value as HistoryState);
+}
+function historyCursor(value: unknown): HistoryCursor | null {
+    if (value === null)
+        return null;
+    if (!value || typeof value !== 'object' || Array.isArray(value) || types.isProxy(value))
+        throw new JournalError('invalid_fields');
+    const keys = ['anchorSeq','revision','beforeSeq'] as const, proto = Object.getPrototypeOf(value);
+    if ((proto !== Object.prototype && proto !== null) || Reflect.ownKeys(value).length !== keys.length)
+        throw new JournalError('invalid_fields');
+    const out = Object.create(null) as Record<typeof keys[number],unknown>;
+    for (const key of keys) {
+        const field = Object.getOwnPropertyDescriptor(value,key);
+        if (!field || !field.enumerable || !Object.hasOwn(field,'value'))
+            throw new JournalError('invalid_fields');
+        out[key]=field.value;
+    }
+    if (!projectionVersion(out.anchorSeq) || !projectionVersion(out.revision) ||
+        !(out.beforeSeq === null || projectionVersion(out.beforeSeq,true)) ||
+        (out.anchorSeq === '0') !== (out.revision === '0') ||
+        Number(out.revision) < Number(out.anchorSeq) ||
+        (out.beforeSeq !== null && Number(out.beforeSeq)>Number(out.anchorSeq)))
+        throw new JournalError('invalid_fields');
+    return Object.freeze({anchorSeq:out.anchorSeq,revision:out.revision,beforeSeq:out.beforeSeq});
+}
+const historyCohort=`
+    WITH scoped AS MATERIALIZED (
+        SELECT workspace,id,state,version FROM run
+        WHERE workspace=? AND conversation=? AND agent=?
+    ), stats AS MATERIALIZED (
+        SELECT r.id,
+            COUNT(CASE WHEN e.kind='run.queued' AND e.version=1 THEN 1 END) AS created_count,
+            MIN(CASE WHEN e.kind='run.queued' AND e.version=1 THEN e.seq END) AS creation_seq,
+            MIN(CASE WHEN e.kind='run.queued' AND e.version=1 THEN e.at END) AS created_at,
+            COUNT(CASE WHEN e.kind='run.'||r.state AND e.version=r.version THEN 1 END) AS current_count,
+            MIN(CASE WHEN e.kind='run.'||r.state AND e.version=r.version THEN e.seq END) AS current_seq,
+            MIN(CASE WHEN e.kind='run.'||r.state AND e.version=r.version THEN e.at END) AS state_at,
+            MAX(e.seq) AS high_water
+        FROM events e CROSS JOIN run r ON r.workspace=e.workspace AND r.id=e.run_id
+        WHERE e.workspace=? AND r.conversation=? AND r.agent=? GROUP BY r.id
+    ), created AS (
+        SELECT r.*,COALESCE(s.created_count,0) AS created_count,s.creation_seq,s.created_at,
+            COALESCE(s.current_count,0) AS current_count,s.current_seq,s.state_at,s.high_water
+        FROM scoped r LEFT JOIN stats s ON s.id=r.id
+    ), cohort AS (
+        SELECT * FROM created WHERE created_count<>1 OR creation_seq IS NULL
+            OR ? IS NULL OR creation_seq<=CAST(? AS INTEGER)
+    )
+`;
 const pendingProjectionCap = 100;
 function projectionId(v: unknown): v is string {
     return typeof v === 'string' && v.length >= 1 && v.length <= 128 && !/[^-A-Za-z0-9_:.]/.test(v);
@@ -241,6 +301,85 @@ export class LocalJournal {
                     requestedAt: row.requested_at, expiresAt: row.approval_expiry }));
         }
         return Object.freeze({ scope, revision, observedAt, rows: Object.freeze(rows) });
+    }
+    runHistoryProjection(value: unknown, rawCursor: unknown = null, limit = 20): JournalHistoryPage {
+        const scope=this.#projectionScope(value),cursor=historyCursor(rawCursor);
+        if (!Number.isSafeInteger(limit)||limit<1||limit>50)
+            throw new JournalError('invalid_page');
+        const now=this.#now();
+        if (!Number.isSafeInteger(now)||Object.is(now,-0)||now<0||now>253402300799999)
+            throw new JournalError('projection_unavailable');
+        const observedAt=new Date(now).toISOString(), anchorInput=cursor?.anchorSeq??null;
+        this.#db.exec('BEGIN');
+        try {
+            if (!this.#db.prepare('SELECT 1 FROM binding WHERE singleton=1 AND workspace=? AND owner=?')
+                .get(scope.workspace,scope.owner))
+                throw new JournalError('not_found');
+            const cohort=this.#db.prepare(historyCohort+`
+                SELECT c.id AS run_id,c.state,CAST(c.version AS TEXT) AS version,
+                    CAST(c.created_count AS TEXT) AS created_count,CAST(c.creation_seq AS TEXT) AS created_seq,c.created_at,
+                    CAST(c.current_count AS TEXT) AS current_count,CAST(c.current_seq AS TEXT) AS current_seq,c.state_at,
+                    CAST(c.high_water AS TEXT) AS high_water
+                FROM cohort c ORDER BY c.creation_seq DESC,c.id LIMIT ?
+            `).all(scope.workspace,scope.thread,scope.agent,scope.workspace,scope.thread,scope.agent,anchorInput,anchorInput,historyCap+1);
+            if (cohort.length>historyCap)
+                throw new JournalError('projection_unavailable');
+            const rows=new Map<string,HistoryRow>(),keys=new Set<string>();
+            const counts:Record<HistoryState,number>={queued:0,running:0,waiting:0,cancelled:0,succeeded:0,failed:0};
+            let anchorSeq='0',revision='0';
+            for (const row of cohort) {
+                if (!projectionId(row.run_id)||!historyState(row.state)||!projectionVersion(row.version,true)||
+                    row.created_count!=='1'||row.current_count!=='1'||!projectionVersion(row.created_seq,true)||
+                    !projectionVersion(row.current_seq,true)||!projectionVersion(row.high_water,true)||
+                    !projectionInstant(row.created_at)||!projectionInstant(row.state_at)||
+                    row.created_at>row.state_at||row.state_at>observedAt||Number(row.created_seq)>Number(row.current_seq)||
+                    Number(row.current_seq)>Number(row.high_water)||
+                    (row.version==='1'?(row.state!=='queued'||row.current_seq!==row.created_seq):row.current_seq===row.created_seq)||
+                    keys.has(row.created_seq)||rows.has(row.run_id))
+                    throw new JournalError('projection_unavailable');
+                if (Number(row.created_seq)>Number(anchorSeq)) anchorSeq=row.created_seq;
+                if (Number(row.high_water)>Number(revision)) revision=row.high_water;
+                counts[row.state]++;
+                keys.add(row.created_seq);
+                rows.set(row.run_id,Object.freeze({runId:row.run_id,createdSeq:row.created_seq,createdAt:row.created_at,
+                    state:row.state,stateChangedAt:row.state_at,version:row.version}));
+            }
+            if (cursor&&(anchorSeq!==cursor.anchorSeq||revision!==cursor.revision||
+                (cursor.beforeSeq!==null&&!keys.has(cursor.beforeSeq))))
+                throw new JournalError('version_conflict');
+            const beforeSeq=cursor?.beforeSeq??null;
+            const page=this.#db.prepare(historyCohort+`
+                SELECT id AS run_id,CAST(creation_seq AS TEXT) AS created_seq
+                FROM cohort WHERE created_count=1 AND creation_seq<=CAST(? AS INTEGER)
+                    AND (? IS NULL OR creation_seq<CAST(? AS INTEGER))
+                ORDER BY creation_seq DESC LIMIT ?
+            `).all(scope.workspace,scope.thread,scope.agent,scope.workspace,scope.thread,scope.agent,anchorSeq,anchorSeq,anchorSeq,beforeSeq,beforeSeq,limit+1);
+            const result:HistoryRow[]=[];
+            let prior=beforeSeq===null?Infinity:Number(beforeSeq);
+            for (const row of page) {
+                if (!projectionId(row.run_id)||!projectionVersion(row.created_seq,true)||Number(row.created_seq)>=prior)
+                    throw new JournalError('projection_unavailable');
+                const validated=rows.get(row.run_id);
+                if (!validated||validated.createdSeq!==row.created_seq)
+                    throw new JournalError('projection_unavailable');
+                prior=Number(row.created_seq);
+                result.push(validated);
+            }
+            const hasNext=result.length>limit;
+            if (page.length!==Math.min(limit+1,[...rows.values()].filter(row=>beforeSeq===null||
+                Number(row.createdSeq)<Number(beforeSeq)).length))
+                throw new JournalError('projection_unavailable');
+            if(hasNext)result.pop();
+            const nextCursor=hasNext?Object.freeze({anchorSeq,revision,beforeSeq:result[result.length-1].createdSeq}):null;
+            const response=Object.freeze({scope,anchorSeq,revision,observedAt,
+                agent:Object.freeze({agentId:scope.agent,location:'device' as const,total:rows.size,statusCounts:Object.freeze(counts)}),
+                rows:Object.freeze(result),nextCursor});
+            this.#db.exec('COMMIT');
+            return response;
+        } catch (error) {
+            this.#db.exec('ROLLBACK');
+            throw error;
+        }
     }
     #row(id: string): Row {
         ident(id);
