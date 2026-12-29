@@ -50,7 +50,6 @@ export function parseVersioned<T>(codec:Codec<T>, x:unknown): T {
     return fail("unsupported_version");
   return codec.read(x);
 }
-/** JSON Schema draft 2020-12; format validation for date-time must be enabled. */
 export function wireSchemas() {
   return {$schema:"https://json-schema.org/draft/2020-12/schema",
     $defs:Object.fromEntries(Object.entries(v1).map(([name,codec])=>[name,codec.schema]))};

@@ -1,7 +1,3 @@
-/**
- * D-137/D-141 local presentation support for already-authorized artifact revisions.
- * Does not read artifacts, establish authority, detect edit conflicts, or restore.
- */
 export const REVISION_LIMITS = Object.freeze({
   revisions: 128,
   textCharacters: 128_000,
@@ -63,10 +59,6 @@ function instant(input: unknown): string {
   return input;
 }
 
-/**
- * Lists only the revisions the caller supplies. Count and order never imply the
- * list is complete, current, or an authorization grant.
- */
 export function validateArtifactRevisions(input: unknown): ArtifactRevisionList {
   const { artifactId, title, revisions } = dataRecord(input, ["artifactId", "title", "revisions"]);
   const artifact = checkedId(artifactId), artifactTitle = label(title, 256);
@@ -82,7 +74,6 @@ export function validateArtifactRevisions(input: unknown): ArtifactRevisionList 
     ids.add(revisionId); ordinals.add(ordinal);
     parsed.push(Object.freeze({ id: revisionId, ordinal, createdAt: instant(createdAt), authorLabel: label(authorLabel, 128), summary: label(summary, 1024, false), kind }));
   }
-  // Decimal strings retain exact order even beyond IEEE-754 safe integers.
   parsed.sort((a, b) => a.ordinal.length - b.ordinal.length || (a.ordinal < b.ordinal ? -1 : a.ordinal > b.ordinal ? 1 : 0));
   const list = Object.freeze({ artifactId: artifact, title: artifactTitle, revisions: Object.freeze(parsed) });
   validatedLists.add(list);
@@ -116,7 +107,6 @@ export type ComparisonGap = Readonly<{
   reason: "comparison-work-limit" | "display-line-limit";
   leftLines: number;
   rightLines: number;
-  // Null means the omitted middle was not compared, not that no changes exist.
   counts: Counts | null;
   label: string;
 }>;
@@ -128,7 +118,6 @@ export type Comparison = Readonly<{
   right: RevisionLabel;
   totalLeftLines: number;
   totalRightLines: number;
-  /** Null if the middle was not compared. Known counts may still describe exact equal ends. */
   counts: Counts | null;
   knownCounts: Counts;
   rows: readonly ComparisonRow[];
@@ -152,7 +141,6 @@ function splitLines(text: string, keys: Map<string, number>): readonly Line[] | 
   const lines: Line[] = [];
   function push(value: string, ending: Ending): boolean {
     if (lines.length >= REVISION_LIMITS.lines) return false;
-    // The text excludes CR/LF. The complete text + terminator is a unique line key.
     const complete = value + ending;
     let key = keys.get(complete);
     if (key === undefined) { key = keys.size + 1; keys.set(complete, key); }
@@ -204,8 +192,6 @@ function gap(reason: ComparisonGap["reason"], leftLines: number, rightLines: num
 
 function limitDisplay(rows: readonly ComparisonRow[]): readonly ComparisonRow[] {
   if (rows.length <= REVISION_LIMITS.displayedLines) return rows;
-  // Preserve both ends and report precisely what is omitted from display.
-  // If the unknown middle gap is in the omitted block, retain its unknown status.
   const edge = Math.floor(REVISION_LIMITS.displayedLines / 2);
   const hidden = rows.slice(edge, -edge);
   let left = 0, right = 0;
@@ -215,16 +201,9 @@ function limitDisplay(rows: readonly ComparisonRow[]): readonly ComparisonRow[] 
     if (row.kind === "omitted") { left += row.leftLines; right += row.rightLines; }
     else { if (row.leftLine !== null) left++; if (row.rightLine !== null) right++; }
   }
-  // An explicit synthetic gap is in addition to the displayed line cap.
   return [...rows.slice(0, edge), gap("display-line-limit", left, right, unknown ? null : exact), ...rows.slice(-edge)];
 }
 
-/**
- * Compute exact line edits where bounded; otherwise retain only proven equal
- * ends and mark the middle unknown. A CRLF/LF or final-terminator change is a
- * line change; same-looking text with different line endings is not identical.
- * No HTML, clipboard, restore or file I/O.
- */
 export function compareArtifactText(list: ArtifactRevisionList, leftInput: unknown, rightInput: unknown): Comparison {
   assertList(list);
   const left = readSource(list, leftInput), right = readSource(list, rightInput);
@@ -258,7 +237,6 @@ export function compareArtifactText(list: ArtifactRevisionList, leftInput: unkno
         ? 1 + matrix[(i + 1) * stride + j + 1]
         : Math.max(matrix[(i + 1) * stride + j], matrix[i * stride + j + 1]);
     }
-    // Ties prefer deleting the left line. Never emit a fabricated "changed" line.
     let i = 0, j = 0;
     while (i < n || j < m) {
       if (i < n && j < m && a[prefix + i].key === b[prefix + j].key) {

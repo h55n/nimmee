@@ -47,8 +47,29 @@ export function write<T>(db: DatabaseSync, operation: () => T): T {
 
 export function initializeRoutineStore(db: DatabaseSync, schema: string): void {
   const expected = expectedLayout(schema)
-  ownership(db, expected)
-  db.exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON')
+  if (db.isTransaction) refuse()
+  const timeout = Number(db.prepare('PRAGMA busy_timeout').get()?.timeout)
+  const foreignKeys = Number(db.prepare('PRAGMA foreign_keys').get()?.foreign_keys)
+  if (!Number.isSafeInteger(timeout) || timeout < 0 || ![0, 1].includes(foreignKeys)) refuse()
+  try {
+    db.exec('PRAGMA busy_timeout=5000')
+    initializeOwnedStore(db, schema, expected)
+  } catch (error) {
+    db.exec(`PRAGMA busy_timeout=${timeout}; PRAGMA foreign_keys=${foreignKeys}`)
+    throw error
+  }
+}
+
+function initializeOwnedStore(db: DatabaseSync, schema: string, expected: string): void {
+  db.exec('BEGIN')
+  try {
+    ownership(db, expected)
+    db.exec('COMMIT')
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK')
+    throw error
+  }
+  db.exec('PRAGMA foreign_keys=ON')
   write(db, () => {
     if (ownership(db, expected) === 'empty') {
       db.exec(schema)
