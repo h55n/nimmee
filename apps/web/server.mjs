@@ -1,6 +1,10 @@
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 const files = new Map([
+  ["/transcripts/read", [new URL("./reader.html", import.meta.url), "text/html; charset=utf-8"]],
+  ["/reader.mjs", [new URL("./reader.mjs", import.meta.url), "text/javascript; charset=utf-8"]],
+  ["/reader-model.mjs", [new URL("./reader-model.mjs", import.meta.url), "text/javascript; charset=utf-8"]],
+  ["/reader.css", [new URL("./reader.css", import.meta.url), "text/css; charset=utf-8"]],
   ["/", [new URL("./index.html", import.meta.url), "text/html; charset=utf-8"]],
   ["/index.html", [new URL("./index.html", import.meta.url), "text/html; charset=utf-8"]],
   ["/theme.js", [new URL("./theme.js", import.meta.url), "text/javascript; charset=utf-8"]],
