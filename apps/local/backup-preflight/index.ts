@@ -162,6 +162,7 @@ export class BackupPreflight {
 
   async recheck(owner: Scope, staged: string, reviewedDigest: string, signal?: AbortSignal): Promise<Preview> {
     const previous=hash(reviewedDigest), current=await this.inspect(owner,staged,signal);
+    signal?.throwIfAborted();
     if (previous!==current.reviewDigest) throw new Error('preview_changed');
     return current;
   }
