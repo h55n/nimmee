@@ -21,7 +21,6 @@ export type ChargeLine = {
   microUsdPerMillionUnits: number;
 };
 
-/** Each attempt is a separate provider charge. Include all billable units in lines. */
 export function estimateMicroUsd(lines: readonly ChargeLine[], attempts = 1): number {
   if (!lines.length || count(attempts) === 0) throw new RangeError("Missing charge or attempt");
   let total = 0n;
@@ -62,7 +61,6 @@ export function calendarMonthWindow(instantMs: number): Window {
 
 export type Budget = {
   plan: Plan;
-  /** Include outstanding holds in both totals. */
   weeklyUsed: number;
   monthlyUsed: number;
   overage?: {
@@ -77,7 +75,6 @@ export type Admission =
   | { allowed: true; included: number; prepaid: number }
   | { allowed: false; reason: "insufficient-funds" };
 
-/** Amounts are integer micro-USD. Call inside the transaction that records the hold. */
 export function admit(budget: Budget, cost: number): Admission {
   if (typeof budget.plan !== "string" || !Object.hasOwn(PLANS, budget.plan)) {
     throw new RangeError("Unknown plan");

@@ -1,7 +1,3 @@
-/**
- * Actual Chromium integration fixture test. Run with an independently installed
- * Playwright and Chromium (do not change the shared lockfile in this lane).
- */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -81,7 +77,7 @@ try {
   await draft.fill("Draft retained on responsive change");
   for (const width of [320, 390, 768, 1024, 1280, 1440]) {
     await page.setViewportSize({ width, height: 900 });
-    await sleep(100); // allow matchMedia-driven re-render
+    await sleep(100);
     assert.equal(await draft.inputValue(), "Draft retained on responsive change");
     assert.ok(await page.getByRole("button", { name: "Send preview message" }).isVisible());
     const layout = await page.evaluate(() => ({ width: innerWidth, scrollWidth: document.documentElement.scrollWidth }));
@@ -190,7 +186,6 @@ try {
   if (screenshotDir) await timed.screenshot({ path: screenshotDir + "/expired-decision.png" });
   await timed.close();
 
-  // Server rejects all non-allowlisted routes and mutations.
   const notFound = await fetch(base + "/SECURITY.md");
   assert.equal(notFound.status, 404);
   const post = await fetch(base + "/", { method: "POST" });

@@ -88,7 +88,6 @@ test("authenticated data rejects ciphertext, nonce, tag, revision and cross-scop
   const original=db.prepare("SELECT * FROM draft").get()!;
   const alter=(v:Uint8Array)=>{const b=Buffer.from(v);b[0]^=1;return b;};
   for(const [col,val] of [["cipher",alter(original.cipher as Uint8Array)],["nonce",alter(original.nonce as Uint8Array)],["tag",alter(original.tag as Uint8Array)],["revision",2]] as const){
-    // Only literal test column names enter this isolated fixture SQL.
     db.prepare("UPDATE draft SET "+col+"=?").run(val);
     assert.throws(()=>c.read(scope),fail("unavailable"));assert.throws(()=>c.save(scope,1,"overwrite","r2"),fail("unavailable"));
     db.prepare("UPDATE draft SET "+col+"=?").run(original[col]!);

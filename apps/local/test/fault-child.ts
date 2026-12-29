@@ -1,4 +1,3 @@
-// Test-only process. Exit without closing either SQLite connection.
 import { join } from 'node:path';
 import { LocalJournal } from '../src/journal.ts';
 import { FakeNoteProvider } from '../src/fake-provider.ts';
