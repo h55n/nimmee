@@ -369,6 +369,9 @@ def run(reviewed=False):
                         env={**env,"NIMMEE_DISPOSABLE":"scheduled"},check=True,timeout=20)
 
                 scheduler("deliver")
+                duplicate=reserve("extra",12,NEXT,attempt=2,run_id="run",step="plan",account="account0")
+                denied("scheduled",duplicate,"scheduler_conflict")
+                assert query(tx("scheduled","SELECT count(*) FROM nimmee_billing.dispatch_outbox"))=="1"
                 assert query(tx("scheduled","SELECT included_held FROM nimmee_billing.allowance WHERE id='w2'"))=="12"
                 restart_database()
                 proof=json.loads((root/"scheduled.json").read_text())
@@ -378,6 +381,12 @@ def run(reviewed=False):
                 assert query(tx("scheduled","SELECT included_used,included_held FROM nimmee_billing.allowance WHERE id='w2'"))=="3|0"
                 assert query(tx("scheduled","SELECT count(*) FROM nimmee_billing.dispatch_outbox"))=="1"
                 print("PASS scheduled route to reservation, execution, restart, verified recovery and replay",flush=True)
+                denied("scheduled",duplicate,"scheduler_conflict")
+                result("scheduled",reserve("legacy",1,NEXT,run_id="legacy-run",step="plan"))
+                result("scheduled",reserve("legacy2",1,NEXT,attempt=2,run_id="legacy-run",step="plan"))
+                denied("scheduled","""SELECT nimmee_billing.schedule_synthetic(
+                    '{"workspace":"scheduled","run":"legacy-run","step":"plan"}', '{}', 3, now())""","scheduler_conflict")
+                print("PASS scheduler and ordinary reserve exclude duplicate steps in both directions",flush=True)
                 elapsed=[]
                 for i in range(24):
                     run_id=f"timed{i}"

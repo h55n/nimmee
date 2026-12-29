@@ -5,7 +5,7 @@ import type {RouteRequest,RouteSnapshot} from '../../../packages/core/src/route-
 type Estimate=Extract<ReturnType<typeof planCloudAttempt>,{kind:'estimate'}>;
 type Replay={dispatch:false;state:'unknown'|'settled'|'cancelled'|'held'};
 type Ticket={dispatch:true;state:'unknown';workspace:string;hold:string;run:string;step:string;
-  attempt:number;provider:string;account:string;route:string;revision:string;maximum:string};
+  attempt:number;model:string;bindingRevision:string;provider:string;account:string;route:string;revision:string;maximum:string};
 type Authority={usage:CloudUsage;request:RouteRequest;registry:RouteSnapshot;now:number;due:number};
 export interface Scheduler {
   lookup(command:CloudAttempt):Promise<Replay|null>;
@@ -34,6 +34,7 @@ export async function runScheduled(input:CloudAttempt,ports:Scheduler) {
       result=await ports.commit(command,plan,PLANS[usage.plan].concurrentRuns);
       if (!result.dispatch) return result.state;
       if (result.workspace!==command.workspace||result.state!=='unknown'||
+          result.model!==plan.binding.model||result.bindingRevision!==plan.binding.revision||
           [result.hold,result.run,result.step,result.attempt,result.route,result.revision,
             result.provider,result.account,result.maximum].some((v,index)=>v!==plan.reserve[index])) return 'unknown';
     } catch (error) {

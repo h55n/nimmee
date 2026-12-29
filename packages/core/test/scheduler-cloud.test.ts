@@ -12,7 +12,7 @@ function setup() {
       calls.push('commit');
       assert.equal(slots,1);
       assert.deepEqual(p.reserve,['hold','run','plan',1,'r','v1','synthetic','account0','12']);
-      return {...c,dispatch:true,state:'unknown',provider:'synthetic',account:'account0',route:'r',revision:'v1',maximum:'12'};
+      return {...c,dispatch:true,state:'unknown',model:'m0',bindingRevision:'r1',provider:'synthetic',account:'account0',route:'r',revision:'v1',maximum:'12'};
     },
     async executeSynthetic(){calls.push('effect');},
     async recoverOne(){calls.push('recover');return false;}
@@ -62,4 +62,13 @@ test('mismatched ticket blocks execution and retries are bounded',async()=>{
   assert.equal(calls.filter(x=>x==='refresh').length,4);
   assert.ok(!calls.includes('effect'));
   assert.equal(await recoverScheduled('scheduled',{async recoverOne(){return true;}}),16);
+});
+test('same price revision cannot substitute a model or binding revision',async()=>{
+  for (const patch of [{model:'m1'},{bindingRevision:'r2'}]) {
+    const {ports,calls}=setup();
+    const commit=ports.commit;
+    ports.commit=async(...args)=>({...await commit(...args),...patch});
+    assert.equal(await runScheduled(command,ports),'unknown');
+    assert.ok(!calls.includes('effect'));
+  }
 });

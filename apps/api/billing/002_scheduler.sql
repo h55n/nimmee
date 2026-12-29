@@ -17,6 +17,17 @@ CREATE POLICY scheduled_workspace ON scheduled_step USING
 CREATE TRIGGER immutable_step BEFORE UPDATE OR DELETE ON scheduled_step
   FOR EACH ROW EXECUTE FUNCTION protect_settlement();
 
+CREATE FUNCTION guard_scheduled_step() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,nimmee_billing AS $$
+BEGIN
+  IF EXISTS(SELECT FROM scheduled_step WHERE workspace_id=NEW.workspace_id AND step_key=NEW.logical_key)
+    THEN RAISE EXCEPTION 'scheduler_conflict'; END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER guard_ordinary_reserve AFTER INSERT ON usage_hold
+  FOR EACH ROW EXECUTE FUNCTION guard_scheduled_step();
+REVOKE ALL ON FUNCTION guard_scheduled_step() FROM PUBLIC;
+
 CREATE FUNCTION scheduled_status(c jsonb) RETURNS jsonb
 LANGUAGE plpgsql SET search_path=pg_catalog,nimmee_billing AS $$
 DECLARE w text:=require_context(); s scheduled_step%ROWTYPE;
@@ -55,7 +66,7 @@ BEGIN
      IS DISTINCT FROM (p->>'includedMicroUsd',p->>'prepaidMicroUsd','false')
     THEN RAISE EXCEPTION 'scheduler_funding_changed'; END IF;
   INSERT INTO scheduled_step VALUES(w,c->>'hold',tuple_key(w,c->>'run',c->>'step'),c,b);
-  RETURN take_synthetic(c->>'hold',at_time);
+  RETURN take_synthetic(c->>'hold',at_time) || jsonb_build_object('model',b->>'model','bindingRevision',b->>'revision');
 END $$;
 REVOKE ALL ON scheduled_step FROM PUBLIC;
 REVOKE ALL ON FUNCTION scheduled_status(jsonb),schedule_synthetic(jsonb,jsonb,integer,timestamptz) FROM PUBLIC;
