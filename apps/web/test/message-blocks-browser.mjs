@@ -57,8 +57,18 @@ try{
   assert.equal(await message.locator(".message-code").first().getByText("Code copied.",{exact:true}).count(),0);
   assert.deepEqual(await page.evaluate(()=>window.fixtureClipboard.writes),[second,first]);
   for(const width of [320,390,1440]){
+    await firstCopy.focus();
+    const before=await firstCopy.evaluate(button=>{
+      window.copyBeforeResize=button;
+      return {id:button.id,focused:button===document.activeElement,wide:matchMedia("(min-width: 1280px)").matches};
+    });
+    assert.ok(before.id);assert.ok(before.focused);
     await page.setViewportSize({width,height:844});
-    await firstCopy.focus();assert.ok(await firstCopy.evaluate(button=>document.activeElement===button));
+    const crossesBreakpoint=before.wide!==(width>=1280);
+    await page.waitForFunction(({width,crossesBreakpoint})=>innerWidth===width&&(!crossesBreakpoint||!window.copyBeforeResize.isConnected),{width,crossesBreakpoint});
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+    assert.deepEqual(await firstCopy.evaluate(button=>({id:button.id,connected:button.isConnected,original:button===window.copyBeforeResize,focused:document.activeElement===button})),
+      {id:before.id,connected:true,original:!crossesBreakpoint,focused:true});
     const layout=await page.evaluate(()=>({width:innerWidth,scrollWidth:document.documentElement.scrollWidth,codeScrollable:Array.from(document.querySelectorAll(".message-code pre")).some(pre=>pre.scrollWidth>pre.clientWidth),codeBounded:Array.from(document.querySelectorAll(".message-code pre")).every(pre=>pre.clientWidth>0&&pre.getBoundingClientRect().width<=pre.parentElement.getBoundingClientRect().width)}));
     assert.ok(layout.scrollWidth<=layout.width,JSON.stringify(layout));assert.ok(layout.codeScrollable);assert.ok(layout.codeBounded);
     if(width===390&&process.env.SCREENSHOT_DIR)await page.screenshot({path:join(process.env.SCREENSHOT_DIR,"message-blocks-mobile-390.png")});
