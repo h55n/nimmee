@@ -70,6 +70,68 @@ try{
     assert.deepEqual(await state(),{status:'Loading selected source.',type:'',text:'',hidden:true});
     await deliver(probe);await loaded(probe);assert.equal(await page.locator('#type').textContent(),'Declared type: application/json');assert.ok((await source.textContent()).includes('<script>synthetic()</script>'));assert.ok(!(await source.textContent()).includes('window.syntheticSourceRan'));
     assert.equal(holds.length,6);assert.ok(holds.every(slot=>slot.terminal==='sent'));assert.equal(failedRequests.size,0);
+    await page.evaluate(()=>{
+      const original={parse:JSON.parse,add:document.addEventListener,remove:document.removeEventListener};
+      const descriptors={parse:Object.getOwnPropertyDescriptor(JSON,'parse'),add:Object.getOwnPropertyDescriptor(document,'addEventListener'),remove:Object.getOwnPropertyDescriptor(document,'removeEventListener')};
+      if(Object.hasOwn(globalThis,'__sourceWitness'))throw new Error('Unexpected existing source witness');
+      const entries=[],parses=[];
+      document.addEventListener=function(type,listener,...options){
+        const result=Reflect.apply(original.add,this,[type,listener,...options]);
+        if(type==='focusin'&&listener?.name==='observeFocus')entries.push({listener,removed:0});
+        return result;
+      };
+      document.removeEventListener=function(type,listener,...options){
+        const result=Reflect.apply(original.remove,this,[type,listener,...options]);
+        if(type==='focusin')for(const entry of entries)if(entry.listener===listener)entry.removed++;
+        return result;
+      };
+      JSON.parse=function(...args){
+        const result=Reflect.apply(original.parse,this,args);
+        if(result?.kind==='inert-text-source'&&typeof args[0]==='string')parses.push(args[0]);
+        return result;
+      };
+      globalThis.__sourceWitness={
+        snapshot:()=>({removed:entries.map(entry=>entry.removed),parses:[...parses]}),
+        restore(){
+          Object.defineProperty(JSON,'parse',descriptors.parse);
+          for(const [name,descriptor] of [['addEventListener',descriptors.add],['removeEventListener',descriptors.remove]]){if(descriptor)Object.defineProperty(document,name,descriptor);else delete document[name];}
+          delete globalThis.__sourceWitness;
+        }
+      };
+    });
+    async function fullyDelivered(slot){
+      const finished=page.waitForEvent('requestfinished',{predicate:r=>r===slot.request,timeout:left(slot.deadline)}).then(value=>({value}),error=>({error}));
+      await deliver(slot);
+      const completed=await within(slot.label+' exact requestfinished',finished,slot.deadline);if(completed.error)throw completed.error;
+      assert.equal(completed.value,slot.request);
+      const response=await within(slot.label+' matched HTTP response',slot.request.response(),slot.deadline);
+      assert.ok(response);assert.equal(response.status(),200);
+      const body=await within(slot.label+' full browser body',response.body(),slot.deadline);
+      const prepared=await slot.gate.entered;
+      assert.deepEqual(body,Buffer.from(prepared.body,'utf8'));noFailure(slot);
+      return prepared.body;
+    }
+    try{
+      fixture.select(fixture.ids.text.id);
+      const g=await hold(refresh,'G stale body consumption','text/plain');
+      fixture.select(fixture.ids.json.id);
+      const h=await hold(refresh,'H newer JSON before stale completion','application/json');
+      const until=Math.min(g.deadline,h.deadline);
+      assert.deepEqual(await within('two distinct app load registrations',page.evaluate(()=>globalThis.__sourceWitness.snapshot()),until),{removed:[0,0],parses:[]});
+      const hBody=await fullyDelivered(h);await loaded(h);stillHeld(g);
+      const newest=await within('newest visible state',state(),until);
+      assert.equal(newest.status,'Selected source loaded.');assert.equal(newest.type,'Declared type: application/json');assert.ok(newest.text.includes('<script>synthetic()</script>'));assert.equal(newest.hidden,false);
+      const gBody=await fullyDelivered(g);
+      await within('both app loads settled after successful parse',page.waitForFunction(({gBody,hBody})=>{
+        const observed=globalThis.__sourceWitness.snapshot();
+        return observed.removed.length===2&&observed.removed.every(n=>n===1)&&observed.parses.length===2&&observed.parses[0]===hBody&&observed.parses[1]===gBody;
+      },{gBody,hBody},{timeout:left(until)}),until);
+      assert.deepEqual(await within('stale completion leaves the newer generation visible',state(),until),newest);
+      assert.ok(!await within('settled controls',refresh.isDisabled(),until));
+      assert.ok(performance.now()<until);noFailure(g);noFailure(h);
+      assert.equal(holds.length,8);assert.ok(holds.every(slot=>slot.terminal==='sent'));assert.equal(failedRequests.size,0);
+      process.stdout.write('Actual G/H stale response: matched requestfinished, exact body, application parse and settled finally before next click; newer JSON unchanged.\n');
+    }finally{await page.evaluate(()=>globalThis.__sourceWitness.restore());}
   }finally{page.off('requestfailed',onFailed);}
   fixture.setPreview(false);await refresh.click();await status('Source unavailable. Refresh to check access.');assert.ok(!await source.isVisible());assert.equal(await source.textContent(),'');fixture.setPreview(true);await refresh.click();await status('Selected source loaded.');fixture.select(fixture.ids.empty.id);await refresh.click();await status('Selected source loaded.');assert.equal(await page.locator('#empty').textContent(),'Empty source (0 UTF-8 bytes).');assert.ok(await page.locator('#empty').isVisible());assert.ok(!await source.isVisible());fixture.select(fixture.ids.reserved.id);await refresh.click();await status('Source unavailable. Refresh to check access.');assert.ok(!await source.isVisible());
   fixture.select(fixture.ids.text.id);await refresh.click();await status('Selected source loaded.');for(const width of [320,390,1440]){await page.setViewportSize({width,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));if(process.env.SCREENSHOT_DIR&&width!==320)await page.screenshot({path:join(process.env.SCREENSHOT_DIR,`source-${width}.png`),fullPage:true});}
