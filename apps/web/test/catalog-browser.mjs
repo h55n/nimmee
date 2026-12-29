@@ -25,6 +25,34 @@ try{
     server.once("error",error=>{clearTimeout(timer);reject(error);});server.once("exit",code=>{clearTimeout(timer);reject(Error("Preview server exited: "+code));});
   });
   browser=await pw.chromium.launch({executablePath:process.env.CHROMIUM_PATH??undefined,headless:true,chromiumSandbox:true,args:["--disable-dev-shm-usage","--disable-gpu","--renderer-process-limit=2"]});
+  for(const javaScriptEnabled of [false,true]){
+    const fallbackContext=await browser.newContext({javaScriptEnabled,viewport:{width:320,height:700},colorScheme:"light",reducedMotion:"reduce"});
+    const fallback=await fallbackContext.newPage(),fallbackExternal=[],fallbackErrors=[];let blockedModule=false;
+    fallback.on("pageerror",error=>fallbackErrors.push(error.message));
+    try{
+      await fallbackContext.route("**/*",request=>{
+        const url=request.request().url();
+        if(javaScriptEnabled&&url===base+"/connector-catalog.mjs"){blockedModule=true;return request.abort();}
+        if(url.startsWith(base+"/"))return request.continue();
+        fallbackExternal.push("Non-fixture request");return request.abort();
+      });
+      await fallback.goto(route);
+      const rows=fallback.locator("#catalog-entries > li:visible");
+      const visible=await rows.evaluateAll(nodes=>nodes.map(row=>({displayName:row.querySelector(".catalog-name")?.textContent,manifestId:row.querySelector(".catalog-manifest")?.textContent,testId:row.querySelector(".catalog-test-id")?.textContent})));
+      process.stdout.write(JSON.stringify({javaScriptEnabled,blockedModule,visibleIndexedRows:visible.length})+"\n");
+      assert.deepEqual(visible,expected);
+      assert.equal(blockedModule,javaScriptEnabled);
+      assert.ok(await fallback.getByText(/indexed connectors. Use your browser/).isVisible());
+      assert.equal(await fallback.getByRole("searchbox").count(),0);
+      assert.equal(await fallback.getByRole("button").count(),0);
+      assert.equal(await fallback.getByRole("navigation").count(),0);
+      assert.ok(await rows.last().getByText(expected.at(-1).testId,{exact:true}).isVisible());
+      assert.ok(await fallback.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await fallback.evaluate(()=>{document.documentElement.style.fontSize="200%";});
+      assert.ok(await fallback.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      assert.deepEqual(fallbackExternal,[]);assert.deepEqual(fallbackErrors,[]);
+    }finally{await fallbackContext.close();}
+  }
   const context=await browser.newContext({viewport:{width:390,height:844},colorScheme:"light",reducedMotion:"reduce"});
   const page=await context.newPage(),external=[],errors=[];page.setDefaultTimeout(4000);
   page.on("pageerror",error=>errors.push(error.message));
