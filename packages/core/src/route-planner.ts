@@ -112,7 +112,6 @@ function rank(a:Eligible,b:Eligible,mode:Mode):number{
   return (mode==="Intelligence"?byQuality||byCost:byCost||byQuality)||byLatency||ascii(a.route.binding.route,b.route.binding.route);
 }
 
-/** Consume an authority-filtered JSON snapshot, not a client policy or a reusable permission. */
 export function selectRoute(askValue:unknown,snapshotValue:unknown,now:number):RouteDecision{
   if(!amount(now)||!request(askValue)||!snapshot(snapshotValue))return fail("invalid");
   const ask=askValue,snap=snapshotValue;
