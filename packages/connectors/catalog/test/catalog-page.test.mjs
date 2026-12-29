@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {loadIndexedCatalog,parseIndexedCatalog} from "../index.ts";
-import {CATALOG_PAGE_SIZE,collectIndexedRows,renderPublicCatalogPage} from "../../../../apps/web/catalog-page.mjs";
+import {collectIndexedRows,renderPublicCatalogPage} from "../../../../apps/web/catalog-page.mjs";
 
-test("public page contains every actual indexed row, stable order and bounded first page",()=>{
+test("public page contains every actual indexed row in readable noninteractive stable order",()=>{
   const catalog=loadIndexedCatalog(),expected=[];let after;
   for(let page=0;page<10;page++){
     const result=catalog.search("",100,after);expected.push(...result.matches);
@@ -13,7 +13,12 @@ test("public page contains every actual indexed row, stable order and bounded fi
   assert.deepEqual(collectIndexedRows(catalog),expected);
   const html=renderPublicCatalogPage(catalog);
   assert.equal((html.match(/class="catalog-row"/gu)??[]).length,expected.length);
-  assert.equal((html.match(/<li hidden>/gu)??[]).length,expected.length-CATALOG_PAGE_SIZE);
+  assert.equal((html.match(/<li hidden>/gu)??[]).length,0);
+  assert.equal((html.match(/<div class="catalog-row">/gu)??[]).length,expected.length);
+  assert.equal((html.match(/<button[^>]+class="catalog-row"/gu)??[]).length,0);
+  assert.match(html,/id="catalog-search-controls"[^>]*hidden/);
+  assert.match(html,/id="catalog-pages"[^>]*hidden/);
+  assert.match(html,new RegExp(expected.length+" indexed connectors. Use your browser"));
   assert.match(html,/Public index only/);assert.match(html,/Installation, permissions, terms and compatibility are not available here/);
   assert.match(html,/aria-label="Catalog pages"/);assert.equal(html.includes("http://"),false);
 });

@@ -1,3 +1,4 @@
+import {renderMessageBlocks} from "/message-blocks.mjs";
 import { paths, rooms, statuses, themes, usage, createState, selectPath, openWorkspace, backToSetup, selectRoom,
   setTheme, setStatus, setDraft, sendDraft, decide, budgetStatus, money, createFixtureClock, approvalExpired } from "/ui/shell-state.mjs";
 
@@ -171,10 +172,12 @@ function approvalCard(now) {
 }
 function messageRow(message) {
   const agent = rooms.find(r => r.name === message.author);
+  const workspaceKey=state.workspaceKey,roomId=state.roomId;
+  const isCurrent=()=>state.screen==="workspace"&&state.workspaceKey===workspaceKey&&state.roomId===roomId&&state.messages[roomId].includes(message);
   return el("article", { class: "message " + (message.own ? "own" : "") },
     el("div", { class: "message-byline" }, el("span", { class: "avatar small " + (agent?.accent ?? "teal"), "aria-hidden": "true" }, message.own ? "Y" : agent?.initials ?? "?"),
       el("strong", {}, message.author), el("small", {}, message.time), message.local ? badge("Preview only") : null),
-    el("p", { dir: "auto" }, message.text));
+    renderMessageBlocks(message,isCurrent));
 }
 const statusCopy = {
   loading: ["Loading preview", "The fixture is in a loading state. No command is sent."],
