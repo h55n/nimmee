@@ -5,6 +5,7 @@ on:
       - '.github/workflows/web-browser.yml'
       - 'tools/journal-browser/**'
       - 'apps/web/**'
+      - 'docs/catalog.md'
       - 'packages/ui/**'
       - 'packages/connectors/catalog/**'
       - 'package-lock.json'
