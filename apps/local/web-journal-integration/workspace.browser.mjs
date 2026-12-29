@@ -19,11 +19,12 @@ function ledger(){const db=new DatabaseSync(join(config.directory,'provider-a.sq
 try{
   browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,headless:true,chromiumSandbox:true,args:['--disable-background-networking','--disable-component-update','--disable-dev-shm-usage','--disable-gpu','--renderer-process-limit=2']});
   host=await launchFixture(config);const {port,url}=host;
-  const context=await browser.newContext({viewport:{width:390,height:844},reducedMotion:'reduce',extraHTTPHeaders:{'x-nimmee-fixture-session':config.tokens[0]}});
+  const context=await browser.newContext({viewport:{width:390,height:844},timezoneId:'Asia/Kolkata',locale:'en-US',reducedMotion:'reduce',extraHTTPHeaders:{'x-nimmee-fixture-session':config.tokens[0]}});
   await context.route('**/*',route=>{if(new URL(route.request().url()).origin===url)return route.continue();external.push('Non-fixture request');return route.abort();});
   const page=await context.newPage();page.setDefaultTimeout(5000);page.on('pageerror',()=>errors.push('Page error'));
   const history=page.locator('#history'),rows=history.locator('.history-row'),refresh=page.getByRole('button',{name:'Refresh history'}),reconnect=page.getByRole('button',{name:'Reconnect / refresh selected run'});
   const next=page.getByRole('button',{name:'Next (older)'}),previous=page.getByRole('button',{name:'Previous (newer)'}),back=page.getByRole('button',{name:'Back to history'});
+  const toggle=history.locator('.history-technical-toggle');
   const selected=page.locator('#selected'),approve=page.getByRole('button',{name:'Approve once'}),deny=page.getByRole('button',{name:'Deny',exact:true});
   const detailRequests=[],decisionRequests=[],historyRequests=[];
   page.on('request',request=>{
@@ -84,20 +85,54 @@ try{
   assert.equal(await page.locator('#scope-ids').textContent(),'Room: '+bound.scope.thread+' · Agent: '+bound.agent);
   page.off('request',trackNav);assert.deepEqual(navRequests,[]);
   await page.setViewportSize({width:390,height:844});await menu.waitFor();
+  await toggle.focus();await toggle.press('Enter');assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+  await context.setOffline(true);await page.waitForFunction(()=>!navigator.onLine&&document.querySelector('#history .host-workspace')?.getAttribute('data-state')==='offline');
+  assert.equal(await history.locator('.history-exact,.history-technical-toggle').count(),0);
+  assert.ok(await history.locator('h2').evaluate(el=>el===document.activeElement));
+  await context.setOffline(false);await page.waitForFunction(()=>navigator.onLine);
+  await reconnect.click();await connected();await historyCount(0);
+  assert.equal(await toggle.getAttribute('aria-expanded'),'false');
   const created=[];for(let i=0;i<22;i++)created.push(await add(i));await historyCount(0);
   await refresh.click();await historyCount(22);const first=created.slice().reverse().slice(0,20),last=created.slice().reverse().slice(20);
-  assert.deepEqual(await ids(),first);assert.match(await history.locator('.history-agent').innerText(),/fixture-agent-a/);assert.ok(await next.isEnabled()&&await previous.isDisabled());
+  assert.deepEqual(await ids(),first);assert.match(await history.locator('.history-agent').innerText(),/Current fixture agent/);
+  assert.match(await history.locator('.history-agent').innerText(),/Device journal/);
+  const browserZone=await page.evaluate(()=>new Intl.DateTimeFormat().resolvedOptions().timeZone);
+  assert.ok(['Asia/Kolkata','Asia/Calcutta'].includes(browserZone),'Requested Asia/Kolkata must resolve to an equivalent IANA zone');
+  assert.equal(await history.locator('.history-time-zone').innerText(),'Times shown in your browser time zone: '+browserZone);
+  assert.equal(await rows.locator('.history-run-id').first().isVisible(),false);
+  assert.ok(!(await history.innerText()).includes(first[0]));
+  assert.deepEqual(await rows.locator('.history-row-ordinal').allTextContents(),first.map((_,i)=>'Run '+(i+1)+' on this page'));
+  assert.equal(await rows.locator('.history-run-state').first().textContent(),'queued');
+  const localTime=rows.first().locator('.history-row-time time').first();
+  assert.match(await localTime.textContent(),/GMT\+5:30/);
+  const exactInstant=await localTime.getAttribute('datetime');
+  assert.ok(exactInstant.endsWith('Z'));
+  const localClock=await localTime.textContent();
+  assert.equal(localClock,new Intl.DateTimeFormat('en-US',{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit',timeZone:'Asia/Kolkata',timeZoneName:'shortOffset'}).format(new Date(exactInstant)));
+  const presentationRequests=[],trackPresentation=request=>presentationRequests.push(request.method());
+  page.on('request',trackPresentation);const beforePresentation=counts();
+  await toggle.focus();await toggle.press('Enter');
+  assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+  assert.ok(await rows.locator('.history-run-id').first().isVisible());
+  assert.equal(await history.locator('.history-exact bdi').textContent(),'fixture-agent-a');
+  assert.equal(await rows.first().locator('.history-exact time').first().textContent(),exactInstant.replace('T',' ').replace('Z',' UTC'));
+  assert.ok(await toggle.evaluate(el=>el===document.activeElement));
+  await toggle.press('Enter');assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+  assert.ok(!await rows.locator('.history-run-id').first().isVisible());
+  assert.equal(await localTime.textContent(),localClock);
+  page.off('request',trackPresentation);assert.deepEqual(presentationRequests,[]);assert.deepEqual(counts(),beforePresentation);
+  assert.ok(await next.isEnabled()&&await previous.isDisabled());
   assert.ok(!(await history.innerText()).includes(text));assert.equal(await history.locator('.history-row').count(),20);
   const staleRow=await rows.first().elementHandle(),newRun=await add(22);created.push(newRun);const afterAppend=counts();
-  await changePage(next,last);assert.equal(await history.locator('.history-total').textContent(),'22');assert.ok(await previous.isEnabled()&&await next.isDisabled());
+  await toggle.press('Enter');await changePage(next,last);assert.equal(await toggle.getAttribute('aria-expanded'),'false');assert.ok(!await rows.locator('.history-run-id').first().isVisible());assert.equal(await history.locator('.history-total').textContent(),'22');assert.ok(await previous.isEnabled()&&await next.isDisabled());
   const detailBefore=detailRequests.length;await staleRow.evaluate(el=>el.click());assert.equal(detailRequests.length,detailBefore);assert.equal(await selected.isVisible(),false);await staleRow.dispose();
   await changePage(previous,first);assert.ok(!(await ids()).includes(newRun));assert.deepEqual(counts(),afterAppend);
   await refresh.click();await historyCount(23);const newFirst=created.slice().reverse().slice(0,20),newLast=created.slice().reverse().slice(20);
   assert.deepEqual(await ids(),newFirst);assert.equal(newFirst[0],newRun);
-  await host.advance('a',created[0]);
+  await host.advance('a',created[0]);await toggle.press('Enter');
   const stalePage=page.waitForResponse(r=>r.url().includes('/fixture/history/')&&r.url().includes('/page/')&&r.status()===412);
   await next.click();await stalePage;await page.waitForFunction(()=>document.querySelector('#history .host-workspace')?.getAttribute('data-state')==='unknown');
-  assert.equal(await rows.count(),0);assert.equal(await history.locator('.history-summary').isVisible(),false);
+  assert.equal(await rows.count(),0);assert.equal(await history.locator('.history-summary').isVisible(),false);assert.equal(await history.locator('.history-exact,.history-run-id,.history-technical-toggle').count(),0);
   assert.ok(!await approve.isVisible()&&!await deny.isVisible());
   await reconnect.click();await connected();await historyCount(23);await inboxCount(1);await changePage(next,newLast);
   const readBefore=counts(),waiting=await choose(created[0]);assert.equal(waiting.state,'waiting');assert.equal(waiting.approval.effect.intent.payload.text,text);
@@ -129,17 +164,17 @@ try{
   await rows.last().press('Enter');await page.waitForFunction(()=>window.historyReadReceived===true);await changePage(previous,newFirst);
   await page.evaluate(()=>window.releaseHistoryRead());await page.waitForFunction(()=>window.historyReadSettled===true);
   assert.equal(await selected.isVisible(),false);assert.equal(decisionRequests.length,0);assert.deepEqual(counts(),readBefore);
-  await changePage(next,newLast);await choose(created[0]);await approve.focus();
+  await changePage(next,newLast);await choose(created[0]);await toggle.press('Enter');await approve.focus();
   const requestsBefore=historyRequests.length;
   await context.setOffline(true);await page.waitForFunction(()=>!navigator.onLine&&document.querySelector('#history .host-workspace')?.getAttribute('data-state')==='offline');
-  assert.equal(await rows.count(),0);assert.equal(await selected.isVisible(),false);assert.ok(!await approve.isVisible());
+  assert.equal(await rows.count(),0);assert.equal(await history.locator('.history-exact,.history-run-id,.history-technical-toggle').count(),0);assert.equal(await selected.isVisible(),false);assert.ok(!await approve.isVisible());
   assert.equal(await page.locator('#scope-ids').textContent(),'Not connected.');assert.equal(await page.locator('#technical-facts *').count(),0);assert.equal(await page.locator('#run-id').textContent(),'');
   assert.ok(await history.evaluate(el=>el.contains(document.activeElement)));
   await context.setOffline(false);await page.waitForFunction(()=>navigator.onLine);
   assert.equal(historyRequests.length,requestsBefore);assert.equal(await rows.count(),0);
-  await reconnect.click();await connected();await historyCount(23);await changePage(next,newLast);await choose(created[0]);await back.focus();
+  await reconnect.click();await connected();await historyCount(23);await changePage(next,newLast);await choose(created[0]);await toggle.press('Enter');await back.focus();
   await page.waitForFunction(()=>document.querySelector('#history .history-status')?.textContent?.startsWith('The history snapshot has expired.'),undefined,{timeout:35000});
-  assert.equal(await rows.count(),0);assert.equal(await selected.isVisible(),false);
+  assert.equal(await rows.count(),0);assert.equal(await history.locator('.history-exact,.history-run-id,.history-technical-toggle').count(),0);assert.equal(await selected.isVisible(),false);
   assert.ok(await history.evaluate(el=>el.contains(document.activeElement)));
   assert.deepEqual(counts(),readBefore);assert.equal(decisionRequests.length,0);
   await refresh.click();await historyCount(23);await changePage(next,newLast);const exact=await choose(created[0]);
@@ -170,6 +205,7 @@ try{
   await historyCount(23);await inboxCount(0);
   assert.equal(decisionRequests.length,2);assert.deepEqual(counts(),refusedBefore);assert.deepEqual(ledger(),committed);
   assert.equal(await history.locator('.history-counts dt').filter({hasText:'cancelled'}).locator('..').locator('dd').textContent(),'1');
+  await toggle.press('Enter');
   for(const width of [320,390,1440]){
     await page.setViewportSize({width,height:width===1440?900:844});
     for(const colorScheme of ['light','dark']){
@@ -179,9 +215,12 @@ try{
         assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).fontSize),scale===100?'16px':'32px');
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
         assert.ok(await rows.first().evaluate(el=>el.getBoundingClientRect().height>=44));
+        assert.ok(await history.locator('.history-list').evaluate(el=>el.scrollWidth<=el.clientWidth));
+        assert.ok(await toggle.evaluate(el=>el.getBoundingClientRect().height>=44));
       }
     }
   }
+  await toggle.press('Enter');
   await page.evaluate(()=>document.documentElement.style.removeProperty('font-size'));await page.emulateMedia({colorScheme:'light'});await page.setViewportSize({width:390,height:844});
   if(process.env.SCREENSHOT_DIR)await history.screenshot({path:join(process.env.SCREENSHOT_DIR,'workspace-history-mobile.png')});
   await page.setViewportSize({width:1440,height:900});if(process.env.SCREENSHOT_DIR)await page.screenshot({path:join(process.env.SCREENSHOT_DIR,'workspace-history-desktop.png'),fullPage:true});

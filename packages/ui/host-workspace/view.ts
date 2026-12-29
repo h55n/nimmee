@@ -6,6 +6,9 @@ export function mountHostWorkspace(root:HTMLElement,actions:Actions){
   const doc=root.ownerDocument;
   function el<K extends keyof HTMLElementTagNameMap>(tag:K,text?:string){const n=doc.createElement(tag);if(text!==undefined)n.textContent=text;return n;}
   function utc(value:string){const t=el('time',value.replace('T',' ').replace('Z',' UTC'));t.dateTime=value;return t;}
+  const localFormat=new Intl.DateTimeFormat(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit',timeZoneName:'shortOffset'});
+  function local(value:string){const t=el('time',localFormat.format(new Date(value)));t.dateTime=value;return t;}
+  function technical<K extends keyof HTMLElementTagNameMap>(tag:K){const node=el(tag);node.classList.add('history-technical');return node;}
   function button(text:string){const b=el('button',text);b.type='button';return b;}
   const shell=el('section');shell.className='host-workspace';shell.setAttribute('aria-label','Local agent and run history');
   const heading=el('h2','Run history');heading.tabIndex=-1;
@@ -35,37 +38,49 @@ export function mountHostWorkspace(root:HTMLElement,actions:Actions){
     blocked=locked;busy=nextView.status==='loading';
     const nextPage=nextView.status==='current'?nextView.page:null;
     const changed=view!==nextView;
-    const focused=doc.activeElement,hadOldFocus=rows.contains(focused)||nav.contains(focused),refreshLosesFocus=focused===refresh&&(blocked||busy);
+    const focused=doc.activeElement,hadOldFocus=summary.contains(focused)||rows.contains(focused)||nav.contains(focused),refreshLosesFocus=focused===refresh&&(blocked||busy);
     view=nextView;
     shell.dataset.state=nextView.status;
     if(nextPage===null){
       const text=message||statusText[nextView.status as keyof typeof statusText];
       if(status.textContent!==text)status.textContent=text;
       if(page!==null||changed){summary.replaceChildren();rows.replaceChildren();activeRows.clear();}
-      page=null;summary.hidden=rows.hidden=nav.hidden=true;controls();if(hadOldFocus||refreshLosesFocus)focusNeutral();return;
+      page=null;shell.removeAttribute('data-technical');summary.hidden=rows.hidden=nav.hidden=true;controls();if(hadOldFocus||refreshLosesFocus)focusNeutral();return;
     }
     if(page!==nextPage){
-      page=nextPage;summary.replaceChildren();rows.replaceChildren();activeRows.clear();
+      page=nextPage;shell.removeAttribute('data-technical');summary.replaceChildren();rows.replaceChildren();activeRows.clear();
       const count=el('strong',String(page.agent.total));count.className='history-total';
       status.textContent=page.agent.total===1?'1 run in the anchored history':page.agent.total+' runs in the anchored history';
-      const agent=el('p');agent.className='history-agent';agent.append(el('span','Current fixture agent'),el('bdi',page.agent.agentId),'Device journal');
+      const agent=el('p');agent.className='history-agent';agent.append(el('strong','Current fixture agent'),'Device journal');
+      const technicalToggle=button('Show technical history details');technicalToggle.className='history-technical-toggle';technicalToggle.setAttribute('aria-expanded','false');
+      technicalToggle.addEventListener('click',()=>{
+        if(!technicalToggle.isConnected||page!==nextPage)return;
+        const open=shell.dataset.technical!=='open';
+        if(open)shell.dataset.technical='open';else shell.removeAttribute('data-technical');
+        technicalToggle.setAttribute('aria-expanded',String(open));technicalToggle.textContent=open?'Hide technical history details':'Show technical history details';
+      });
+      const agentId=technical('p');agentId.classList.add('history-exact');agentId.append('Agent ID: ',el('bdi',page.agent.agentId));
       const aggregate=el('div');aggregate.className='history-aggregate';
       const totalLabel=el('p');totalLabel.append(count,' runs at this check');aggregate.append(totalLabel);
       const counts=el('dl');counts.className='history-counts';
       for(const state of runStates){const item=el('div');item.append(el('dt',state),el('dd',String(page.agent.statusCounts[state])));counts.append(item);}
       aggregate.append(counts);
-      const timing=el('p');timing.className='history-time';timing.append('Snapshot anchored ',utc(page.anchorObservedAt),' · Page checked ',utc(page.observedAt));
+      const timing=el('p');timing.className='history-time';timing.append('Snapshot anchored ',local(page.anchorObservedAt),' · Page checked ',local(page.observedAt));
+      const zone=el('p','Times shown in your browser time zone: '+localFormat.resolvedOptions().timeZone);zone.className='history-time-zone';
+      const exactTiming=technical('p');exactTiming.classList.add('history-exact');exactTiming.append('Snapshot anchored ',utc(page.anchorObservedAt),' · Page checked ',utc(page.observedAt),' · Expires ',utc(page.expiresAt));
       const note=el('p','New runs appear after Refresh history. If an anchored run changes, refresh to continue.');note.className='history-note';
-      summary.append(agent,aggregate,timing,note);
+      summary.append(agent,aggregate,timing,zone,note,technicalToggle,agentId,exactTiming);
       if(page.rows.length===0){const item=el('li','No runs in this fixture room and agent yet.');item.className='history-empty';rows.append(item);}
-      for(const row of page.rows){
+      for(const [index,row] of page.rows.entries()){
         const item=el('li'),b=button('');b.className='history-row';b.dataset.runId=row.runId;
         const top=el('span');top.className='history-row-title';const state=el('strong',row.state);state.className='history-run-state';
-        top.append(state,el('span','Open run'));
-        const id=el('bdi',row.runId);id.className='history-run-id';
-        const created=el('span');created.className='history-row-time';created.append('Created ',utc(row.createdAt));
-        const updated=el('span');updated.className='history-row-time';updated.append('State changed ',utc(row.stateChangedAt));
-        b.append(top,id,created,updated);item.append(b);rows.append(item);activeRows.set(row.runId,b);
+        const ordinal=el('span','Run '+(index+1)+' on this page');ordinal.className='history-row-ordinal';
+        top.append(state,ordinal,el('span','Open run'));
+        const id=el('bdi',row.runId);id.className='history-run-id history-technical';
+        const created=el('span');created.className='history-row-time';created.append('Created ',local(row.createdAt));
+        const updated=el('span');updated.className='history-row-time';updated.append('State changed ',local(row.stateChangedAt));
+        const exact=technical('span');exact.classList.add('history-exact');exact.append('Created ',utc(row.createdAt),' · State changed ',utc(row.stateChangedAt));
+        b.append(top,created,updated,id,exact);item.append(b);rows.append(item);activeRows.set(row.runId,b);
         b.addEventListener('click',()=>{
           if(enabled(b)&&page===nextPage&&activeRows.get(row.runId)===b&&rows.contains(b))actions.onRun(nextPage,row);
         });
