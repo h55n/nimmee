@@ -411,6 +411,9 @@ def run(reviewed=False):
                       cloud_queue.enqueue(uuid,bigint,bigint,timestamptz,timestamptz,timestamptz),
                       nimmee_billing.enqueue_delivery(uuid,bigint,bigint,timestamptz,timestamptz,timestamptz,
                         nimmee_billing.ident,nimmee_billing.ident,nimmee_billing.ident,text) TO queue_producer;""")
+                from history_check import start_history, single, pagination
+                subprocess.run(cli+["-f",str(HERE/"004_history.sql")],env=env,check=True,timeout=12)
+                page=start_history(query,tenant,routine,NEXT)
                 def produce(r,slot,following,hold):
                     after=literal(following) if following else "NULL"
                     return (f"SELECT nimmee_billing.enqueue_delivery('{r}',1,1,'{slot}',{after},'{slot}',"
@@ -422,12 +425,14 @@ def run(reviewed=False):
                 assert query(tx(tenant,"SELECT count(*) FROM cloud_queue.occurrence"))=="0"
                 assert query(tx(tenant,"SELECT count(*) FROM nimmee_billing.delivery_command"))=="0"
                 job=query(tx(tenant,create,"queue_producer"))
+                single(page,job,"queued")
                 assert query(tx(tenant,create,"queue_producer"))==job
                 query(tx(tenant,produce(routine,before,NEXT,"changed"),"queue_producer"),"delivery_command_conflict")
                 command=dict(workspace=tenant,run=job,step="plan",attempt=1,hold="queued",request="req",intentDigest="a"*64)
                 print("PASS atomic scheduled command creation, rollback, role separation and replay",flush=True)
                 first=result(tenant,f"SELECT cloud_queue.claim_delivery('{worker}','2027-01-31T23:59:30Z')")
                 offer=result(tenant,f"SELECT cloud_queue.claim_delivery('{worker}','{NEXT}')")
+                single(page,job,"leased")
                 assert first["run"]==offer["run"]==job and offer["generation"]==2
                 denied("other",f"SELECT nimmee_billing.admit_delivery('{job}','{worker}',1,'{{}}','{{}}',1,'{NEXT}')","delivery_scope")
                 denied(tenant,f"SELECT cloud_queue.accept_delivery('{job}','{worker}',2,'{NEXT}')","delivery_bridge_required")
@@ -440,6 +445,7 @@ def run(reviewed=False):
                 assert query(tx(tenant,"SELECT included_held FROM nimmee_billing.allowance WHERE id='w2'"))=="12"
                 restart_database(abrupt=True)
                 assert result(tenant,f"SELECT cloud_queue.claim_delivery('{worker}','{LATER}')") is None
+                single(page,job,"reconciling")
                 proof=json.loads((root/"queued.json").read_text())
                 assert proof==dict(hold="queued",account="account0",receipt="queue-receipt",actual=3,output=12)
                 trusted(tenant,proof["hold"],proof["receipt"],proof["actual"],account=proof["account"])
@@ -447,7 +453,15 @@ def run(reviewed=False):
                 assert query(tx(tenant,"SELECT included_used,included_held FROM nimmee_billing.allowance WHERE id='w2'"))=="3|0"
                 assert query(tx(tenant,"SELECT count(*) FROM nimmee_billing.dispatch_outbox"))=="1"
                 print("PASS atomic queue admission, denied and rolled back offers, immediate shutdown and single settlement",flush=True)
-                other_job=query(tx(tenant,produce(routine,NEXT,None,"queued-race"),"queue_producer"))
+                earlier=single(page,job,"settled")
+                other_job=query(tx(tenant,produce(routine,NEXT,LATER,"queued-race"),"queue_producer"))
+                pagination(page,other_job,earlier)
+                continuation=page(size=1)["next"]
+                newer=query(tx(tenant,produce(routine,LATER,None,"history-newer"),"queue_producer"))
+                restart_database(abrupt=True)
+                assert page(size=1)["next"]==newer
+                assert page(cursor=continuation,size=1)==dict(rows=[earlier],next=None)
+                print("PASS history continuation after newer insert and immediate shutdown",flush=True)
                 other_command={**command,"run":other_job,"hold":"queued-race"}
                 payload=literal(json.dumps(other_command))
                 assert query(tx(tenant,f"SELECT command={payload}::jsonb FROM nimmee_billing.delivery_command WHERE job='{other_job}'"))=="t"
@@ -465,6 +479,8 @@ def run(reviewed=False):
                 third="aaaaaaaa-0000-4000-8000-000000000004"
                 query(f"INSERT INTO cloud_queue.routine(workspace,id,owner_id,revision,grant_revision,enabled,next_due) VALUES('{tenant}','{third}',gen_random_uuid(),1,1,true,'{NEXT}')")
                 other_job=query(tx(tenant,produce(third,NEXT,None,"blocked"),"queue_producer"))
+                page(cursor=other_job,deny=True)
+                print("PASS history refuses a real foreign routine cursor",flush=True)
                 payload=literal(json.dumps({**command,"run":other_job,"hold":"blocked"}))
                 assert query(tx(tenant,f"SELECT command={payload}::jsonb FROM nimmee_billing.delivery_command WHERE job='{other_job}'"))=="t"
                 assert result(tenant,f"SELECT cloud_queue.claim_delivery('{worker}','{NEXT}')")["run"]==other_job
@@ -473,6 +489,10 @@ def run(reviewed=False):
                 scheduler("queue-plan",other_job,"1")
                 plan=literal((root/(other_job+".json")).read_text())
                 query(f"UPDATE cloud_queue.routine SET enabled=false WHERE workspace='{tenant}'")
+                page(deny=True)
+                page(epoch=2,cursor=job,deny=True)
+                assert page(epoch=2)==dict(rows=[],next=None)
+                print("PASS history authority change",flush=True)
                 denied(tenant,f"SELECT nimmee_billing.admit_delivery('{other_job}','{worker}',1,{payload},{plan},1,'{NEXT}')","stale_delivery")
                 denied(tenant,f"SELECT nimmee_billing.schedule_synthetic({payload},{plan},1,'{NEXT}')","delivery_bridge_required")
                 denied(tenant,reserve("after-disable",12,NEXT,run_id=other_job),"delivery_bridge_required")

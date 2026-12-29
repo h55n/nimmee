@@ -13,6 +13,9 @@ for(const [route,file,type] of [
   ['/packages/ui/composer/model.ts','../../../packages/ui/composer/model.ts',moduleType],
   ['/packages/ui/composer/view.ts','../../../packages/ui/composer/view.ts',moduleType],
   ['/packages/ui/composer/preview.css','../../../packages/ui/composer/preview.css','text/css; charset=utf-8'],
+  ['/packages/ui/needs-you/model.ts','../../../packages/ui/needs-you/model.ts',moduleType],
+  ['/packages/ui/needs-you/view.ts','../../../packages/ui/needs-you/view.ts',moduleType],
+  ['/packages/ui/needs-you/inbox.css','../../../packages/ui/needs-you/inbox.css','text/css; charset=utf-8'],
   ['/packages/contracts/v1/wire.ts','../../../packages/contracts/v1/wire.ts',moduleType],
   ['/packages/contracts/v1/codec.ts','../../../packages/contracts/v1/codec.ts',moduleType],
 ] as const){
@@ -42,6 +45,8 @@ function bytes(req:IncomingMessage):Promise<Uint8Array>{
 const keyOf=(req:IncomingMessage)=>{const key=header(req,'idempotency-key');if(!key)throw new FixtureError('invalid_input',422);return key;};
 const versionOf=(req:IncomingMessage)=>{const match=/^"(0|[1-9][0-9]{0,15})"$/.exec(header(req,'if-match')??'');if(!match)throw new FixtureError('invalid_input',422);return match[1];};
 const segment='([-A-Za-z0-9_:.]{1,128})';const runPath=new RegExp(`^/fixture/run/${segment}$`),decisionPath=new RegExp(`^/fixture/run/${segment}/approval/${segment}$`);
+const pendingPath=new RegExp(`^/fixture/pending/${segment}$`),
+  pendingReviewPath=new RegExp(`^/fixture/pending/${segment}/review/([0-9]{1,16})/${segment}/([0-9]{1,16})$`);
 export async function startFixtureServer(fixture:FixtureHost,port=0){
   let hostname='',origin='';
   const server=createServer((req,res)=>{void (async()=>{
@@ -55,6 +60,11 @@ export async function startFixtureServer(fixture:FixtureHost,port=0){
       if(path==='/fixture/context'&&req.method==='GET'){json(res,200,fixture.context(session));return;}
       if(path==='/fixture/append'&&req.method==='POST'){
         fixture.authorized(session);const key=keyOf(req),body=await bytes(req),accepted=fixture.append(session,key,body);json(res,202,accepted,accepted.version);return;
+      }
+      const pending=pendingPath.exec(path);if(pending&&req.method==='GET'){json(res,200,fixture.pending(session,pending[1]));return;}
+      const review=pendingReviewPath.exec(path);if(review&&req.method==='GET'){
+        const snapshot=await fixture.review(session,review[1],review[2],review[3],review[4]);
+        json(res,200,snapshot,snapshot.version);return;
       }
       const run=runPath.exec(path);if(run&&req.method==='GET'){const snapshot=await fixture.read(session,run[1]);json(res,200,snapshot,snapshot.version);return;}
       const decision=decisionPath.exec(path);if(decision&&req.method==='POST'){

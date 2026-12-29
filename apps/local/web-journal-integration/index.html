@@ -2,22 +2,34 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Nimmee · synthetic local integration</title>
   <link rel="stylesheet" href="/packages/ui/composer/preview.css">
+  <link rel="stylesheet" href="/packages/ui/needs-you/inbox.css">
   <link rel="stylesheet" href="/fixture.css">
 </head>
 <body><main>
-  <p class="brand">nimmee</p><h1>Synthetic local journal</h1>
-  <p>Isolated fixture. No live tools, accounts or network effects.</p>
-  <div class="toolbar"><button id="reconnect" type="button">Reconnect / refresh selected run</button><output id="connection" role="status" aria-live="polite">Disconnected</output></div>
-  <section aria-label="Compose"><div id="composer"></div></section>
-  <section aria-label="Selected run" id="selected" hidden>
-    <h2>Selected run</h2><p id="run-id"></p><output id="run-state" role="status" aria-live="polite"></output><p id="receipt"></p>
-    <div id="approval" hidden><h3>Review the exact synthetic effect</h3><dl id="facts"></dl><h4 id="payload-heading">Literal payload</h4><pre id="payload" role="region" aria-labelledby="payload-heading" tabindex="0"></pre>
-      <div class="toolbar"><button id="approve" type="button">Approve once</button><button id="deny" type="button">Deny</button></div>
-      <p id="decision-status" role="status"></p>
+  <header class="fixture-header"><p class="brand">nimmee <span>Local fixture</span></p><h1>Synthetic local journal</h1>
+    <p>Review requests and inspect their results in this disposable journal. No live tools, accounts or external effects.</p>
+    <div class="toolbar"><button id="reconnect" type="button">Reconnect / refresh selected run</button><output id="connection" role="status" aria-live="polite">Disconnected</output></div>
+  </header>
+  <div class="fixture-layout">
+    <div class="inbox-column">
+      <p id="inbox-scope" tabindex="-1"><strong>Local approval inbox</strong><br>This fixture room and agent only; not a workspace-wide inbox.</p>
+      <div id="inbox" aria-describedby="inbox-scope"></div>
+      <p id="inbox-message" role="status" aria-live="polite"></p>
     </div>
-  </section>
+    <div class="work-column">
+      <section aria-label="Compose"><div id="composer"></div></section>
+      <section aria-label="Selected run" id="selected" hidden>
+        <button type="button" id="back-to-inbox" hidden>Back to inbox</button>
+        <h2>Selected run</h2><p id="run-id"></p><output id="run-state" role="status" aria-live="polite"></output><p id="receipt"></p>
+        <div id="approval" hidden><h3 id="review-heading" tabindex="-1">Review the exact synthetic effect</h3><dl id="facts"></dl><h4 id="payload-heading">Literal payload</h4><pre id="payload" role="region" aria-labelledby="payload-heading" tabindex="0"></pre>
+          <div class="toolbar"><button id="approve" type="button">Approve once</button><button id="deny" type="button">Deny</button></div>
+        </div>
+        <p id="decision-status" role="status"></p>
+      </section>
+    </div>
+  </div>
 </main><script type="module" src="/client.ts"></script></body>
 </html>
