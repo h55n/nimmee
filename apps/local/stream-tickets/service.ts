@@ -255,13 +255,41 @@ export class StreamTickets {
     return result.value;
   }
 
+  #expected<T>(codes: readonly ErrorCode[], body: () => T): Decision<T> {
+    try {
+      return { ok: true, value: body() };
+    } catch (error) {
+      if (error instanceof StreamTicketError && codes.includes(error.code))
+        return { ok: false, reason: error.code };
+      throw error;
+    }
+  }
+
+  #admit<T, P>(session: unknown, prepare: () => P,
+    operation: (now: number, authority: StreamAuthority, payload: P) => Decision<T>): T {
+    const initialTime = this.#time();
+    const initial = this.#expected(["unauthorized", "ticket_unavailable"], () => ({
+      authority: this.#authorize(session, initialTime),
+      payload: prepare(),
+    }));
+    return this.#transact<T>(() => {
+      const initialClock = this.#advanceClock(initialTime);
+      if (!initial.ok) return initial;
+      const lockedTime = this.#expected(["clock_unavailable"], () => this.#time());
+      if (!lockedTime.ok) return lockedTime;
+      const now = lockedTime.value;
+      const lockedClock = this.#advanceClock(now);
+      const lockedAuthority = this.#expected(["unauthorized"], () => this.#authorize(session, now));
+      if (!lockedAuthority.ok) return lockedAuthority;
+      const authority = lockedAuthority.value;
+      if (!sameScope(initial.value.authority, authority)) return { ok: false, reason: "unauthorized" };
+      if (!initialClock || !lockedClock) return { ok: false, reason: "clock_unavailable" };
+      return operation(now, authority, initial.value.payload);
+    });
+  }
+
   issue(session: unknown): IssuedTicket {
-    const initial = this.#authorize(session, this.#time());
-    return this.#transact<IssuedTicket>(() => {
-      const now = this.#time();
-      const authority = this.#authorize(session, now);
-      if (!sameScope(initial, authority)) fail("unauthorized");
-      if (!this.#advanceClock(now)) return { ok: false, reason: "clock_unavailable" };
+    return this.#admit<IssuedTicket, undefined>(session, () => undefined, (now, authority) => {
       this.#prune.run(now);
       const total = this.#countStore.get()?.total;
       const device = this.#countDevice.get(authority.workspaceId, authority.subjectId, authority.deviceId)?.total;
@@ -283,13 +311,7 @@ export class StreamTickets {
   }
 
   consume(session: unknown, token: unknown): StreamScope {
-    const initial = this.#authorize(session, this.#time());
-    const digest = digestOfToken(token);
-    return this.#transact<StreamScope>(() => {
-      const now = this.#time();
-      const authority = this.#authorize(session, now);
-      if (!sameScope(initial, authority)) fail("unauthorized");
-      if (!this.#advanceClock(now)) return { ok: false, reason: "clock_unavailable" };
+    return this.#admit<StreamScope, Buffer>(session, () => digestOfToken(token), (now, authority, digest) => {
       this.#prune.run(now);
       const result = this.#consume.run(digest, authority.workspaceId, authority.subjectId,
         authority.deviceId, authority.workspaceEpoch, authority.authorizationRevision, now);
