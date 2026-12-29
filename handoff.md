@@ -1,19 +1,19 @@
 # Handoff for Dot, coding agents and maintainers
 
-## Latest integration through batch 8
+## Resume from the managed cloud integration queue
 
-Read [the exact review ledger](changes/105.md) first. #55, #49, #7 and #8 landed in that order. Run npm test and node scripts/test-focused.mjs plus the relevant platform tests. The focused runner owns the wire/journal probe. Do not add a second discovery runner. Keep the root lockfile under one integrator.
+Start with [issue #4](https://github.com/h55n/nimmee/issues/4) and the [ledger through 865e78c](changes/268.md). Fetch current main, compare heads and active claims, and preserve uncommitted work. Choose one issue and worktree per owner. Keep independent review separate from implementation. The integrator owns shared CI, contracts and lockfile changes.
 
-Prioritize clock fencing across #31, #40 and #71, then #59 deadline enforcement, #93 exact receipt identity and #95 export validation. Return red-on-base regression evidence and a tested head for each. Drafts require their missing evidence before integration. Keep native execution disabled. Keep the React/Vite migration separate from the fixture UI.
-
-Resume only from a verified writable project checkout. Preserve outstanding changes before switching environments. Compare local status, branch, HEAD and remote branch before continuing. A remote branch cannot recover unpushed work.
-
+1. Prioritize cloud routing and metering. Review #267 against the actual reserve contract in apps/api/billing. A planning estimate cannot authorize dispatch. In an isolated PostgreSQL environment, test tenant binding, duplicate holds, weekly and monthly boundaries, concurrent requests, revocation, unknown outcomes and exact settlement. No paid provider, publishing or deployment.
+2. Review #257 with #154, then #260. Test denied storage, cold reload, restart, explicit approval and a single durable synthetic effect. Retain original failure records. Review #263 and #265 independently. Local profile storage is unencrypted and has no provider authority.
+3. Keep #40 and #93 blocked on trusted time and receipt identity respectively. Keep #9 and #71 held. Keep #125 open with #126 as a negative witness and #261 as isolated evidence. Durable composer integration requires an independent freshness authority, key lifecycle and approved retention. Local inference setup is deferred.
+4. Use Node 24.24.0, npm ci --ignore-scripts, npm test and node scripts/test-focused.mjs plus relevant platform and browser checks. Preserve failures and report skipped platforms. Native execution stays disabled.
 Post BATCH READY on issue #4 with exact SHAs, test evidence, scope, dependencies and rollback. Read REVIEW COMPLETE there before starting dependent work.
 
 1. Open [the queue](https://github.com/h55n/nimmee/issues). Verify write access or use a fork. Read AGENTS.md and claim an unassigned issue before editing. Public read access does not grant push permissions. Follow [the work map](docs/work-map.md).
 2. Clone h55n/nimmee in an isolated worktree. Run npm ci --ignore-scripts, npm test and npm run demo. No secrets are needed. Do not upload .env files or real conversation histories.
 3. Work in parallel on a single vertical slice per PR. The shared boundary is [contracts](docs/contracts.md). Coordinate contract changes through the integrator. The root lockfile is serialized during bootstrap.
-4. Start with a simulated local run from user input through a durable event stream and human approval to a verified receipt. In parallel, build the UI against fixtures, the native comparator and the cloud reservation tests. After the contract fixtures merge, connect clients, then add a sandboxed provider. See [delivery gates](docs/delivery.md).
+4. Exercise the existing synthetic journal path as a regression check before connecting the managed service. Follow the [delivery gates](docs/delivery.md).
 5. End each session with a branch push, tests, open risks, next check-in and one concrete next step on the issue. Do not claim a production capability until its acceptance evidence is attached.
 
 ## Outstanding decisions
