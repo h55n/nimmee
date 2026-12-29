@@ -61,9 +61,6 @@ function parseCaptured(input: unknown): Captured {
     topicGeneration: generation(value.topicGeneration) }
 }
 
-/** A private, synthetic relay proof. It does not implement Telegram webhook
- * authentication and never contains a shared Telegram bot credential.
- */
 export class FixtureRelayCodec {
   readonly #key = randomBytes(32)
   encode(input: unknown): Packet {
@@ -77,10 +74,6 @@ export class FixtureRelayCodec {
   }
 }
 
-/** In-process managed-relay conformance. The host owns codec, identity and
- * installation routes. External inputs are messages, not workspace grants.
- * Production must replace this in-memory state with the authority/inbox contract.
- */
 export class FixtureTelegramRelay {
   readonly #authority: FixtureAuthority
   readonly #encode: (body: unknown) => Packet

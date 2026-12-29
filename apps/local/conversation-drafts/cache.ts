@@ -154,7 +154,6 @@ export class DraftCache{
     need((expected===null||rev(expected))&&id(receiptKey),"invalid");
     return this.#transaction(()=>{
       const k=this.#keys(s,"write"),row=this.#row(h);
-      // Verify current ciphertext before replacing or disclosing a prior receipt.
       this.#verifiedCurrent(s,h,k,row);
       const receipt=mac(k.mac,["nimmee-draft-receipt-id-v1",h,receiptKey]),
         command=mac(k.mac,["nimmee-draft-command-v1",h,k.id,receipt,expected,text===null?"clear":"save",text]);
