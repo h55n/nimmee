@@ -8,6 +8,7 @@ let navShown = false, inspectorShown = true;
 const previewTime = createFixtureClock();
 let rendered = null, expiryTimer;
 const scrollByRoom = new Map();
+let roomSearchQuery = "", roomSearchSelection = null;
 const compact = matchMedia("(max-width: 1279px)");
 
 const icons = {
@@ -103,15 +104,30 @@ function roomButton(room, now) {
     el("span", { class: "room-label" }, el("strong", {}, room.name), el("small", {}, room.description)),
     room.status === "Decision needed" && state.approval.status === "pending" && !approvalExpired(state.approval, now) ? el("span", { class: "room-dot", "aria-label": "Pending decision" }) : null);
 }
+function filterRooms() {
+  const q = roomSearchQuery.trim().toLowerCase();
+  let shown = 0;
+  for (const room of rooms) {
+    const row = app.querySelector("#room-" + room.id);
+    if (!row) continue;
+    const visible = (room.name + " " + room.description).toLowerCase().includes(q);
+    row.hidden = !visible;
+    if (visible) shown++;
+  }
+  const empty = app.querySelector("#no-rooms");
+  if (empty) empty.hidden = shown > 0;
+}
 function navigation(now) {
+  const workspaceKey = state.workspaceKey;
   return el("nav", { class: "navigation", id: "navigation", "aria-label": "Workspace conversations" },
     el("div", { class: "nav-top" }, logo(), button("Close conversations", () => { navShown = false; render(); focusId("nav-toggle"); }, { class: "icon-button compact-close", icon: "close", iconOnly: true, label: "Close conversations" })),
     el("div", { class: "workspace-label" }, el("span", { class: "avatar workspace-avatar", "aria-hidden": "true" }, "N"), el("div", {}, el("strong", {}, "Studio workspace"), el("small", {}, "Synthetic fixture"))),
     el("label", { class: "visually-hidden", for: "room-search" }, "Search conversations"),
-    el("input", { type: "search", id: "room-search", class: "search", placeholder: "Search conversations", oninput: e => {
-      const q = e.target.value.trim().toLowerCase();
-      let shown = 0; for (const room of rooms) { const visible = (room.name + " " + room.description).toLowerCase().includes(q); document.getElementById("room-" + room.id).hidden = !visible; if (visible) shown++; }
-      document.getElementById("no-rooms").hidden = shown > 0;
+    el("input", { type: "search", id: "room-search", class: "search", placeholder: "Search conversations", autocomplete: "off", value: roomSearchQuery, oninput: e => {
+      const field = e.currentTarget;
+      if (state.screen !== "workspace" || state.workspaceKey !== workspaceKey || field !== app.querySelector("#room-search")) return;
+      roomSearchQuery = field.value;
+      filterRooms();
     } }),
     el("div", { class: "section-label" }, "ROOMS"), roomButton(rooms[0], now),
     el("div", { class: "section-label" }, "ASSISTANTS"), roomButton(rooms[1], now), roomButton(rooms[2], now),
@@ -246,8 +262,16 @@ function render() {
   const sameWorkspace = !!rendered && rendered.key === state.workspaceKey;
   const sameRoom = sameWorkspace && rendered.roomId === state.roomId;
   const previousScroll = app.querySelector(".transcript");
-  if (!sameWorkspace) scrollByRoom.clear();
-  else if (previousScroll) scrollByRoom.set(rendered.roomId, previousScroll.scrollTop);
+  const previousSearch = app.querySelector("#room-search");
+  if (!sameWorkspace) {
+    scrollByRoom.clear(); roomSearchQuery = ""; roomSearchSelection = null;
+  } else {
+    if (previousScroll) scrollByRoom.set(rendered.roomId, previousScroll.scrollTop);
+    if (previousSearch instanceof HTMLInputElement && previousSearch.value === roomSearchQuery &&
+        previousSearch.selectionStart !== null && previousSearch.selectionEnd !== null) {
+      roomSearchSelection = { start: previousSearch.selectionStart, end: previousSearch.selectionEnd, direction: previousSearch.selectionDirection };
+    }
+  }
   const previousFocus = sameRoom && app.contains(document.activeElement) ? document.activeElement : null;
   const caret = previousFocus instanceof HTMLTextAreaElement ? {
     start: previousFocus.selectionStart, end: previousFocus.selectionEnd, direction: previousFocus.selectionDirection,
@@ -256,6 +280,7 @@ function render() {
   const now = previewTime();
   app.replaceChildren(state.screen === "workspace" ? workspace(now) : el("div", { class: "setup-shell" }, el("header", { class: "setup-header" }, logo(), themePicker()), setup()));
   rendered = state.screen === "workspace" ? { key: state.workspaceKey, roomId: state.roomId } : null;
+  if (rendered) filterRooms();
   const scroller = app.querySelector(".transcript");
   if (scroller) scroller.scrollTop = scrollByRoom.get(state.roomId) ?? 0;
   if (wasModal) app.querySelector("#inspector-dialog")?.showModal();
@@ -267,6 +292,10 @@ function render() {
     } else if (target?.id === "decision-approve" || target?.id === "decision-deny") {
       focusId("decision-title");
     }
+  }
+  const search = app.querySelector("#room-search");
+  if (search instanceof HTMLInputElement && roomSearchSelection) {
+    search.setSelectionRange(roomSearchSelection.start, roomSearchSelection.end, roomSearchSelection.direction);
   }
   scheduleExpiry(now);
 }
