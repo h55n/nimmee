@@ -148,3 +148,88 @@ test('metadata drift with same revision, exact expiry and failed review are read
   try{assert.deepEqual({...stored.prepare('SELECT state,approval FROM run WHERE id=?').get(submitted.runId)},{state:'waiting',approval:'pending'});}
   finally{stored.close();}
 }));
+
+const historyPath=(n:number)=>'/fixture/history/'+challenge(n);
+const pagePath=(p:import('./workspace-projection.ts').FixtureHistoryPage,pageId:string)=>'/fixture/history/'+p.scope.challenge+'/page/'+pageId;
+const historyDetailPath=(p:import('./workspace-projection.ts').FixtureHistoryPage,row=p.rows[0])=>pagePath(p,p.page.id)+'/run/'+row.runId+'/'+row.version;
+async function history(f:Running,n:number,tenant:'a'|'b'='a'){
+  const r=await f.request(tenant,historyPath(n));assert.equal(r.status,200);
+  return await r.json() as import('./workspace-projection.ts').FixtureHistoryPage;
+}
+async function historyPage(f:Running,p:import('./workspace-projection.ts').FixtureHistoryPage,pageId:string){
+  const r=await f.request('a',pagePath(p,pageId));assert.equal(r.status,200);
+  const next=await r.json() as import('./workspace-projection.ts').FixtureHistoryPage;
+  assert.equal(next.page.id,pageId);return next;
+}
+async function historyDetail(f:Running,p:import('./workspace-projection.ts').FixtureHistoryPage,row=p.rows[0]){
+  const r=await f.request('a',historyDetailPath(p,row));assert.equal(r.status,200);
+  const detail=await r.json() as FixtureSnapshot;assert.equal(detail.runId,row.runId);
+  assert.equal(detail.version,row.version);assert.equal(r.headers.get('etag'),'"'+row.version+'"');return detail;
+}
+test('actual host anchored history page tokens, previous next, new insert excluded and stale current page/detail retirement', {timeout:30000},async()=>fixture(async f=>{
+  const empty=await history(f,10);assert.equal(empty.anchorSeq,'0');assert.equal(empty.revision,'0');
+  assert.deepEqual(empty.rows,[]);assert.equal(empty.page.next,null);assert.equal(empty.agent.total,0);
+  const ids:string[]=[];
+  for(let i=0;i<23;i++)ids.push((await append(f,'history-'+i)).runId);
+  const foreign=seedForeign(f,'other-fixture-thread',scope.agent,'history');
+  const before=counts(f),first=await history(f,11);
+  assert.equal(first.scope.threadId,scope.thread);assert.equal(first.scope.agentId,scope.agent);
+  assert.equal(first.agent.total,23);assert.equal(first.agent.statusCounts.queued,23);
+  assert.equal(first.page.limit,20);assert.equal(first.page.previous,null);assert.ok(first.page.next);
+  assert.deepEqual(first.rows.map(row=>row.runId),ids.slice(3).reverse());
+  assert.equal(JSON.stringify(first).includes(text),false);assert.ok(first.rows.every(row=>!Object.hasOwn(row,'receipt')&&!Object.hasOwn(row,'digest')));
+  assert.equal(JSON.stringify(first).includes(foreign.id),false);
+  assert.deepEqual(counts(f),before);
+  const added=await append(f,'history-new');
+  const second=await historyPage(f,first,first.page.next);
+  assert.deepEqual(second.rows.map(row=>row.runId),ids.slice(0,3).reverse());
+  assert.equal(second.agent.total,23);assert.equal(second.anchorSeq,first.anchorSeq);assert.equal(second.revision,first.revision);
+  assert.equal(second.anchorObservedAt,first.anchorObservedAt);assert.equal(second.expiresAt,first.expiresAt);
+  assert.equal(second.page.previous,first.page.id);assert.equal(second.page.next,null);
+  assert.equal((await f.request('a',historyDetailPath(first))).status,412);
+  const current=await history(f,12);
+  assert.equal(current.agent.total,24);assert.equal(current.rows[0].runId,added.runId);
+  const currentSecond=await historyPage(f,current,current.page.next!);
+  const previous=await historyPage(f,currentSecond,currentSecond.page.previous!);
+  assert.deepEqual(previous.rows,current.rows);
+  assert.equal((await historyDetail(f,previous)).state,'queued');
+  const wrongTenant=await f.request('b',pagePath(previous,previous.page.id));assert.equal(wrongTenant.status,412);
+  assert.equal((await f.request('none',historyPath(20))).status,401);
+  const sameChallengeA=await history(f,13),b=await history(f,13,'b');
+  assert.deepEqual(b.rows,[]);assert.equal(b.agent.total,0);assert.notEqual(sameChallengeA.page.id,b.page.id);
+  assert.equal((await f.request('a',historyPath(13)+'/page/'+b.page.id)).status,412);
+  const snapshot=await history(f,14);
+  const oldPage=snapshot.page.next!;
+  const j=new LocalJournal(f.file,scope.workspace,scope.owner);
+  try{j.cancel(ids[0],'off-page-cancel','1');}finally{j.close();}
+  assert.equal((await f.request('a',pagePath(snapshot,oldPage))).status,412);
+  assert.equal((await f.request('a',historyDetailPath(snapshot))).status,412);
+  const refreshed=await history(f,15);
+  assert.equal(refreshed.agent.statusCounts.cancelled,1);
+  await f.restart();assert.equal((await f.request('a',pagePath(refreshed,refreshed.page.id))).status,412);
+  const after=await history(f,16);assert.equal(after.agent.total,24);assert.equal(after.agent.statusCounts.cancelled,1);
+  assert.deepEqual(after.rows,refreshed.rows);
+}));
+test('history exact selected review, explicit existing decision and receipt replay then refreshed durable summary', {timeout:30000},async()=>fixture(async f=>{
+  const run=await append(f,'history-review');f.host.advance('a',run.runId);
+  const before=counts(f),list=await history(f,21);
+  assert.equal(list.agent.statusCounts.waiting,1);assert.equal(list.rows[0].state,'waiting');
+  assert.equal(list.rows[0].runId,run.runId);
+  const detail=await historyDetail(f,list);
+  assert.equal(detail.approval?.effect.intent.payload.text,text);assert.deepEqual(counts(f),before);
+  const accepted=await decide(f,detail,'history-explicit');assert.equal(accepted.status,200);
+  const receipt=await accepted.json();
+  const replay=await decide(f,detail,'history-explicit');assert.equal(replay.status,200);assert.deepEqual(await replay.json(),receipt);
+  assert.equal((await f.request('a',historyDetailPath(list))).status,412);
+  const queued=await history(f,22);assert.equal(queued.agent.statusCounts.queued,1);assert.equal(queued.rows[0].createdSeq,list.rows[0].createdSeq);
+  f.host.advance('a',run.runId);
+  assert.equal((await f.request('a',historyDetailPath(queued))).status,412);
+  const finished=await history(f,23);assert.equal(finished.agent.statusCounts.succeeded,1);
+  assert.equal(Object.hasOwn(finished.rows[0],'receipt'),false);
+  const selected=await historyDetail(f,finished);assert.equal(selected.state,'succeeded');assert.ok(selected.receipt);
+  const ledger=new DatabaseSync(f.providerFile,{readOnly:true});
+  try{const actual=ledger.prepare('SELECT digest,target,text,receipt FROM notes').all();
+    assert.equal(actual.length,1);assert.deepEqual({...actual[0]},{digest:detail.approval!.effect.intentDigest,target:scope.thread,text,receipt:selected.receipt});}
+  finally{ledger.close();}
+  assert.deepEqual((await inbox(f,24)).items,[]);
+}));
