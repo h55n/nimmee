@@ -1,6 +1,14 @@
-# Progress · 2026-12-27
+# Progress through 865e78c
 
-## Review through batch 8
+## Managed cloud priority
+
+The target is an agent that can continue work when the laptop is off. The next proof is a metered cloud task with a scoped reservation, durable outbox, cancellation, reconnect and receipt reconciliation. Ollama is deferred. No account access, deployed worker, provider call or payment collection is implied.
+
+The [integration ledger](changes/268.md) covers 49 first-parent commits since 9d05bb8. It records 19 newly reviewed DOTS merges and the independent review queue. Local and synthetic paths now cover journal recovery, reviewed approvals, role-scoped profile history, stored connector selection, notifications, schedule edits, mail drafts, backup inspection and model-route explanation. These are separate surfaces. The managed service still needs authenticated integration and runtime proof.
+
+Keep all 379 acceptance scenarios and 269 plugin entries separate from PR throughput. This update awards no production acceptance. See [issue #4](https://github.com/h55n/nimmee/issues/4) for newer heads and [handoff](handoff.md) for current boundaries.
+
+## Archived review through batch 8
 
 40 implementation and support PRs merged through 9d05bb8. See the [review ledger](changes/105.md) for exact head and merge commits, quality flags, holds and verification. The offline wire boundary, SQLite journal, fixture workspace, connector and policy helpers are integrated. The PostgreSQL ledger remains disposable. No live deployment, payment authority, native enablement or production model integration.
 
