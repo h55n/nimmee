@@ -1,0 +1,39 @@
+name: Web browser
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/web-browser.yml'
+      - 'tools/journal-browser/**'
+      - 'apps/web/**'
+      - 'docs/catalog.md'
+      - 'packages/ui/**'
+      - 'packages/connectors/catalog/**'
+      - 'package-lock.json'
+permissions:
+  contents: read
+jobs:
+  web:
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm ci --prefix tools/journal-browser --ignore-scripts --no-audit --no-fund
+      - name: Check reply blocks and catalog fallback
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PLAYWRIGHT_MODULE="file://$PWD/tools/journal-browser/node_modules/playwright-core/index.mjs"
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          google-chrome --version
+
+          node --test apps/web/test/message-blocks.test.mjs packages/connectors/catalog/test/catalog-page.test.mjs
+          node apps/web/test/message-blocks-browser.mjs
+          node apps/web/test/catalog-browser.mjs
