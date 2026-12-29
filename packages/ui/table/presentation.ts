@@ -1,7 +1,3 @@
-/**
- * Data-only presentation helpers for already-authorized display cells (D-130).
- * No workbook parser, formula evaluation, clipboard I/O, or access decisions.
- */
 export const TABLE_LIMITS = Object.freeze({
   sheets: 16,
   rowsPerSheet: 5000,
@@ -29,7 +25,6 @@ const validatedSheets = new WeakSet<DisplaySheet>();
 const validatedWorkbooks = new WeakSet<DisplayWorkbook>();
 const loneSurrogate = /\p{Surrogate}/u;
 const idPattern = /^[A-Za-z0-9_-]{1,128}$/u;
-// Text may include tab and line breaks; other ASCII controls are not display cells.
 const otherAsciiControl = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u;
 
 function record(input: unknown, keys: readonly string[]): Record<string, unknown> {
@@ -49,7 +44,6 @@ function record(input: unknown, keys: readonly string[]): Record<string, unknown
 
 function array(input: unknown, max: number, minimum = 0): readonly unknown[] {
   if (!Array.isArray(input) || input.length < minimum || input.length > max) throw new RangeError("Invalid array dimensions");
-  // A sparse row must never turn into an implied empty cell.
   const result: unknown[] = [];
   for (let i = 0; i < input.length; i++) {
     const descriptor = Object.getOwnPropertyDescriptor(input, String(i));
@@ -70,7 +64,6 @@ function checkedCell(value: unknown): DisplayCell {
   return checkedText(value, TABLE_LIMITS.cellCharacters);
 }
 
-/** Copy and freeze plain data after validating dimensions and total text size. */
 export function validateDisplayWorkbook(input: unknown): DisplayWorkbook {
   const { sheets } = record(input, ["sheets"]);
   let cells = 0, characters = 0;
@@ -89,7 +82,6 @@ export function validateDisplayWorkbook(input: unknown): DisplayWorkbook {
     if (!name.trim()) throw new TypeError("Sheet title required");
     const headers = Object.freeze(array(columns, TABLE_LIMITS.columnsPerSheet, 1).map(column => count(checkedText(column, 256))));
     const rawRows = array(rows, TABLE_LIMITS.rowsPerSheet);
-    // Check dimensions before traversing potentially oversized data.
     cells += rawRows.length * headers.length;
     if (cells > TABLE_LIMITS.workbookCells) throw new RangeError("Workbook cell limit exceeded");
     const parsedRows = Object.freeze(rawRows.map(row => Object.freeze(array(row, headers.length, headers.length).map(cell => {
@@ -106,7 +98,6 @@ export function validateDisplayWorkbook(input: unknown): DisplayWorkbook {
   return workbook;
 }
 
-/** A sheet list is local presentation state. Unknown IDs do not silently select another sheet. */
 export function adjacentSheet(workbook: DisplayWorkbook, activeId: string, direction: "previous" | "next"): DisplaySheet {
   if (!validatedWorkbooks.has(workbook)) throw new TypeError("Validate display workbook first");
   if (direction !== "previous" && direction !== "next") throw new TypeError("Unsupported direction");
@@ -145,7 +136,6 @@ export function formatA1(point: Position): string {
   return columnLabel(column) + String(boundedInteger(row, TABLE_LIMITS.rowsPerSheet) + 1);
 }
 
-/** Row numbers in A1 start at 1 and column labels are ASCII letters. No sheet references or formulas. */
 export function parseA1(sheet: DisplaySheet, text: string): Position {
   if (typeof text !== "string" || text.length > 12) throw new TypeError("Invalid A1 cell");
   const match = /^([A-Za-z]{1,3})([1-9][0-9]{0,4})$/u.exec(text);
@@ -178,7 +168,6 @@ export function selectedRange(sheet: DisplaySheet, selection: Selection): Range 
 
 export type Move = "up" | "down" | "left" | "right" | "home" | "end" | "first" | "last";
 
-/** Translate a movement action without binding keyboard or performing I/O. */
 export function moveSelection(sheet: DisplaySheet, selection: Selection, direction: Move, extend: boolean): Selection {
   if (typeof extend !== "boolean") throw new TypeError("Expected extend flag");
   const points = record(selection, ["anchor", "focus"]);
@@ -219,12 +208,10 @@ export type AccessibleTable = Readonly<{
   }>[];
 }>;
 
-/** Chart data or sheet selection becomes semantics for a renderer; never HTML. */
 export function accessibleTable(sheet: DisplaySheet, selection: Selection | null): AccessibleTable {
   assertSheet(sheet);
   if (selection === null && sheet.rows.length !== 0) throw new TypeError("A nonempty sheet requires a selection");
   const range = selection === null ? null : selectedRange(sheet, selection);
-  // The renderer controls visible range. Bound construction independently of workbook size.
   if (range && range.cells > TABLE_LIMITS.copyCells) throw new RangeError("Accessible table range too large");
   const firstColumn = range?.first.column ?? 0, lastColumn = range?.last.column ?? (sheet.columns.length - 1);
   const headers = sheet.columns.slice(firstColumn, lastColumn + 1).map((text, index) => {
@@ -253,14 +240,10 @@ export type CopyPreview = Readonly<{
   address?: string;
 }>;
 
-// Inspect both literal and normalized prefixes. A text cell may look like a formula
-// even after whitespace, control/format characters or quotes are stripped by a consumer.
-// Reject rather than trusting a consumer-specific apostrophe/CSV quoting rule.
 const formulaPrefix = /^[\p{White_Space}\p{Cf}"']*[=+\-@]/u;
 const copyControl = /[\p{Cc}\p{Cf}]/u;
 const allowedCellDelimiters = /[\t\n\r]/gu;
 
-/** Generate a bounded copy preview only. Never copies to any clipboard or runs a formula. */
 export function prepareTsv(sheet: DisplaySheet, selection: Selection): CopyPreview {
   const range = selectedRange(sheet, selection);
   if (range.cells > TABLE_LIMITS.copyCells) return { status: "blocked", reason: "selection-too-large" };
@@ -274,12 +257,7 @@ export function prepareTsv(sheet: DisplaySheet, selection: Selection): CopyPrevi
       const address = formatA1({ row, column });
       if (typeof value === "string") {
         if (formulaPrefix.test(value) || formulaPrefix.test(value.normalize("NFKC"))) return { status: "blocked", reason: "formula-like-text", address };
-        // Format controls and ambiguous control characters are not suitable for a clipboard export.
-        // Preserve visible Unicode/RTL text, but block embedded nonprinting controls.
         if (copyControl.test(value.replace(allowedCellDelimiters, ""))) return { status: "blocked", reason: "unsafe-control", address };
-        // Represent embedded cell/row delimiters visibly; no parser can split them into extra cells.
-        // Escape backslashes, quote delimiters and Unicode line/paragraph separators too.
-        // The UI must disclose escapedCells; this is a text preview, not a byte-for-byte workbook export.
         text = value.replaceAll("\\", "\\\\").replaceAll("\t", "\\t").replaceAll("\r", "\\r").replaceAll("\n", "\\n").replaceAll('"', "\\u0022").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
         if (text !== value) escapedCells++;
       }

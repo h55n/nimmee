@@ -1,5 +1,6 @@
 import type {Readable,Writable} from "node:stream";
 import {isAbsolute} from "node:path";
+import {types} from "node:util";
 
 export const MAX_FRAME_BYTES=262_144;
 const MAX_WIRE_BYTES=4*1024*1024, MAX_WIRE_MESSAGES=4096, MAX_PROMPT_BYTES=65_536, MAX_TEXT_BYTES=1_048_576;
@@ -22,6 +23,28 @@ const rpcId=(v:unknown):v is string|number=>token(v)||integer(v);
 const stop=(v:unknown):v is StopReason=>v==="end_turn"||v==="max_tokens"||v==="max_turn_requests"||v==="refusal"||v==="cancelled";
 const bytes=(v:string)=>Buffer.byteLength(v,"utf8");
 
+function snapshotOptions(input:unknown):Options{
+  try{
+    if(input===null||typeof input!=="object"||types.isProxy(input)||Array.isArray(input))
+      throw new AcpError("invalid_input");
+    const prototype=Object.getPrototypeOf(input);
+    if((prototype!==Object.prototype&&prototype!==null)||Reflect.ownKeys(input).length!==3)
+      throw new AcpError("invalid_input");
+    const data=(key:string):unknown=>{
+      const field=Object.getOwnPropertyDescriptor(input,key);
+      if(!field||field.enumerable!==true||!Object.hasOwn(field,"value"))
+        throw new AcpError("invalid_input");
+      return field.value;
+    };
+    const cwd=data("cwd"),requestTimeoutMs=data("requestTimeoutMs"),cancelTimeoutMs=data("cancelTimeoutMs");
+    if(typeof cwd!=="string"||cwd.length===0||cwd.length>4096||/[\u0000-\u001f\u007f\uD800-\uDFFF]/u.test(cwd)||!isAbsolute(cwd)||
+      !integer(requestTimeoutMs)||requestTimeoutMs<1||requestTimeoutMs>120_000||
+      !integer(cancelTimeoutMs)||cancelTimeoutMs<1||cancelTimeoutMs>5_000)
+      throw new AcpError("invalid_input");
+    return Object.freeze({cwd,requestTimeoutMs,cancelTimeoutMs});
+  }catch{throw new AcpError("invalid_input");}
+}
+
 export class AcpTextClient {
   readonly #fromAgent:Readable;
   readonly #toAgent:Writable;
@@ -31,13 +54,11 @@ export class AcpTextClient {
   #phase:Phase="fresh";#failure:AcpError|null=null;#nextId=1;#pending:Pending|null=null;#session:string|null=null;
   #visibleBytes=0;#denied=0;#cancelRequested=false;#onDelta:((text:string)=>void)|null=null;
 
-  // The authenticated host already owns and isolates these binary streams. This adapter cannot
-  // launch, authorize, resume, or terminate a provider process; it only closes its connection.
+  // The authenticated host already owns and isolates these binary streams. ACP uses the child process's stdio. https://agentclientprotocol.com/protocol/v1/transports
+  // This adapter cannot launch, authorize, resume, or terminate a provider process; it only closes its connection. https://nodejs.org/api/child_process.html#subprocesskillsignal
   constructor(fromAgent:Readable,toAgent:Writable,options:Options){
-    if(!options||typeof options.cwd!=="string"||options.cwd.length===0||options.cwd.length>4096||/[\u0000-\u001f\u007f\uD800-\uDFFF]/u.test(options.cwd)||!isAbsolute(options.cwd)||!integer(options.requestTimeoutMs)||options.requestTimeoutMs<1||
-      options.requestTimeoutMs>120_000||!integer(options.cancelTimeoutMs)||options.cancelTimeoutMs<1||options.cancelTimeoutMs>5_000)
-      throw new AcpError("invalid_input");
-    this.#fromAgent=fromAgent;this.#toAgent=toAgent;this.#options={...options};
+    const checked=snapshotOptions(options);
+    this.#fromAgent=fromAgent;this.#toAgent=toAgent;this.#options=checked;
     fromAgent.on("data",this.#data);
     fromAgent.on("end",this.#end);fromAgent.on("close",this.#end);
     fromAgent.on("error",this.#end);toAgent.on("error",this.#end);toAgent.on("close",this.#end);
@@ -116,7 +137,7 @@ export class AcpTextClient {
         if(value.method==="session/request_permission"&&this.#phase==="prompting"&&plain(value.params)&&value.params.sessionId===this.#session){
           if(this.#send({jsonrpc:"2.0",id:value.id,result:{outcome:{outcome:"cancelled"}}}))this.cancel();
         }else if(this.#send({jsonrpc:"2.0",id:value.id,error:{code:-32601,message:"Method not available"}})){
-          // Never forward an agent-origin request to a local tool or grant policy.
+          // Never forward an agent-origin request to a local tool or grant policy. ACP permissions require a separate decision. https://agentclientprotocol.com/protocol/v1/prompt-turn
           if(this.#phase==="prompting")this.cancel();
         }
         return;
@@ -145,7 +166,7 @@ export class AcpTextClient {
       if(cancelled){this.#phase="finished";active.resolve({stopReason:"cancelled"});return;}
       this.#fault("provider_error");active.reject(new AcpError("provider_error",active.method==="session/prompt"));return;
     }
-    // Complete the phase synchronously before any following frame can be interpreted.
+    // Complete the phase synchronously before any following frame can be interpreted. Node invokes listeners synchronously. https://nodejs.org/api/events.html#asynchronous-vs-synchronous
     if(active.method==="session/prompt")this.#phase="finished";
     active.resolve(value.result);
   }
