@@ -13,8 +13,9 @@ const leaseMs = 30_000;
 const max = Number.MAX_SAFE_INTEGER;
 const id = (x: unknown): x is string => typeof x === "string" && x.length>0 && x.length<=96 && !/[^A-Za-z0-9_-]/.test(x);
 const integer = (x:unknown): x is number => typeof x==="number" && Number.isSafeInteger(x) && x>=0;
+class LeaseDecisionError extends Error {}
 function need(ok: unknown, reason: string): asserts ok {
-  if (!ok) throw new Error(reason);
+  if (!ok) throw new LeaseDecisionError(reason);
 }
 function validScope(s:Scope) { need(s && id(s.workspace) && integer(s.epoch) && s.epoch>0,"invalid_scope"); }
 function validExecutor(e:Executor) {
@@ -84,7 +85,26 @@ export class LeaseAuthority {
   #tx<T>(fn:()=>T):T {
     this.#db.exec("BEGIN IMMEDIATE");
     try {const r=fn();this.#db.exec("COMMIT");return r}
-    catch(e){this.#db.exec("ROLLBACK");throw e}
+    catch(e){if(this.#db.isTransaction)this.#db.exec("ROLLBACK");throw e}
+  }
+  #timedTx<T>(fn:(now:number)=>T,check?:()=>void):T {
+    const outcome=this.#tx(()=>{
+      check?.();
+      const now=this.#time();
+      this.#db.exec("SAVEPOINT lease_operation");
+      let value:T;
+      try {value=fn(now)}
+      catch(error){
+        if(!(error instanceof LeaseDecisionError)||!this.#db.isTransaction)throw error;
+        this.#db.exec("ROLLBACK TO SAVEPOINT lease_operation");
+        this.#db.exec("RELEASE SAVEPOINT lease_operation");
+        return {ok:false,error} as const;
+      }
+      this.#db.exec("RELEASE SAVEPOINT lease_operation");
+      return {ok:true,value} as const;
+    });
+    if(!outcome.ok)throw outcome.error;
+    return outcome.value;
   }
   #time():number {
     const x=this.#now();
@@ -110,7 +130,7 @@ export class LeaseAuthority {
     need(row,"unavailable");return row as StepRow;
   }
   #lease(r:StepRow,e:Executor):Lease {
-    need(r.expires!==null,"lease_missing");
+    if(r.expires===null)throw new Error("lease_missing");
     return {executor:{...e,scope:{...e.scope}},run:r.run,step:r.step,dispatch:r.dispatch,generation:r.generation,expires:r.expires};
   }
   #checkLease(l:Lease,now:number):StepRow {
@@ -133,7 +153,7 @@ export class LeaseAuthority {
   }
   advanceEpoch(previous:Scope,next:number) {
     need(integer(next)&&next>previous.epoch,"invalid_epoch");
-    this.#tx(()=>{this.#scope(previous);this.#time();this.#db.prepare("UPDATE workspace SET epoch=? WHERE id=?").run(next,previous.workspace)});
+    this.#timedTx(()=>{this.#db.prepare("UPDATE workspace SET epoch=? WHERE id=?").run(next,previous.workspace)},()=>this.#scope(previous));
   }
   registerExecutor(e:Executor) {
     validExecutor(e);this.#tx(()=>{
@@ -143,12 +163,11 @@ export class LeaseAuthority {
     });
   }
   revoke(e:Executor) {
-    this.#tx(()=>{this.#executor(e);this.#time();this.#db.prepare("UPDATE executor SET active=0 WHERE workspace=? AND epoch=? AND id=?")
-      .run(e.scope.workspace,e.scope.epoch,e.id)});
+    this.#timedTx(()=>{this.#db.prepare("UPDATE executor SET active=0 WHERE workspace=? AND epoch=? AND id=?")
+      .run(e.scope.workspace,e.scope.epoch,e.id)},()=>this.#executor(e));
   }
   queue(s:Step) {
-    validStep(s);this.#tx(()=>{
-      this.#scope(s.scope);const now=this.#time();
+    validStep(s);this.#timedTx(now=>{
       const old=this.#db.prepare("SELECT host,dispatch,deadline FROM step WHERE workspace=? AND epoch=? AND run=? AND step=?")
         .get(s.scope.workspace,s.scope.epoch,s.run,s.step);
       if(old){
@@ -160,7 +179,7 @@ export class LeaseAuthority {
       this.#db.prepare("INSERT INTO step VALUES(?,?,?,?,?,?,?,'queued',0,NULL,NULL,NULL,0,NULL)")
         .run(s.scope.workspace,s.scope.epoch,s.run,s.step,s.host,s.dispatch,s.deadline);
       this.#wake({workspace:s.scope.workspace,epoch:s.scope.epoch,run:s.run,step:s.step},s.dispatch,0,"claim");
-    });
+    },()=>this.#scope(s.scope));
   }
   wakes(s:Scope):Wake[] {
     return this.#tx(()=>{
@@ -170,9 +189,8 @@ export class LeaseAuthority {
     });
   }
   claim(e:Executor,run:string,step:string,dispatch:string):Lease {
-    return this.#tx(()=>{
-      this.#executor(e);need(id(dispatch),"invalid_dispatch");
-      const now=this.#time(),r=this.#row(e.scope,run,step);
+    return this.#timedTx(now=>{
+      const r=this.#row(e.scope,run,step);
       need(r.host===e.host&&r.dispatch===dispatch&&now<r.deadline,"unavailable");
       if(r.state==="running"&&r.owner===e.id&&r.capability===e.capability&&r.expires!==null&&now<r.expires&&!r.uncertain)
         return this.#lease(r,e);
@@ -185,13 +203,13 @@ export class LeaseAuthority {
         .run(generation,e.id,e.capability,expiry,r.workspace,r.epoch,run,step);
       const receipt=this.#db.prepare("UPDATE outbox SET consumed=1 WHERE workspace=? AND epoch=? AND dispatch=? AND kind='claim' AND consumed=0")
         .run(r.workspace,r.epoch,dispatch);
-      need(receipt.changes===1,"missing_wake");
+      if(receipt.changes!==1)throw new Error("missing_wake");
       return this.#lease({...r,generation,expires:expiry},e);
-    });
+    },()=>{this.#executor(e);need(id(dispatch),"invalid_dispatch")});
   }
   heartbeat(l:Lease):Lease {
-    return this.#tx(()=>{
-      const now=this.#time(),r=this.#checkLease(l,now);
+    return this.#timedTx(now=>{
+      const r=this.#checkLease(l,now);
       need(!r.uncertain,"reconciliation_required");
       const expires=Math.min(now+leaseMs,r.deadline);
       this.#db.prepare("UPDATE step SET expires=? WHERE workspace=? AND epoch=? AND run=? AND step=?")
@@ -200,17 +218,16 @@ export class LeaseAuthority {
     });
   }
   markUncertain(l:Lease) {
-    this.#tx(()=>{
-      const r=this.#checkLease(l,this.#time());
+    this.#timedTx(now=>{
+      const r=this.#checkLease(l,now);
       this.#db.prepare("UPDATE step SET uncertain=1 WHERE workspace=? AND epoch=? AND run=? AND step=?")
         .run(r.workspace,r.epoch,r.run,r.step);
     });
   }
   complete(l:Lease,checkpoint:string) {
     validLease(l);need(id(checkpoint),"invalid_checkpoint");
-    return this.#tx(()=>{
-      this.#executor(l.executor);
-      const now=this.#time(),r=this.#row(l.executor.scope,l.run,l.step);
+    return this.#timedTx(now=>{
+      const r=this.#row(l.executor.scope,l.run,l.step);
       if(r.state==="complete"){
         need(r.owner===l.executor.id&&r.host===l.executor.host&&r.capability===l.executor.capability&&r.dispatch===l.dispatch&&
           r.generation===l.generation&&r.checkpoint===checkpoint,"key_reused");return {replay:true};
@@ -220,12 +237,12 @@ export class LeaseAuthority {
         .run(checkpoint,r.workspace,r.epoch,r.run,r.step);
       this.#wake(r,r.dispatch,r.generation,"checkpoint");
       return {replay:false};
-    });
+    },()=>this.#executor(l.executor));
   }
   recover(s:Scope,run:string,step:string,nextDispatch:string):"queued"|"reconcile"|"expired" {
     need(id(nextDispatch),"invalid_dispatch");
-    return this.#tx(()=>{
-      const now=this.#time(),r=this.#row(s,run,step);
+    return this.#timedTx(now=>{
+      const r=this.#row(s,run,step);
       if(r.state==="queued"&&now>=r.deadline){
         this.#db.prepare("UPDATE step SET state='expired' WHERE workspace=? AND epoch=? AND run=? AND step=?")
           .run(r.workspace,r.epoch,r.run,r.step);

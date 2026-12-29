@@ -177,3 +177,77 @@ test("claim and checkpoint survive deliberate subprocess death before response d
     assert.equal(c.authority.wakes(scope).length,1);
   }finally{c.db.close();}
 });
+function leaseBusinessRows(db:DatabaseSync) {
+  return {
+    workspaces:db.prepare("SELECT * FROM workspace ORDER BY rowid").all(),
+    executors:db.prepare("SELECT * FROM executor ORDER BY rowid").all(),
+    steps:db.prepare("SELECT * FROM step ORDER BY rowid").all(),
+    outbox:db.prepare("SELECT * FROM outbox ORDER BY rowid").all(),
+  };
+}
+const expiryDenials:readonly {name:string;reason:RegExp;reject:(a:LeaseAuthority,l:Lease)=>unknown}[]=[
+  {name:"heartbeat",reason:/stale_lease/,reject:(a,l)=>a.heartbeat(l)},
+  {name:"claim",reason:/not_claimable/,reject:(a,l)=>a.claim(l.executor,l.run,l.step,l.dispatch)},
+  {name:"markUncertain",reason:/stale_lease/,reject:(a,l)=>a.markUncertain(l)},
+  {name:"complete",reason:/stale_lease/,reject:(a,l)=>a.complete(l,"expired-checkpoint")},
+  {name:"recover",reason:/dispatch_reused/,reject:(a,l)=>a.recover(scope,l.run,l.step,l.dispatch)},
+  {name:"queue",reason:/deadline/,reject:(a,l)=>a.queue({...step,run:"expired-new-run",dispatch:"expired-new-dispatch",deadline:l.expires})},
+];
+for(const denial of expiryDenials) {
+  test(`${denial.name} rejection persists the clock without business writes across reopen`,t=>{
+    const {a,db,path,clock}=fixture(t);
+    const original=a.claim(e1,step.run,step.step,step.dispatch);
+    clock(10_000);
+    const lease=a.heartbeat(original);
+    assert.equal(lease.expires,40_000);
+    const before=leaseBusinessRows(db);
+    clock(lease.expires);
+    assert.throws(()=>denial.reject(a,lease),denial.reason);
+    assert.deepEqual(leaseBusinessRows(db),before);
+    db.close();
+    let now=lease.expires-1;
+    const resumed=connect(path,()=>now);
+    try {
+      const b=resumed.authority;
+      assert.throws(()=>b.heartbeat(lease),/clock_regression/);
+      assert.equal(resumed.db.prepare("SELECT ms FROM clock WHERE singleton=1").get()?.ms,lease.expires);
+      assert.deepEqual(leaseBusinessRows(resumed.db),before);
+      for(const invalid of [-1,1.5,Number.NaN,Number.MAX_SAFE_INTEGER]) {
+        now=invalid;
+        assert.throws(()=>b.heartbeat(lease),/invalid_clock/);
+        assert.equal(resumed.db.prepare("SELECT ms FROM clock WHERE singleton=1").get()?.ms,lease.expires);
+        assert.deepEqual(leaseBusinessRows(resumed.db),before);
+      }
+      now=lease.expires;
+      assert.throws(()=>b.heartbeat(lease),/stale_lease/);
+      assert.equal(b.recover(scope,lease.run,lease.step,"after-expiry"),"queued");
+      const fresh=b.claim(e2,lease.run,lease.step,"after-expiry");
+      assert.equal(fresh.generation,lease.generation+1);
+      assert.throws(()=>b.heartbeat(lease),/stale_lease/);
+    }finally{resumed.db.close()}
+  });
+}
+test("storage refusal rolls back both the business operation and clock observation",t=>{
+  const {a,db,path,clock}=fixture(t);
+  const lease=a.claim(e1,step.run,step.step,step.dispatch);
+  const before=leaseBusinessRows(db);
+  const floor=db.prepare("SELECT ms FROM clock WHERE singleton=1").get()?.ms;
+  const observed=1000;
+  clock(observed);
+  db.exec("CREATE TRIGGER fail_storage_checkpoint BEFORE INSERT ON outbox WHEN NEW.kind='checkpoint' BEGIN SELECT RAISE(ABORT,'fixture_storage_refusal'); END;");
+  assert.throws(()=>a.complete(lease,"checkpoint"),/fixture_storage_refusal/);
+  assert.equal(db.isTransaction,false);
+  assert.deepEqual(leaseBusinessRows(db),before);
+  assert.equal(db.prepare("SELECT ms FROM clock WHERE singleton=1").get()?.ms,floor);
+  db.exec("DROP TRIGGER fail_storage_checkpoint");
+  db.close();
+  const resumed=connect(path,()=>observed);
+  try {
+    assert.deepEqual(leaseBusinessRows(resumed.db),before);
+    assert.equal(resumed.db.prepare("SELECT ms FROM clock WHERE singleton=1").get()?.ms,floor);
+    assert.deepEqual(resumed.authority.complete(lease,"checkpoint"),{replay:false});
+    assert.equal(resumed.db.prepare("SELECT ms FROM clock WHERE singleton=1").get()?.ms,observed);
+    assert.deepEqual(resumed.authority.complete(lease,"checkpoint"),{replay:true});
+    assert.equal(resumed.authority.wakes(scope).length,1);
+  }finally{resumed.db.close()}
+});
