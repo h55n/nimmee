@@ -27,3 +27,13 @@ The authenticated backend must first validate workspace membership and spending 
 IDs use bytewise equality and accept 1–256 UTF-8 Unicode code points excluding C0 and DEL, without normalization. The SQL requires a UTF-8 database; full tuples are retained and checked even when a compact index key is used. All amounts use exact nonnegative integer units. JSON results express them as decimal strings; they are not floats or a new public wire schema. Week windows start Monday at UTC midnight. Month windows are supplied by a trusted entitlement source and may reflect a subscription's billing period.
 
 On SQLSTATE 40001 retry the **entire database transaction**, bounded, with the same command and logical IDs. Never re-execute an external provider effect because a transaction must retry or a receipt is missing. The outbox is only an atomic signal, not a provider dispatcher. No consumer, entitlement importer, price calculator, pricing activation, plan migration, or public API is included. Do not apply this draft to an existing database. Migration, production privileges, operational controls, performance, and contracts are separate review gates.
+
+## Disposable synthetic execution
+
+The test combines reserve with outbox polling, take_synthetic, a fixed child-process
+workload and reconcile_bound. Only act after a successful commit. Never reissue a
+job after a connection error. Unknown holds wait for the separate receipt verifier.
+cancel_pending applies only to synthetic held jobs, never to unknown outcomes.
+The receipt file models independent evidence in the disposable harness only.
+No live scheduler, service credentials, real provider or production grants are configured.
+Use reconcile_next in a fresh serializable transaction per item after restart. It skips unresolved holds without verified evidence. Retry a serialization failure only as a new database transaction. Never perform an external effect during reconciliation.
