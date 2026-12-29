@@ -96,7 +96,9 @@ try{
   await refresh.click();await historyCount(22);const first=created.slice().reverse().slice(0,20),last=created.slice().reverse().slice(20);
   assert.deepEqual(await ids(),first);assert.match(await history.locator('.history-agent').innerText(),/Current fixture agent/);
   assert.match(await history.locator('.history-agent').innerText(),/Device journal/);
-  assert.match(await history.locator('.history-time-zone').innerText(),/Asia\/Kolkata/);
+  const browserZone=await page.evaluate(()=>new Intl.DateTimeFormat().resolvedOptions().timeZone);
+  assert.ok(['Asia/Kolkata','Asia/Calcutta'].includes(browserZone),'Requested Asia/Kolkata must resolve to an equivalent IANA zone');
+  assert.equal(await history.locator('.history-time-zone').innerText(),'Times shown in your browser time zone: '+browserZone);
   assert.equal(await rows.locator('.history-run-id').first().isVisible(),false);
   assert.ok(!(await history.innerText()).includes(first[0]));
   assert.deepEqual(await rows.locator('.history-row-ordinal').allTextContents(),first.map((_,i)=>'Run '+(i+1)+' on this page'));
