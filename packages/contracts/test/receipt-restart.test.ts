@@ -1,4 +1,3 @@
-// Contract-level integration witness, not the application journal or a live provider.
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
