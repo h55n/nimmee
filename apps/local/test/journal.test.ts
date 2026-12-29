@@ -49,7 +49,7 @@ test('durable accept, ephemeral stream, restart, single effect, ordered replay',
         assert.equal(finished.state, 'succeeded');
         assert.ok(finished.receipt);
         assert.equal(finished.approval?.status, 'consumed');
-        assert.deepEqual(approve(j, waiting), approved); // replay precedes stale version
+        assert.deepEqual(approve(j, waiting), approved);
         assert.deepEqual(j.create('c1', 'request', body()), created);
         assert.deepEqual(j.advance(created.id, p), finished);
         assert.equal(p.countNotes(), 1);

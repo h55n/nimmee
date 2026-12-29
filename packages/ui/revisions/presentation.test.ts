@@ -96,7 +96,6 @@ test("empty, same text and terminating newline changes are not confused", () => 
 test("deterministic exact reconstructions and optimal edit counts across all short binary line sequences", () => {
   const sequences = ["", ...Array.from({ length: 4 }, (_, i) => Array.from({ length: 2 ** (i + 1) }, (_, n) => Array.from({ length: i + 1 }, (_, bit) => ((n >> bit) & 1) ? "B\n" : "A\n").join(""))).flat()];
   function editDistance(a: string[], b: string[]): number {
-    // Separate insertion/deletion oracle; replacements cost one deletion and one insertion.
     const previous = Array.from({ length: b.length + 1 }, (_, i) => i);
     for (let i = 1; i <= a.length; i++) {
       const current = [i];
