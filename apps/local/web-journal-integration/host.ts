@@ -82,10 +82,29 @@ export function createFixtureHost(directory:string,tokens:readonly [string,strin
       try{return result(s.journal.advance(id.read(runId),s.provider));}finally{crashTenant=null;}
     },
     evidence(tenant:Tenant,runId:string):FixtureEvidence{
-      const s=trusted(tenant);s.journal.get(id.read(runId));
-      const queued=s.journal.events('0',256).filter(e=>e.type==='run.queued'&&e.aggregate.id===runId).map(e=>parseVersioned(v1.event,e));
-      if(queued.some(e=>e.workspaceId!==s.scope.workspace||e.data.conversationId!==s.scope.thread||e.data.agentId!==s.agent||e.data.taskId!==runId))return refused();
-      return Object.freeze({providerCount:s.provider.countNotes(),queued:Object.freeze(queued)});
+      const s=trusted(tenant),selectedId=id.read(runId),before=s.journal.get(selectedId);
+      const queued:Event[]=[],seen=new Set<string>(),pageSize=256,pageLimit=4;
+      let cursor='0',complete=false;
+      for(let pageNo=0;pageNo<pageLimit;pageNo++){
+        const page=s.journal.events(cursor,pageSize);
+        if(page.length>pageSize)return refused();
+        for(const row of page){
+          const seq=ordinal.read(row.seq),numeric=Number(seq);
+          if(!Number.isSafeInteger(numeric)||numeric<=Number(cursor))return refused();
+          cursor=seq;
+          if(row.type!=='run.queued'||row.aggregate.id!==selectedId)continue;
+          const event=parseVersioned(v1.event,row);
+          if(event.workspaceId!==s.scope.workspace||event.data.conversationId!==s.scope.thread||
+            event.data.agentId!==s.agent||event.data.taskId!==selectedId||event.traceId!==selectedId||seen.has(event.id))return refused();
+          seen.add(event.id);queued.push(event);
+        }
+        if(page.length<pageSize){complete=true;break;}
+      }
+      if(!complete&&s.journal.events(cursor,1).length!==0)return refused();
+      if(!queued.length)return refused();
+      const providerCount=s.provider.countNotes();
+      if(JSON.stringify(s.journal.get(selectedId))!==JSON.stringify(before))return refused();
+      return Object.freeze({providerCount,queued:Object.freeze(queued)});
     },close,
   };
 }
