@@ -23,12 +23,13 @@ const scopeOf = (thread: Room): ThreadScope => ({
 const model = createTranscriptSearch(async (scope, older) => {
   await new Promise<void>(resolve => setTimeout(resolve, 40));
   if (scope.thread === "design" && older === "earlier") return {
-    scope, older: null, messages: [{ id: "design0", text: "Older Café idea: keep the route simple." }],
+    scope, older: null, messages: [{ id: "design-greek-old", text: "📜 ος." }, { id: "design0", text: "Older Café idea: keep the route simple." }],
   };
   if (scope.thread === "design" && older === null) return {
     scope, older: "earlier", messages: [
       { id: "design1", text: "Review the café layout tomorrow." },
       { id: "design2", text: "Use Café accents. Read <literal> as text." },
+      { id: "design-greek", text: "🔎 ΟΣ / ος / οσ." },
     ],
   };
   if (scope.thread === "review" && older === null) return {

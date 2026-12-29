@@ -240,3 +240,38 @@ test("subscriber can disconnect before a request starts", async () => {
   assert.equal(calls, 0);
   assert.equal(search.view().status, "offline");
 });
+
+test("Greek sigma variants share literal case-insensitive matches and original UTF-16 ranges", async () => {
+  const text = "🔎 ΟΣ / ος / οσ. Σ, σ, ς. CAFÉ Café .*";
+  const search = createTranscriptSearch(async scope => page(scope, null, entry("greek", text)));
+  await search.connect(room);
+  const range = (word: string) => ({ messageId:"greek", start:text.indexOf(word), end:text.indexOf(word)+word.length });
+  const expectedWords = ["ΟΣ", "ος", "οσ"].map(range);
+  const expectedSigma = [...text.matchAll(/[Σσς]/gu)].map(m => ({messageId:"greek",start:m.index!,end:m.index!+m[0].length}));
+  const observations = ["ΟΣ", "ος", "οσ", "Σ", "σ", "ς"].map(query => {
+    assert.equal(search.setQuery(query), true);assert.equal(search.view().query, query);
+    return search.view().matches;
+  });
+  assert.deepEqual(observations, [expectedWords,expectedWords,expectedWords,expectedSigma,expectedSigma,expectedSigma]);
+  assert.equal(search.view().completeHistory,true);
+  search.setQuery("ΣΣ");assert.deepEqual(search.view().matches,[]);
+  search.setQuery("café");assert.deepEqual(search.view().matches.map(m=>text.slice(m.start,m.end)),["CAFÉ","Café"]);
+  search.setQuery(".*");assert.deepEqual(search.view().matches,[range(".*")]);
+});
+
+test("older Greek case matches preserve selected exact source range and history completeness", async () => {
+  const newer="🔎 οσ / ΟΣ", olderText="📜 ος";
+  const requests:Array<[ThreadScope,string|null]>=[];
+  const search=createTranscriptSearch(async (scope,cursor)=>{
+    requests.push([scope,cursor]);return cursor===null?page(scope,"older",entry("new",newer)):page(scope,null,entry("old",olderText));
+  });
+  await search.connect(room);search.setQuery("ΟΣ");
+  assert.equal(search.view().completeHistory,false);
+  const selected=search.move(1);assert.deepEqual(selected,{messageId:"new",start:newer.indexOf("ΟΣ"),end:newer.indexOf("ΟΣ")+2});
+  await search.loadOlder();
+  assert.deepEqual(search.view().matches,[{messageId:"old",start:olderText.indexOf("ος"),end:olderText.indexOf("ος")+2},{messageId:"new",start:newer.indexOf("οσ"),end:newer.indexOf("οσ")+2},selected]);
+  assert.equal(search.view().selectedIndex,2);assert.equal(search.view().completeHistory,true);
+  assert.deepEqual(search.view().matches[search.view().selectedIndex],selected);
+  assert.deepEqual(requests,[[room,null],[room,"older"]]);
+  await search.connect(third);assert.equal(search.view().query,"");assert.deepEqual(search.view().matches,[]);
+});
