@@ -1,3 +1,4 @@
+import {planCloudAttempt} from '../cloud-admission/plan.ts';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {writeFileSync} from 'node:fs';
@@ -43,8 +44,20 @@ const ports:Scheduler={
 };
 
 if (process.argv[2]==='deliver') {
+  const f=fixture();
+  const estimate=planCloudAttempt(command,f.usage,f.request,f.registry,now);
+  assert.equal(estimate.kind,'estimate');
+  const submit=(p:unknown,instant:string)=>sql('schedule_synthetic('+json(command)+','+json(p)+',1,'+instant+')');
+  assert.throws(()=>submit(estimate,at+" + interval '20 seconds'"),/scheduler_scope/);
+  assert.throws(()=>submit({...estimate,workspace:'other'},at),/scheduler_scope/);
+  assert.throws(()=>submit({...estimate,binding:{...estimate.binding,account:'other'}},at),/scheduler_scope/);
+  assert.throws(()=>submit({...estimate,includedMicroUsd:10,prepaidMicroUsd:2},at),/scheduler_funding_changed/);
+  assert.equal(sql("count(*) FROM usage_hold"),0);
+  assert.equal(sql("count(*) FROM dispatch_outbox"),0);
+  assert.equal(sql("included_held FROM allowance WHERE id='w2'"),0);
   assert.equal(await runScheduled(command,ports),'awaiting_receipt');
   assert.equal(await runScheduled(command,ports),'unknown');
+  assert.deepEqual(submit(estimate,at+" + interval '1 day'"),{dispatch:false,state:'unknown'});
   await assert.rejects(runScheduled({...command,attempt:2},ports),/scheduler_conflict/);
   await assert.rejects(runScheduled({...command,intentDigest:'b'.repeat(64)},ports),/scheduler_conflict/);
   const second={...command,run:'second',hold:'next'};
