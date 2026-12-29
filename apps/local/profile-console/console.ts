@@ -110,7 +110,14 @@ export async function runConsole(home:string,io:Terminal) {
       for (;;) {
         const input:Request=existing?{kind:'edit',id:existing.id,expected:existing.revision,profile:draft}:
           {kind:'create',profile:draft};
-        const review=service.preview(owner,input);
+        let review;
+        try {
+          review=service.preview(owner,input);
+        } catch (error) {
+          if (!(error instanceof Error) || error.message!=='stale_revision') throw error;
+          io.print('Profile changed elsewhere. Reopen it before editing.');
+          break;
+        }
         io.print(existing?'Review changes to revision '+existing.revision:'Review new agent');
         show(io,review.profile);
         const choice=await io.ask('Change field 1–7 / save / cancel > ');

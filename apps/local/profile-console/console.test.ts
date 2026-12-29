@@ -94,3 +94,20 @@ test('bounded navigation, literal terminal text and separate local homes',async(
   assert.match(await run(home(),['view']),/No saved profiles/);
   assert.deepEqual(counts(root),[13,13,13]);
 });
+test('a revision change before the next preview returns to the menu',async()=>{
+  const root=home();
+  await run(root,seed);
+  const answers=['edit','1','1','Older','view','1','quit'];
+  const output:string[]=[];
+  await runConsole(root,{
+    print:text=>output.push(text),
+    async ask(){
+      const answer=answers.shift();
+      assert.ok(answer);
+      if(answer==='Older') await run(root,['edit','1','1','Newer','save','confirm']);
+      return answer;
+    }
+  });
+  assert.match(output.join(' '),/changed elsewhere.*Newer/);
+  assert.deepEqual(counts(root),[1,2,2]);
+});
