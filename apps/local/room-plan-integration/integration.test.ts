@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {test,type TestContext} from 'node:test';
 import {createFixture,owner,roomId,messageId,agents} from './fixture.ts';
+import {startFixture} from './server.ts';
+import type {Broker} from '../room-routing/index.ts';
 import {BODY_LIMIT,RESPONSE_LIMIT,parseState,parsePlan,parseResult,type State,type Plan} from './shape.ts';
 async function running(t:TestContext){const fixture=createFixture();let host=await fixture.start();t.after(async()=>{await host.close();});return {fixture,get host(){return host;},async restart(){const {port,session}=host;await host.close();host=await fixture.start(port,session);},request(method='GET',body?:string,headers:Record<string,string>={}){return fetch(host.url+'/fixture/plan',{method,...(body===undefined?{}:{body}),headers:{'x-nimmee-fixture-session':host.session,...(method==='POST'?{Origin:host.url,'Content-Type':'application/json'}:{}),...headers}});}};}
 type Running=Awaited<ReturnType<typeof running>>;type Evidence=ReturnType<Running['fixture']['evidence']>;
@@ -49,4 +51,43 @@ test('admitted session, bounded input and no client role/room/agent/classifier o
 test('portable exact plan projection refuses raw identifiers and malformed recipient/reason combinations',()=>{
   const observationId='00000000-0000-4000-8000-000000000001',valid={observationId,mode:'lead',kind:'current',revision:1,decision:{kind:'assigned',method:'lead',reason:'configured-lead',owner:'Agent A',recipients:['Agent A']}};
   assert.deepEqual(parseState(valid),valid);assert.throws(()=>parseState({...valid,roomId:'private'}));assert.throws(()=>parseState({...valid,kind:'stale'}));assert.throws(()=>parseState({...valid,decision:{...valid.decision,reason:'low-confidence'}}));assert.throws(()=>parseState({...valid,decision:{...valid.decision,owner:'Agent B'}}));assert.throws(()=>parseState({...valid,decision:{...valid.decision,recipients:['Agent A','Agent A']}}));assert.throws(()=>parsePlan({observationId,expectedRevision:null,key:'ok',roomId:'private'}));
+});
+
+test('inner inspect must use the same current accepted capture before releasing a saved responder',async t=>{
+  const fixture=createFixture(),native=fixture.open();
+  try{
+    const created=native.plan(owner,{roomId,messageId,expectedRevision:null,key:'inspect-fence-seed'});
+    assert.equal(created.continuation,'created');assert.equal(created.revision,1);
+    assert.equal(created.decision.kind,'assigned');
+    if(created.decision.kind!=='assigned')throw new Error('Expected initial responder');
+    assert.deepEqual(created.decision.recipients,[agents.a]);
+  }finally{native.close();}
+  const obsolete=fixture.broker.accepted(owner,roomId,messageId,'inspect');assert.ok(obsolete);
+  fixture.change({leadId:agents.b,roster:obsolete.roster.map(candidate=>candidate.id===agents.a?{...candidate,allowed:false}:candidate)});
+  const current=fixture.broker.accepted(owner,roomId,messageId,'inspect');assert.ok(current);
+  assert.notEqual(current.routingRevision,obsolete.routingRevision);
+  assert.equal(current.roster.find(candidate=>candidate.id===agents.a)?.allowed,false);
+  const stored=fixture.evidence();
+  let inspectCalls=0,inject=true;
+  const broker:Broker={accepted(s,r,m,operation){
+    const visible=fixture.broker.accepted(s,r,m,operation);
+    if(!visible)return null;
+    if(operation==='inspect'&&inject&&++inspectCalls===3)return obsolete;
+    return visible;
+  }};
+  const labels=new Map<string,string>([[agents.a,'Agent A'],[agents.b,'Agent B'],[agents.c,'Agent <C>']]);
+  const host=await startFixture({path:fixture.path,scope:owner,roomId,messageId,broker,labelFor:id=>labels.get(id)});
+  t.after(async()=>{await host.close();});
+  const request=(method='GET',body?:string)=>fetch(host.url+'/fixture/plan',{method,headers:{'x-nimmee-fixture-session':host.session,...(method==='POST'?{Origin:host.url,'Content-Type':'application/json'}:{})},...(body===undefined?{}:{body})});
+  const denied=await request(),body=await denied.text();
+  assert.deepEqual(fixture.evidence(),stored);
+  assert.deepEqual({status:denied.status,obsoleteLabelVisible:body.includes('Agent A')},{status:403,obsoleteLabelVisible:false},'Current outer capture disagreed with inner native inspect; no previous responder may be projected');
+  assert.deepEqual(JSON.parse(body),{code:'unavailable'});assert.equal(inspectCalls,3);
+  inject=false;
+  const stable=await request();assert.equal(stable.status,200);const stableBody=await stable.text();assert.doesNotMatch(stableBody,/Agent A|private-agent-/u);
+  const stale=parseState(JSON.parse(stableBody));assert.deepEqual(semantic(stale),{mode:'lead',kind:'stale',revision:1,decision:null});assert.deepEqual(fixture.evidence(),stored);
+  const replanned=await request('POST',JSON.stringify(command(stale,'fresh-inspect-fence')));assert.equal(replanned.status,200);
+  const saved=parseResult(await replanned.json());assert.equal(saved.continuation,'created');assert.equal(saved.state.revision,2);
+  assert.deepEqual(saved.state.decision,{kind:'assigned',method:'lead',reason:'configured-lead',owner:'Agent B',recipients:['Agent B']});
+  const after=fixture.evidence();assert.equal(after.versions.length,2);assert.equal(after.receipts.length,2);assert.deepEqual(after.versions[0],stored.versions[0]);untouched(stored,after);
 });

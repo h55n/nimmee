@@ -18,13 +18,13 @@ const equal=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
 type Observation=Readonly<{facts:Capture;snapshot:Snapshot}>;
 export async function startFixture(options:Readonly<{path:string;scope:Scope;roomId:string;messageId:string;broker:Broker;labelFor:(agentId:string)=>string|undefined;port?:number;session?:string}>){
   const scope=parseScope(options.scope),roomId=id(options.roomId),messageId=id(options.messageId),session=token(options.session??randomUUID());const same=(s:Scope)=>s.workspaceId===scope.workspaceId&&s.hostId===scope.hostId&&s.actorId===scope.actorId&&s.authorizationRevision===scope.authorizationRevision&&s.policyRevision===scope.policyRevision;
-  let planFence:Capture|null=null;
-  const broker:Broker={accepted(s,r,m,operation){if(!same(s)||r!==roomId||m!==messageId)return null;const raw=options.broker.accepted(s,r,m,operation);if(operation==='plan'){if(!planFence)return null;try{if(!equal(capture(raw,scope,roomId,messageId),planFence))return null;}catch{return null;}}return raw;}};
+  let planFence:Capture|null=null,inspectFence:Capture|null=null;
+  const broker:Broker={accepted(s,r,m,operation){if(!same(s)||r!==roomId||m!==messageId)return null;const fence=operation==='plan'?planFence:inspectFence;if(!fence)return null;const raw=options.broker.accepted(s,r,m,operation);try{if(!equal(capture(raw,scope,roomId,messageId),fence))return null;}catch{return null;}return raw;}};
   const service=new RoomRouting(options.path,broker);let hostname='',origin='',closed=false,omitBody=false,active:{id:string;observation:Observation;state:State}|null=null;
   function facts(operation:'plan'|'inspect'){return capture(options.broker.accepted(scope,roomId,messageId,operation),scope,roomId,messageId);}
   function sessionOnly(req:IncomingMessage){if(header(req,'x-nimmee-fixture-session')!==session)return denied();}
   function authorized(req:IncomingMessage){sessionOnly(req);try{facts('inspect');}catch(error){active=null;throw error;}}
-  function observe():Observation{const before=facts('inspect'),snapshot=service.inspect(scope,roomId,messageId),after=facts('inspect');if(!equal(before,after))return unavailable();return Object.freeze({facts:after,snapshot});}
+  function observe():Observation{const before=facts('inspect');inspectFence=before;let snapshot:Snapshot;try{snapshot=service.inspect(scope,roomId,messageId);}finally{inspectFence=null;}const after=facts('inspect');if(!equal(before,after))return unavailable();return Object.freeze({facts:after,snapshot});}
   function displayDecision(d:Decision){if(d.kind==='unassigned')return {kind:d.kind,reason:d.reason};const owner=options.labelFor(d.ownerId),recipients=d.recipients.map(agent=>options.labelFor(agent));if(!owner||recipients.some(x=>!x))return unavailable();return {kind:d.kind,method:d.method,reason:d.reason,owner,recipients};}
   function project(observed:Observation):State{const s=observed.snapshot,observationId=randomUUID();const next=parseState({observationId,mode:observed.facts.mode,kind:s.kind,revision:s.kind==='missing'?null:s.revision,decision:s.kind==='current'?displayDecision(s.decision):null});active={id:observationId,observation:observed,state:next};return next;}
   const server=createServer({maxHeaderSize:4096},(req,res)=>{void(async()=>{try{
