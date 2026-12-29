@@ -1,14 +1,9 @@
-/**
- * I-056 local note attachment preview. No file, vault, network, Markdown
- * renderer, plugin runtime, authority or send operation is implemented here.
- */
 import { createHash } from 'node:crypto'
 
 export const MAX_NOTE_PREVIEW_BYTES = 1_048_576
 export type AttachmentMode = 'selection' | 'whole-note'
 export type EditorPosition = Readonly<{ line: number; ch: number }>
 export type EditorSelection = Readonly<{ anchor: EditorPosition; head: EditorPosition }>
-/** Trusted active-editor adapter only. No workspace, file or vault APIs. */
 export interface NoteEditorPort {
   listSelections(): readonly EditorSelection[]
   getSelection(): string
@@ -58,17 +53,11 @@ function rejected(error: unknown, fallback: NotePreviewError): PreviewResult {
   return Object.freeze({ status: 'rejected', previewOnly: true, code, action: ACTION[code] })
 }
 type Row = Record<string, unknown>
-/** Reject extra data outright; selection callers cannot pass a full note,
- * filename, title, path, or revision as incidental metadata. Inspect keys
- * before values, and refuse accessors to avoid hidden reads.
- */
 function exact(value: unknown, keys: readonly string[], code: NotePreviewError): Row {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
       ![Object.prototype, null].includes(Object.getPrototypeOf(value))) fail(code)
   const actual = Reflect.ownKeys(value)
   if (actual.length !== keys.length || actual.some(k => typeof k !== 'string' || !keys.includes(k))) fail(code)
-  // Inspect only declared fields after checking the complete shape. Never
-  // retrieve descriptors or values for an unexpected full-note property.
   return Object.fromEntries(keys.map(k => {
     const descriptor = Object.getOwnPropertyDescriptor(value, k)
     if (!descriptor || !Object.hasOwn(descriptor, 'value') || !descriptor.enumerable) fail(code)
@@ -130,13 +119,8 @@ function readText(value: unknown, choice: Choice): { text: string; byteLength: n
   if (!wellFormed(value) || /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/u.test(value)) fail('invalid-text')
   const byteLength = Buffer.byteLength(value, 'utf8')
   if (byteLength > choice.maxBytes) fail('content-limit')
-  // Preserve explicit whitespace, CRLF, Unicode normalization and Markdown.
   return { text: value, byteLength }
 }
-/** Positions are UTF-16 code-unit coordinates from the trusted editor.
- * Detect inconsistent ranges without reading any additional document text.
- * An editor's selected-text API remains the authority for the captured text.
- */
 function checkShape(text: string, selected: EditorSelection): void {
   const [from, to] = compare(selected.anchor, selected.head) < 0
     ? [selected.anchor, selected.head] : [selected.head, selected.anchor]
@@ -168,8 +152,6 @@ function build(choice: Choice, captured: unknown): NotePreview {
     contentKind: 'markdown-text', mediaType: 'text/markdown;charset=utf-8', untrusted: true,
     text: data.text, byteLength: data.byteLength, sha256: sha256(data.text)
   })
-  // Bind only the payload and chosen target/mode. Never hash a full note or
-  // include positions/title/path in selection mode, even as preview metadata.
   const reviewDigest = sha256(JSON.stringify([
     'nimmee-note-review-v1', target.workspaceId, target.agentId, choice.mode,
     attachment.contentKind, attachment.mediaType, attachment.byteLength, attachment.sha256
@@ -179,17 +161,10 @@ function build(choice: Choice, captured: unknown): NotePreview {
   })
 }
 
-/** Pure entry point when the editor already captured the selected text or
- * when the user explicitly requested the whole note. No implicit fallback.
- */
 export function previewNoteAttachment(choice: unknown, captured: unknown): PreviewResult {
   try { return build(parseChoice(choice), captured) } catch (error) { return rejected(error, 'invalid-capture') }
 }
 
-/** Representative Obsidian Editor adapter seam. In selected mode the whole
- * note method must never be called, even if selection validation/read fails.
- * The call is synchronous; check positions again before returning a preview.
- */
 export function previewFromNoteEditor(intent: unknown, editor: NoteEditorPort): PreviewResult {
   let choice: Choice
   try { choice = parseChoice(intent) } catch (error) { return rejected(error, 'invalid-intent') }
@@ -204,10 +179,6 @@ export function previewFromNoteEditor(intent: unknown, editor: NoteEditorPort): 
   } catch (error) { return rejected(error, 'editor-read-failed') }
 }
 
-/** A private change detector, not proof of human approval or authorization.
- * Rebuild from a fresh capture and compare the exact candidate payload only.
- * The host still must verify the current agent/workspace and user intent.
- */
 export function matchesReviewedNote(reviewedDigest: unknown, intent: unknown, freshCapture: unknown): boolean {
   if (typeof reviewedDigest !== 'string' || !/^[a-f0-9]{64}$/.test(reviewedDigest)) return false
   const fresh = previewNoteAttachment(intent, freshCapture)
