@@ -39,7 +39,6 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 function icon(name) {
-  // Fixed internal paths only; never accept markup from messages, providers or users.
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("fill", "none"); svg.setAttribute("stroke", "currentColor");
@@ -60,7 +59,7 @@ function say(message) { announcements.textContent = message; }
 function focusId(id) { document.getElementById(id)?.focus({ preventScroll: true }); }
 function showTheme(theme) {
   state = setTheme(state, theme); document.documentElement.dataset.theme = state.theme;
-  try { localStorage.setItem("nimmee.preview.theme", state.theme); } catch { /* optional */ }
+  try { localStorage.setItem("nimmee.preview.theme", state.theme); } catch {  }
 }
 function themePicker() {
   const select = el("select", { id: "theme", "aria-label": "Appearance", onchange: e => { showTheme(e.target.value); say("Appearance: " + e.target.value); } },

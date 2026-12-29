@@ -1,5 +1,13 @@
 # Progress · 2026-12-27
 
+## Review through batch 8
+
+40 implementation and support PRs merged through 9d05bb8. See the [review ledger](changes/105.md) for exact head and merge commits, quality flags, holds and verification. The offline wire boundary, SQLite journal, fixture workspace, connector and policy helpers are integrated. The PostgreSQL ledger remains disposable. No live deployment, payment authority, native enablement or production model integration.
+
+Verified production acceptance remains 0/379. The 269 plugin identifiers are indexed, with no end-to-end verification claimed. Unit and fixture tests track a different measure.
+
+## Archived kickoff snapshot
+
 |Area|State|Evidence|
 |---|---|---|
 |System and experience design|Drafted|README links architecture, contracts, tokens, prompts and cost model|
