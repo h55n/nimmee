@@ -115,12 +115,13 @@ def run(reviewed=False):
                     subprocess.run(cli,env=env,input=source,check=True,timeout=12)
                 else:
                     subprocess.run(cli+["-f",str(HERE/"001_usage.sql")],env=env,check=True,timeout=12)
+                    subprocess.run(cli+["-f",str(HERE/"002_scheduler.sql")],env=env,check=True,timeout=12)
                 query("""CREATE ROLE ledger_worker NOLOGIN NOSUPERUSER NOBYPASSRLS;
                     GRANT USAGE ON SCHEMA nimmee_billing TO ledger_worker;
                     GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA nimmee_billing TO ledger_worker;
                     GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA nimmee_billing TO ledger_worker;
                     SET search_path=nimmee_billing,pg_catalog;
-                    INSERT INTO wallet(workspace_id) VALUES ('race'),('dupe'),('roll'),('prepaid'),('deny'),('risk'),('unknown'),('other'),('monthcap'),('invalid'),('abort'),('collisiona'),('collisionb'),('differentacct'),('bench');
+                    INSERT INTO wallet(workspace_id) VALUES ('race'),('dupe'),('roll'),('prepaid'),('deny'),('risk'),('unknown'),('other'),('monthcap'),('invalid'),('abort'),('collisiona'),('collisionb'),('differentacct'),('cloud'),('scheduled'),('ambiguous'),('bench');
                     INSERT INTO allowance(workspace_id,kind,id,starts_at,ends_at,included_limit)
                     SELECT workspace_id,x.k,x.i,x.s::timestamptz,x.e::timestamptz,100 FROM wallet CROSS JOIN (VALUES
                      ('week','w1','2027-01-25T00:00:00Z','2027-02-01T00:00:00Z'),('week','w2','2027-02-01T00:00:00Z','2027-02-08T00:00:00Z'),('week','w3','2027-02-08T00:00:00Z','2027-02-15T00:00:00Z'),
@@ -247,21 +248,145 @@ def run(reviewed=False):
                        VALUES ('invalid','month','overlap','2027-02-01T00:00:01Z','2027-02-20T00:00:00Z',100)""")
                 denied("invalid",reserve("overlap",1,"2027-02-02T00:00:00Z"),"invalid_allowance_windows")
                 # Reopen the same disposable data, not a reconstructed fixture or an application cache.
-                server.send_signal(signal.SIGINT); server.wait(timeout=6)
-                server=subprocess.Popen(cmd,env=env,stderr=log,stdout=log)
-                for _ in range(70):
-                    if server.poll() is not None: raise RuntimeError("Disposable PostgreSQL failed to restart: "+(root/"server.log").read_text()[-3000:])
-                    try:
-                        if query("SELECT 1")=="1": break
-                    except AssertionError: pass
-                    time.sleep(.04)
-                else: raise RuntimeError("Disposable PostgreSQL timed out restarting")
+                def restart_database(abrupt=False):
+                    nonlocal server
+                    server.send_signal(signal.SIGQUIT if abrupt else signal.SIGINT); server.wait(timeout=6)
+                    server=subprocess.Popen(cmd,env=env,stderr=log,stdout=log)
+                    for _ in range(70):
+                        if server.poll() is not None: raise RuntimeError("Disposable PostgreSQL failed to restart: "+(root/"server.log").read_text()[-3000:])
+                        try:
+                            if query("SELECT 1")=="1": break
+                        except AssertionError: pass
+                        time.sleep(.04)
+                    else: raise RuntimeError("Disposable PostgreSQL timed out restarting")
+                restart_database()
                 assert result("prepaid",settle("ok","paid",112))["replay"]
                 assert query(tx("prepaid","SELECT prepaid_balance||':'||prepaid_held FROM nimmee_billing.wallet"))=="38:0"
                 assert query(tx("prepaid","SELECT count(*) FROM nimmee_billing.dispatch_outbox"))=="1"
                 assert result("collisiona",settle("charge","shared",12))["replay"]
                 assert query(tx("collisionb","SELECT count(*) FROM nimmee_billing.charge_binding WHERE receipt_id='shared'"))=="0"
                 print("PASS missing and overlapping windows fail closed; binding, receipt and balance survive database restart",flush=True)
+                def take(key,at=AT):
+                    return f"SELECT nimmee_billing.take_synthetic({literal(key)},{literal(at)})"
+                def cancel(key):
+                    return f"SELECT nimmee_billing.cancel_pending({literal(key)})"
+                def recover(key):
+                    return f"SELECT nimmee_billing.reconcile_bound({literal(key)},{literal(NEXT)})"
+                result("ambiguous",reserve("amb",12))
+                query("""INSERT INTO nimmee_billing.allowance(workspace_id,kind,id,starts_at,ends_at,included_limit)
+                    VALUES ('ambiguous','month','overlap','2027-01-15T00:00Z','2027-02-02T00:00Z',100)""")
+                denied("ambiguous",take("amb"),"dispatch_unavailable")
+                assert result("ambiguous",reserve("amb",12))["state"]=="held"
+                print("PASS overlapping active month leaves reservation held",flush=True)
+                def balances():
+                    return query(tx("cloud","""SELECT prepaid_balance,prepaid_held,
+                        (SELECT included_held FROM nimmee_billing.allowance WHERE id='w1'),
+                        (SELECT included_held FROM nimmee_billing.allowance WHERE id='m1'),
+                        (SELECT prepaid_held FROM nimmee_billing.allowance WHERE id='m1')
+                        FROM nimmee_billing.wallet"""))
+                query("UPDATE nimmee_billing.wallet SET prepaid_balance=50,allow_prepaid=true WHERE workspace_id='cloud'")
+                query("UPDATE nimmee_billing.allowance SET prepaid_limit=30 WHERE workspace_id='cloud' AND kind='month'")
+                assert not result("cloud",reserve("expire",125))["replay"]
+                assert balances()=="50|25|100|100|25"
+                denied("cloud",take("expire",NEXT),"dispatch_unavailable")
+                denied("cloud",take("expire","2027-01-31T00:00:00Z"),"dispatch_unavailable")
+                denied("other",take("expire"),"dispatch_unavailable")
+                denied("other",cancel("expire"),"cancel_unavailable")
+                query("UPDATE nimmee_billing.wallet SET allow_prepaid=false WHERE workspace_id='cloud'")
+                denied("cloud",take("expire"),"dispatch_unavailable")
+                assert query(tx("cloud",cancel("expire")))=="cancelled"
+                assert query(tx("cloud",cancel("expire")))=="cancelled"
+                assert balances()=="50|0|0|0|0"
+                assert result("cloud",reserve("expire",125,NEXT))["state"]=="cancelled"
+                assert not result("cloud",take("expire"))["dispatch"]
+                query(tx("cloud",bind("expire","void",1),"receipt_verifier"),"charge_binding_rejected")
+                query("UPDATE nimmee_billing.wallet SET allow_prepaid=true WHERE workspace_id='cloud'")
+                result("cloud",reserve("one",120))
+                assert race("cloud",take("one"),cancel("one"))["dispatch"]
+                denied("cloud",cancel("one"),"cancel_unavailable")
+                denied("cloud",recover("one"),"reconciliation_pending")
+                assert result("cloud",take("one"))=={"dispatch":False,"state":"unknown"}
+                assert balances()=="50|20|100|100|20"
+                trusted("cloud","one","cloud-one",105)
+                denied("other",recover("one"),"reconciliation_pending")
+                assert result("cloud",recover("one"))["prepaid"]=="5"
+                assert result("cloud",recover("one"))["replay"]
+                assert balances()=="45|0|0|0|0"
+                assert query(tx("cloud","SELECT included_used FROM nimmee_billing.allowance WHERE kind='week' ORDER BY id"))=="100\n0\n0"
+                result("cloud",reserve("race",10,NEXT))
+                assert race("cloud",take("race",NEXT),take("race",NEXT))["dispatch"]
+                assert not result("cloud",take("race",NEXT))["dispatch"]
+                trusted("cloud","race","race-recovered",2)
+                assert not result("cloud",recover("race"))["replay"]
+                print("PASS claim races, cancellation, consent, replay, original windows and receipt recovery",flush=True)
+
+                def pump():
+                    pending=query(tx("cloud","""SELECT o.hold_id FROM nimmee_billing.dispatch_outbox o
+                        JOIN nimmee_billing.usage_hold h ON (h.workspace_id,h.id)=(o.workspace_id,o.hold_id)
+                        WHERE h.provider_id='synthetic' AND h.state='held' ORDER BY o.created_at,o.hold_id LIMIT 1"""))
+                    if not pending:
+                        return None
+                    ticket=result("cloud",take(pending,NEXT))
+                    if not ticket["dispatch"]:
+                        return None
+                    return subprocess.run([sys.executable,"-I",str(HERE/"synthetic_job.py"),str(root/"receipt.json")],
+                        input=json.dumps(ticket),text=True,timeout=8,check=True).returncode
+
+                result("cloud",reserve("work",12,NEXT))
+                assert pump()==0
+                assert pump() is None
+                assert result("cloud",reserve("work",12,NEXT))["state"]=="unknown"
+                denied("cloud",recover("work"),"reconciliation_pending")
+                restart_database(abrupt=True)
+                assert pump() is None
+                scan=f"SELECT nimmee_billing.reconcile_next({literal(NEXT)})"
+                assert result("cloud",scan)=={"recovered":False}
+                result("cloud",reserve("waiting",5,NEXT))
+                assert result("cloud",take("waiting",NEXT))["dispatch"]
+                receipt=json.loads((root/"receipt.json").read_text())
+                assert receipt==dict(workspace="cloud",hold="work",run="run-work",account="acct",
+                                     receipt="synthetic-work",actual=4,output=30)
+                trusted(receipt["workspace"],receipt["hold"],receipt["receipt"],receipt["actual"],account=receipt["account"])
+                restart_database()
+                assert result("other",scan)=={"recovered":False}
+                denied("cloud","SELECT nimmee_billing.reconcile_next(NULL)","invalid_recovery_clock")
+                recovered=race("cloud",scan,scan)
+                assert recovered["recovered"] and recovered["settlement"]["id"]=="work"
+                assert recovered["settlement"]["included"]=="4"
+                assert result("cloud",scan)=={"recovered":False}
+                assert result("cloud",take("waiting",NEXT))=={"dispatch":False,"state":"unknown"}
+                assert query(tx("cloud","SELECT included_held FROM nimmee_billing.allowance WHERE id='w2'"))=="5"
+                print("PASS two database restarts and competing recovery scans skip unverified holds",flush=True)
+                assert result("cloud",recover("work"))["replay"]
+                assert pump() is None
+                assert query(tx("cloud","SELECT included_used FROM nimmee_billing.allowance WHERE id='w2'"))=="6"
+                print("PASS disposable outbox to subprocess, lost response, verified recovery and no repeat effect",flush=True)
+                def scheduler(phase):
+                    node=shutil.which("node")
+                    if not node:
+                        raise RuntimeError("Node 24 required for scheduler integration")
+                    subprocess.run([node,str(HERE/"disposable-scheduler.ts"),phase],cwd=root,
+                        env={**env,"NIMMEE_DISPOSABLE":"scheduled"},check=True,timeout=20)
+
+                scheduler("deliver")
+                duplicate=reserve("extra",12,NEXT,attempt=2,run_id="run",step="plan",account="account0")
+                denied("scheduled",duplicate,"scheduler_conflict")
+                assert query(tx("scheduled","SELECT count(*) FROM nimmee_billing.dispatch_outbox"))=="1"
+                assert query(tx("scheduled","SELECT included_held FROM nimmee_billing.allowance WHERE id='w2'"))=="12"
+                restart_database()
+                proof=json.loads((root/"scheduled.json").read_text())
+                assert proof==dict(hold="hold",account="account0",receipt="scheduled-receipt",actual=3,output=12)
+                trusted("scheduled",proof["hold"],proof["receipt"],proof["actual"],account=proof["account"])
+                scheduler("recover")
+                assert query(tx("scheduled","SELECT included_used,included_held FROM nimmee_billing.allowance WHERE id='w2'"))=="3|0"
+                assert query(tx("scheduled","SELECT count(*) FROM nimmee_billing.dispatch_outbox"))=="1"
+                print("PASS scheduled route to reservation, execution, restart, verified recovery and replay",flush=True)
+                denied("scheduled",duplicate,"scheduler_conflict")
+                result("scheduled",reserve("legacy",1,NEXT,run_id="legacy-run",step="plan"))
+                result("scheduled",reserve("legacy2",1,NEXT,attempt=2,run_id="legacy-run",step="plan"))
+                denied("scheduled","""SELECT nimmee_billing.schedule_synthetic(
+                    '{"workspace":"scheduled","run":"legacy-run","step":"plan"}', '{}', 3, now())""","scheduler_conflict")
+                print("PASS scheduler and ordinary reserve exclude duplicate steps in both directions",flush=True)
                 elapsed=[]
                 for i in range(24):
                     run_id=f"timed{i}"
