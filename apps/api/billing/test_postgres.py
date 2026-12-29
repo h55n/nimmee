@@ -454,8 +454,14 @@ def run(reviewed=False):
                 assert query(tx(tenant,"SELECT count(*) FROM nimmee_billing.dispatch_outbox"))=="1"
                 print("PASS atomic queue admission, denied and rolled back offers, immediate shutdown and single settlement",flush=True)
                 earlier=single(page,job,"settled")
-                other_job=query(tx(tenant,produce(routine,NEXT,None,"queued-race"),"queue_producer"))
+                other_job=query(tx(tenant,produce(routine,NEXT,LATER,"queued-race"),"queue_producer"))
                 pagination(page,other_job,earlier)
+                continuation=page(size=1)["next"]
+                newer=query(tx(tenant,produce(routine,LATER,None,"history-newer"),"queue_producer"))
+                restart_database(abrupt=True)
+                assert page(size=1)["next"]==newer
+                assert page(cursor=continuation,size=1)==dict(rows=[earlier],next=None)
+                print("PASS history continuation after newer insert and immediate shutdown",flush=True)
                 other_command={**command,"run":other_job,"hold":"queued-race"}
                 payload=literal(json.dumps(other_command))
                 assert query(tx(tenant,f"SELECT command={payload}::jsonb FROM nimmee_billing.delivery_command WHERE job='{other_job}'"))=="t"
@@ -473,6 +479,8 @@ def run(reviewed=False):
                 third="aaaaaaaa-0000-4000-8000-000000000004"
                 query(f"INSERT INTO cloud_queue.routine(workspace,id,owner_id,revision,grant_revision,enabled,next_due) VALUES('{tenant}','{third}',gen_random_uuid(),1,1,true,'{NEXT}')")
                 other_job=query(tx(tenant,produce(third,NEXT,None,"blocked"),"queue_producer"))
+                page(cursor=other_job,deny=True)
+                print("PASS history refuses a real foreign routine cursor",flush=True)
                 payload=literal(json.dumps({**command,"run":other_job,"hold":"blocked"}))
                 assert query(tx(tenant,f"SELECT command={payload}::jsonb FROM nimmee_billing.delivery_command WHERE job='{other_job}'"))=="t"
                 assert result(tenant,f"SELECT cloud_queue.claim_delivery('{worker}','{NEXT}')")["run"]==other_job
