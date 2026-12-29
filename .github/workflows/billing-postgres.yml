@@ -1,0 +1,26 @@
+name: Billing PostgreSQL
+on:
+  pull_request:
+    paths:
+      - apps/api/billing/**
+      - .github/workflows/billing-postgres.yml
+permissions:
+  contents: read
+jobs:
+  disposable-ledger:
+    if: github.event.repository.visibility == 'public' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Exercise the disposable database
+        env:
+          PG_BINDIR: /usr/lib/postgresql/16/bin
+        run: |
+          set -eu
+          "$PG_BINDIR/postgres" --version
+          python3 --version
+          python3 -B apps/api/billing/test_postgres.py --verify-reviewed-base

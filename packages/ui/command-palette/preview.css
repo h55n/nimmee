@@ -1,0 +1,24 @@
+:root { color-scheme: light dark; font: 100%/1.55 system-ui,sans-serif; --canvas: #F6F7F4; --surface: #FFFFFF; --raised: #FFFFFF; --ink: #182B2C; --secondary: #526566; --border: #788C8B; --wash: #E0F4EF; --accent: #006B60; }
+@media(prefers-color-scheme: dark) { :root { --canvas: #141B1C; --surface: #1B2426; --raised: #253033; --ink: #EFF6F5; --secondary: #AEC1C0; --border: #829796; --wash: #173D38; --accent: #75E1CD; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--canvas); color: var(--ink); }
+main { max-width: 52rem; margin: auto; padding: 1rem; }
+.brand { color: var(--accent); font-weight: 700; }
+h1,h2 { line-height: 1.2; }
+.toolbar { display:flex; gap:.5rem; flex-wrap:wrap; margin: 1rem 0; }
+button,input { max-width:100%; min-height:44px; font: inherit; color:var(--ink); background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:.45rem .65rem; }
+button { cursor:pointer; }
+button:disabled { cursor:default; opacity:.65; }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+label { display:block; }
+label input { display:block; width:100%; margin-top:.25rem; }
+section,.nimmee-command-palette { background:var(--surface); padding:1rem; border-radius:12px; }
+.nimmee-command-palette { width:min(38rem,calc(100% - 2rem)); max-height:calc(100dvh - 2rem); border:1px solid var(--border); color:var(--ink); }
+.nimmee-command-palette::backdrop { background:#0008; }
+.nimmee-command-palette h2 { margin-top:0; }
+.nimmee-command-palette ul { list-style:none; padding:0; margin:1rem 0; max-height:min(42dvh,22rem); overflow:auto; }
+.nimmee-command-palette li { border:1px solid transparent; padding:.65rem; border-radius:8px; min-height:44px; overflow-wrap:anywhere; cursor:pointer; }
+.nimmee-command-palette li[aria-selected="true"] { border-color:var(--accent); background:var(--wash); }
+.nimmee-command-palette li[aria-disabled="true"] { cursor:default; color:var(--secondary); }
+.nimmee-command-palette li span,.nimmee-command-palette li small { display:block; color:var(--secondary); }
+.nimmee-command-palette output { display:block; margin:0 0 .75rem; }
