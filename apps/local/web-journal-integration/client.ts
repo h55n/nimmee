@@ -258,7 +258,9 @@ async function decision(choice:'approve_once'|'deny'){
     if(current(g,c.scope)){
       if((selectedFromInbox||selectedFromHistory)&&!response.ok){clearView();}
       else{byId('decision-status').textContent=response.ok?'Decision recorded.':'Decision refused. Refresh current state.';await refresh(g,c.scope);}
-      await Promise.all([refreshInbox(),workspace.refresh()]);
+      if(!current(g,c.scope))return;
+      const latest=directory.latest(performance.now());
+      await Promise.all([refreshInbox(),workspace.refresh(),latest?readPage(latest):undefined]);
       if(current(g,c.scope)&&selectedFromInbox&&!response.ok)inboxMessage.textContent='Decision refused. Refresh to review the current request.';
       if(current(g,c.scope)&&selectedFromHistory&&!response.ok){
         workspace.decisionRefused();
