@@ -19,7 +19,7 @@ function sql(statement:string) {
   });
   if (result.status!==0) {
     if (/ERROR:\s+40001:/.test(result.stderr??'')) throw new SerializationAbort();
-    throw new Error(result.stderr?.match(/scheduler_[a-z_]+|delivery_scope|stale_delivery|insufficient_funds/)?.[0]??'transaction failed');
+    throw new Error(result.stderr?.match(/scheduler_[a-z_]+|delivery_bridge_required|delivery_scope|stale_delivery|insufficient_funds/)?.[0]??'transaction failed');
   }
   return JSON.parse(result.stdout);
 }
@@ -60,13 +60,14 @@ if (queued) {
     assert.ok(f);
     const estimate=planCloudAttempt(c,f.usage,f.request,f.registry,f.now);
     assert.equal(estimate.kind,'estimate');
-    writeFileSync('plan.json',JSON.stringify(estimate),{flag:'wx'});
+    writeFileSync(job+'.json',JSON.stringify(estimate),{flag:'wx'});
   } else if(process.argv[2]==='queue'){
     const f=fixture(workspace);
     const p=planCloudAttempt(c,f.usage,f.request,f.registry,now);
     assert.equal(p.kind,'estimate');
     const admit=(cmd:unknown,estimate:unknown,lease=generation,clock=at)=>
       sql("admit_delivery('"+job+"','"+worker+"',"+lease+","+json(cmd)+","+json(estimate)+",1,"+clock+")");
+    assert.throws(()=>sql('schedule_synthetic('+json(c)+','+json(p)+',1,'+at+')'),/delivery_bridge_required/);
     assert.throws(()=>admit({...c,step:'other'},p),/delivery_scope/);
     assert.throws(()=>admit(c,p,generation-1),/stale_delivery/);
     assert.throws(()=>admit(c,p,generation,at+" + interval '30 seconds'"),/stale_delivery/);

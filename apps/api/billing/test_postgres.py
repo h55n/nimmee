@@ -405,6 +405,11 @@ def run(reviewed=False):
                 offer=result(tenant,f"SELECT cloud_queue.claim_delivery('{worker}','{NEXT}')")
                 assert first["run"]==offer["run"]==job and offer["generation"]==2
                 denied("other",f"SELECT nimmee_billing.admit_delivery('{job}','{worker}',1,'{{}}','{{}}',1,'{NEXT}')","delivery_scope")
+                denied(tenant,f"SELECT cloud_queue.accept_delivery('{job}','{worker}',2,'{NEXT}')","delivery_bridge_required")
+                denied(tenant,reserve("legacy-bypass",12,NEXT,run_id=job,step="other"),"delivery_bridge_required")
+                denied(tenant,take("legacy-bypass",NEXT),"dispatch_unavailable")
+                assert query(tx(tenant,"SELECT count(*) FROM cloud_queue.occurrence WHERE accepted_at IS NOT NULL"))=="0"
+                assert query(tx(tenant,"SELECT count(*) FROM nimmee_billing.usage_hold"))=="0"
                 scheduler("queue",job,str(offer["generation"]))
                 assert query(tx(tenant,"SELECT count(*) FROM cloud_queue.occurrence WHERE accepted_at IS NOT NULL"))=="1"
                 assert query(tx(tenant,"SELECT included_held FROM nimmee_billing.allowance WHERE id='w2'"))=="12"
@@ -424,7 +429,7 @@ def run(reviewed=False):
                 other_offer=result(tenant,f"SELECT cloud_queue.claim_delivery('{worker}','{NEXT}')")
                 assert other_offer["run"]==other_job and other_offer["generation"]==1
                 scheduler("queue-plan",other_job,str(other_offer["generation"]))
-                plan=literal((root/"plan.json").read_text())
+                plan=literal((root/(other_job+".json")).read_text())
                 submit=f"SELECT nimmee_billing.admit_delivery('{other_job}','{worker}',1,{payload},{plan},1,'{NEXT}')"
                 winner=race(tenant,submit,submit)
                 assert winner["dispatch"] and winner["hold"]=="queued-race"
@@ -432,6 +437,21 @@ def run(reviewed=False):
                 assert query(tx(tenant,"SELECT included_held FROM nimmee_billing.allowance WHERE id='w2'"))=="12"
                 assert query(tx(tenant,"SELECT count(*) FROM nimmee_billing.dispatch_outbox"))=="2"
                 print("PASS lease rollover and concurrent queue admission produce one ticket per occurrence",flush=True)
+                third="aaaaaaaa-0000-4000-8000-000000000004"
+                query(f"INSERT INTO cloud_queue.routine(workspace,id,owner_id,revision,grant_revision,enabled,next_due) VALUES('{tenant}','{third}',gen_random_uuid(),1,1,true,'{NEXT}')")
+                other_job=query(tx(tenant,f"SELECT cloud_queue.enqueue('{third}',1,1,'{NEXT}',NULL,'{NEXT}')"))
+                payload=literal(json.dumps({**command,"run":other_job,"hold":"blocked"}))
+                query(f"INSERT INTO nimmee_billing.delivery_command VALUES('{tenant}','{other_job}',{payload})")
+                assert result(tenant,f"SELECT cloud_queue.claim_delivery('{worker}','{NEXT}')")["run"]==other_job
+                trusted(tenant,"queued-race","race-final",1,account="account0")
+                result(tenant,f"SELECT nimmee_billing.reconcile_next('{NEXT}')")
+                scheduler("queue-plan",other_job,"1")
+                plan=literal((root/(other_job+".json")).read_text())
+                query(f"UPDATE cloud_queue.routine SET enabled=false WHERE workspace='{tenant}'")
+                denied(tenant,f"SELECT nimmee_billing.admit_delivery('{other_job}','{worker}',1,{payload},{plan},1,'{NEXT}')","stale_delivery")
+                denied(tenant,f"SELECT nimmee_billing.schedule_synthetic({payload},{plan},1,'{NEXT}')","delivery_bridge_required")
+                denied(tenant,reserve("after-disable",12,NEXT,run_id=other_job),"delivery_bridge_required")
+                print("PASS disabled routine and legacy entry paths cannot acknowledge or reserve registered deliveries",flush=True)
                 elapsed=[]
                 for i in range(24):
                     run_id=f"timed{i}"
