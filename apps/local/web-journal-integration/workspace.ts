@@ -46,7 +46,7 @@ export function mountFixtureWorkspace(root:HTMLElement,options:Options){
     const active=()=>operation===controller&&live()&&model.view(performance.now()).status==='loading';
     try{
       const path='/fixture/history/'+request.scope.challenge+(request.target===null?'':'/page/'+request.target);
-      const response=await fetch(path,{signal:controller.signal});
+      const response=await fetch(path,{signal:controller.signal,headers:owner?.context.binding?{'x-nimmee-room-binding':owner.context.binding}:{}});
       if(!active()){if(operation===controller)expired();return;}
       if(response.status===412){retire('unknown','An anchored run changed or the snapshot expired. Refresh history to continue.');return;}
       if(!response.ok){retire('error');return;}

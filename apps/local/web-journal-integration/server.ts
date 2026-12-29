@@ -76,17 +76,26 @@ export async function startFixtureServer(fixture:FixtureHost,port=0){
       const path=req.url??'',asset=req.method==='GET'?fixtureAsset(path):undefined;
       if(req.method==='GET'&&asset){res.writeHead(200,{...security,'Content-Type':asset.type,'Content-Length':Buffer.byteLength(asset.body)}).end(asset.body);return;}
       const session=header(req,'x-nimmee-fixture-session');
+      const binding=header(req,'x-nimmee-room-binding');
+      const guard=()=>fixture.checkBinding(session,binding,true);
+      if(path.startsWith('/fixture/')&&path!=='/fixture/context')fixture.checkBinding(session,binding,path!=='/fixture/directory');
+      const activation=/^\/fixture\/directory\/([0-9a-f]{64})\/activate$/.exec(path);
+      if(activation&&req.method==='POST'){
+        const body=await bytes(req);guard();
+        if(body.length!==2||body[0]!==123||body[1]!==125)throw new FixtureError('invalid_input',422);
+        json(res,200,fixture.activate(session,binding,activation[1]));return;
+      }
       if(path==='/fixture/directory'&&req.method==='GET'){json(res,200,fixture.directory(session));return;}
       const directoryMessage=directoryMessagePath.exec(path);
       if(directoryMessage&&req.method==='GET'){json(res,200,fixture.directoryMessages(session,directoryMessage[1],directoryMessage[2]??null));return;}
       if(path==='/fixture/context'&&req.method==='GET'){json(res,200,fixture.context(session));return;}
       if(path==='/fixture/append'&&req.method==='POST'){
-        fixture.authorized(session);const key=keyOf(req),body=await bytes(req),accepted=fixture.append(session,key,body);json(res,202,accepted,accepted.version);return;
+        fixture.authorized(session);const key=keyOf(req),body=await bytes(req);guard();const accepted=fixture.append(session,key,body);json(res,202,accepted,accepted.version);return;
       }
       const pending=pendingPath.exec(path);if(pending&&req.method==='GET'){json(res,200,fixture.pending(session,pending[1]));return;}
       const review=pendingReviewPath.exec(path);if(review&&req.method==='GET'){
         const snapshot=await fixture.review(session,review[1],review[2],review[3],review[4]);
-        json(res,200,snapshot,snapshot.version);return;
+        guard();json(res,200,snapshot,snapshot.version);return;
       }
       const history=historyPath.exec(path);if(history&&req.method==='GET'){json(res,200,fixture.history(session,history[1]));return;}
       const historyPage=historyPagePath.exec(path);if(historyPage&&req.method==='GET'){
@@ -94,11 +103,11 @@ export async function startFixtureServer(fixture:FixtureHost,port=0){
       }
       const historyDetail=historyDetailPath.exec(path);if(historyDetail&&req.method==='GET'){
         const snapshot=await fixture.historyDetail(session,historyDetail[1],historyDetail[2],historyDetail[3],historyDetail[4]);
-        json(res,200,snapshot,snapshot.version);return;
+        guard();json(res,200,snapshot,snapshot.version);return;
       }
-      const run=runPath.exec(path);if(run&&req.method==='GET'){const snapshot=await fixture.read(session,run[1]);json(res,200,snapshot,snapshot.version);return;}
+      const run=runPath.exec(path);if(run&&req.method==='GET'){const snapshot=await fixture.read(session,run[1]);guard();json(res,200,snapshot,snapshot.version);return;}
       const decision=decisionPath.exec(path);if(decision&&req.method==='POST'){
-        fixture.authorized(session);const key=keyOf(req),version=versionOf(req),body=await bytes(req),result=fixture.decide(session,decision[1],decision[2],key,version,body);json(res,200,result,result.version);return;
+        fixture.authorized(session);const key=keyOf(req),version=versionOf(req),body=await bytes(req);guard();const result=fixture.decide(session,decision[1],decision[2],key,version,body);json(res,200,result,result.version);return;
       }
       throw new FixtureError('not_found',404);
     }catch(error){const result=error instanceof WireError?{status:error.status,code:error.code}:errorResult(error);if(!res.headersSent&&!res.destroyed)json(res,result.status,{code:result.code});}

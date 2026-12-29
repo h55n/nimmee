@@ -1,9 +1,9 @@
 import {randomBytes} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import type {DirectoryMessage,DirectoryMessageCursor,JournalDirectoryMessagePage,PendingApprovalScope} from '../src/journal.ts';
-export type FixtureDirectory = Readonly<{rooms:readonly Readonly<{handle:string;label:string}>[];currentRoomHandle:string}>;
+export type FixtureDirectory = Readonly<{rooms:readonly Readonly<{handle:string;label:string;canActivate?:true}>[];currentRoomHandle:string}>;
 export type FixtureDirectoryPage = Readonly<{roomHandle:string;messages:readonly DirectoryMessage[];continuation:string|null}>;
-export type FixtureDirectoryRoom = Readonly<{thread:string;agent:string;label:string}>;
+export type FixtureDirectoryRoom = Readonly<{thread:string;agent:string;label:string;writable?:boolean}>;
 export type FixtureDirectoryOptions = Readonly<{rooms?:Readonly<Partial<Record<'a'|'b',readonly FixtureDirectoryRoom[]>>>;monotonicNow?:()=>number}>;
 export const fixtureDirectoryWireBytes=128*1024;
 const ttl=30_000,maxRooms=16,maxContinuations=128;
@@ -20,13 +20,15 @@ type Continuation=Readonly<{roomHandle:string;cursor:DirectoryMessageCursor}>;
 type DirectoryWindow=Readonly<{issuedAt:number;revision:string;rooms:ReadonlyMap<string,FixtureDirectoryRoom>;display:FixtureDirectory;continuations:Map<string,Continuation>}>;
 export function createFixtureDirectory(current:FixtureDirectoryRoom,additional:readonly FixtureDirectoryRoom[]=[],clock=()=>performance.now()){
   if(!Array.isArray(additional)||additional.length>=maxRooms)throw new Error('Invalid fixture room configuration');
-  const pairs=new Set<string>();
+  const pairs=new Set<string>(),labels=new Set<string>();
   const configured=[current,...additional].map(room=>{
     if(!room||!scopePart(room.thread)||!scopePart(room.agent)||typeof room.label!=='string'||room.label.length<1||room.label.length>48||!room.label.trim()||/[^-A-Za-z0-9 ._]/.test(room.label))throw new Error('Invalid fixture room');
     const key=JSON.stringify([room.thread,room.agent]);
+    if(labels.has(room.label.trim().toLowerCase()))throw new Error("Duplicate room label");labels.add(room.label.trim().toLowerCase());
     if(pairs.has(key))throw new Error('Duplicate fixture room');pairs.add(key);
-    return Object.freeze({thread:room.thread,agent:room.agent,label:room.label});
+    return Object.freeze({thread:room.thread,agent:room.agent,label:room.label,writable:room===current||room.writable===true});
   });
+  let bound=configured[0];
   let window:DirectoryWindow|undefined,revoked=false,lastNow=-Infinity;
   const now=()=>{
     const value=clock();
@@ -45,13 +47,20 @@ export function createFixtureDirectory(current:FixtureDirectoryRoom,additional:r
     if(map.has(token))throw new Error('Fixture directory token collision');return token;
   }
   return {
+    switching:configured.slice(1).some(room=>room.writable),
+    activate(revision:string,handle:string){
+      const grant=active(revision),room=grant.rooms.get(handle);
+      if(!room||room===bound||!room.writable)return missing();
+      bound=room as typeof bound;window=undefined;return room;
+    },
+    validate(revision:string){active(revision);},
     revoke(){revoked=true;window=undefined;},
     list(revision:()=>string|undefined):FixtureDirectory{
       const liveRevision=revision();if(revoked||liveRevision===undefined)return missing();
       const issuedAt=now();
       const rooms=new Map<string,FixtureDirectoryRoom>();
-      const display=configured.map(room=>{
-        const handle=issueToken(rooms);rooms.set(handle,room);return Object.freeze({handle,label:room.label});
+      const display=[bound,...configured.filter(r=>r!==bound)].map(room=>{
+        const handle=issueToken(rooms);rooms.set(handle,room);return Object.freeze({handle,label:room.label,...(room!==bound&&room.writable?{canActivate:true as const}:{})});
       });
       window={issuedAt,revision:liveRevision,rooms,display:Object.freeze({rooms:Object.freeze(display),currentRoomHandle:display[0].handle}),continuations:new Map()};
       const value=checkedWire(window.display);
