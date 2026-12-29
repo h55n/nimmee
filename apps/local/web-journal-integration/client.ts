@@ -12,7 +12,7 @@ const same=(a:Scope,b:Scope)=>a.viewer===b.viewer&&a.workspace===b.workspace&&a.
 const readContext=():Context|null=>context?{scope:context.scope,available:!decisionPending&&!checking,reason:decisionPending?'Decision pending.':checking?'Checking the current fixture host.':''}:null;
 function remember(){if(!context||!runId)return;try{sessionStorage.setItem('nimmee.synthetic.run',JSON.stringify({scope:context.scope,runId}));}catch{}}
 function recoveredId(scope:Scope):string|null{try{const value=JSON.parse(sessionStorage.getItem('nimmee.synthetic.run')??'null');return value&&value.scope&&same(value.scope,scope)&&validId(value.runId)?value.runId:null;}catch{return null;}}
-function clearView(){snapshot=null;approval.hidden=true;selected.hidden=true;approve.disabled=deny.disabled=true;byId('payload').textContent='';byId('facts').replaceChildren();byId('receipt').textContent='';byId('run-id').textContent='';runState.textContent='';}
+function clearView(){snapshot=null;approval.hidden=true;selected.hidden=true;approve.disabled=deny.disabled=true;byId('payload').textContent='';byId('facts').replaceChildren();byId('receipt').textContent='';byId('run-id').textContent='';runState.textContent='';byId('decision-status').textContent='';}
 function offline(){generation++;checking=false;context=null;composer.disconnect();clearView();connection.textContent='Disconnected. Reconnect to the synthetic host.';syncControls();}
 function syncControls(){const pending=composer.view().state==='pending';reconnect.disabled=checking||decisionPending||pending;approve.disabled=deny.disabled=checking||decisionPending||pending||!snapshot?.approval;}
 function render(value:FixtureSnapshot){
@@ -46,7 +46,7 @@ const composer=createComposer({current:readContext,async submit(request,signal){
   const response=await fetch('/fixture/append',{method:'POST',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},body:JSON.stringify(command),signal});
   if(response.status!==202){if(response.status>=400&&response.status<500)return 'refused';throw new Error('Unknown delivery');}
   const result=await response.json() as {runId:unknown};if(!validId(result.runId))throw new Error('Unknown delivery');
-  if(current(g,scope)){runId=result.runId;remember();try{await refresh(g,scope);}catch{if(current(g,scope))connection.textContent='Accepted. Reconnect to refresh selected run.';}}
+  if(current(g,scope)){if(runId!==result.runId)clearView();runId=result.runId;remember();try{await refresh(g,scope);}catch{if(current(g,scope))connection.textContent='Accepted. Reconnect to refresh selected run.';}}
   return 'accepted';
 }});
 mountComposer(byId('composer'),composer);

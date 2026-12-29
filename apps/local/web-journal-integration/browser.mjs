@@ -18,10 +18,57 @@ try{
   const context=await browser.newContext({viewport:{width:390,height:844},reducedMotion:'reduce',extraHTTPHeaders:{'x-nimmee-fixture-session':config.tokens[0]}});
   await context.route('**/*',route=>{if(new URL(route.request().url()).origin===url)return route.continue();external.push('Non-fixture request');return route.abort();});
   const page=await context.newPage();page.setDefaultTimeout(5000);page.on('pageerror',()=>errors.push('Page error'));
+  let decisionRequests=0;
+  const staleViews=[];
+  page.on('request',request=>{
+    const target=new URL(request.url());
+    if(target.origin===url&&request.method()==='POST'&&/^\/fixture\/run\/[^/]+\/approval\/[^/]+$/.test(target.pathname))decisionRequests++;
+  });
   const field=page.getByRole('textbox',{name:'Message',exact:true}),send=page.getByRole('button',{name:'Send message'}),refresh=page.getByRole('button',{name:'Reconnect / refresh selected run'}),approve=page.getByRole('button',{name:'Approve once'}),deny=page.getByRole('button',{name:'Deny',exact:true});
   const connection=page.locator('#connection'),state=page.locator('#run-state'),runLabel=page.locator('#run-id'),payload=page.locator('#payload');
   async function connected(){await page.waitForFunction(()=>document.getElementById('connection')?.textContent==='Connected: fixture-workspace-a');}
   async function waitState(expected){await page.waitForFunction(s=>document.getElementById('run-state')?.textContent===s,expected);}
+  async function hostSnapshot(id){
+    const response=await host.request('a','/fixture/run/'+id);assert.equal(response.status,200);return response.json();
+  }
+  async function failedSwitch(label,message,previousId,expectedLedger){
+    const observed=await hostSnapshot(previousId),beforeDecisions=decisionRequests;
+    assert.equal(await runLabel.textContent(),previousId);
+    await page.waitForFunction(()=>document.getElementById('reconnect')?.disabled===false);
+    await field.fill(message);
+    const pattern=url+'/fixture/run/*';let failures=0;
+    const failSnapshot=async route=>{
+      const request=route.request(),target=new URL(request.url());
+      if(target.origin!==url||request.method()!=='GET'||!/^\/fixture\/run\/[^/]+$/.test(target.pathname))return route.fallback();
+      failures++;await route.fulfill({status:503,contentType:'application/json',body:'{}'});
+    };
+    let nextId;
+    const viewCheck=(condition,detail)=>{if(!condition)staleViews.push(label+': '+detail);};
+    await page.route(pattern,failSnapshot);
+    try{
+      const accepted=page.waitForResponse(r=>r.url()===url+'/fixture/append'&&r.request().method()==='POST'&&r.status()===202);
+      const failed=page.waitForResponse(r=>r.url().startsWith(url+'/fixture/run/')&&r.request().method()==='GET'&&r.status()===503);
+      await send.click();const result=await (await accepted).json();nextId=result.runId;
+      assert.ok(typeof nextId==='string'&&/^[-A-Za-z0-9_:.]{1,128}$/.test(nextId)&&nextId!==previousId);assert.equal(result.state,'queued');
+      assert.equal((await failed).url(),url+'/fixture/run/'+encodeURIComponent(nextId));
+      await page.waitForFunction(()=>document.getElementById('connection')?.textContent==='Accepted. Reconnect to refresh selected run.'&&document.querySelector('form[aria-label="Message composer"]')?.getAttribute('aria-busy')==='false');
+      assert.equal(failures,1);assert.equal(await field.inputValue(),'');
+      viewCheck(!await page.locator('#selected').isVisible(),'old selected section visible');
+      viewCheck(!await page.locator('#approval').isVisible(),'old approval visible');
+      viewCheck(await page.locator('#approve').isDisabled()&&await page.locator('#deny').isDisabled(),'old decision controls enabled');
+      for(const id of ['#run-id','#run-state','#receipt','#payload','#decision-status'])viewCheck(await page.locator(id).textContent()==='',id+' retains old text');
+      viewCheck(await page.locator('#facts').locator('*').count()===0,'old approval facts remain');
+      assert.equal(await page.evaluate(()=>JSON.parse(sessionStorage.getItem('nimmee.synthetic.run')??'null')?.runId),nextId);
+      assert.equal(decisionRequests,beforeDecisions);assert.deepEqual(ledger(),expectedLedger);
+      const durable=await hostSnapshot(nextId);assert.equal(durable.runId,nextId);assert.equal(durable.state,'queued');assert.equal(durable.effect,'none');assert.equal(durable.approval,undefined);assert.equal(durable.receipt,undefined);
+      assert.deepEqual(await hostSnapshot(previousId),observed);
+    }finally{await page.unroute(pattern,failSnapshot);}
+    await refresh.click();await connected();await waitState('queued · none');assert.equal(await runLabel.textContent(),nextId);
+    viewCheck(!await approve.isVisible()&&!await deny.isVisible(),'approval visible after reconnect');
+    viewCheck(await page.locator('#receipt').textContent()===''&&await page.locator('#decision-status').textContent()==='','receipt or decision survives reconnect');
+    assert.equal(decisionRequests,beforeDecisions);assert.deepEqual(ledger(),expectedLedger);assert.deepEqual(await hostSnapshot(previousId),observed);
+    return nextId;
+  }
   await page.goto(url);await connected();await field.fill('Retain this synthetic draft');await refresh.click();await connected();assert.equal(await field.inputValue(),'Retain this synthetic draft');await field.fill(originalText);
   const submitted=page.waitForRequest(r=>r.url()===url+'/fixture/append'&&r.method()==='POST');await send.click();const captured=await submitted;
   await waitState('queued · none');assert.equal(await field.inputValue(),'');const runId=await runLabel.textContent();assert.ok(runId);
@@ -48,8 +95,15 @@ try{
   assert.equal(await runLabel.textContent(),runId);assert.equal(await page.locator('#receipt').textContent(),'Synthetic receipt: '+committed[0].receipt);await host.advance('a',runId);assert.deepEqual(ledger(),committed);
   await page.setViewportSize({width:1440,height:900});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   if(process.env.SCREENSHOT_DIR)await page.screenshot({path:join(process.env.SCREENSHOT_DIR,'recovered-desktop.png')});
-  await field.fill('A separate fictional denial.');await send.click();await waitState('queued · none');const deniedRun=await runLabel.textContent();assert.ok(deniedRun&&deniedRun!==runId);
+  const deniedRun=await failedSwitch('old receipt','A separate fictional denial.',runId,committed);
   await host.advance('a',deniedRun);await refresh.click();await waitState('waiting · none');await deny.click();await waitState('cancelled · none');await host.advance('a',deniedRun);assert.deepEqual(ledger(),committed);
+  assert.equal(await page.locator('#decision-status').textContent(),'Decision recorded.');
+  const waitingRun=await failedSwitch('old decision status','A synthetic outstanding approval.',deniedRun,committed);
+  await host.advance('a',waitingRun);await refresh.click();await waitState('waiting · none');
+  assert.ok(await approve.isVisible()&&await deny.isVisible());assert.equal(await payload.textContent(),'A synthetic outstanding approval.');
+  const finalRun=await failedSwitch('old pending approval','An accepted separate synthetic run.',waitingRun,committed);
+  assert.notEqual(finalRun,waitingRun);assert.equal((await hostSnapshot(waitingRun)).state,'waiting');assert.equal((await hostSnapshot(finalRun)).state,'queued');assert.deepEqual(ledger(),committed);
+  assert.deepEqual(staleViews,[]);
   assert.equal((await host.request('b','/fixture/run/'+runId)).status,404);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
   process.stdout.write('Actual sandboxed Chromium: composer submit, exact bytes/replay, literal approval, process restart/reconnect, explicit human approve/deny, crash after synthetic provider commit, one durable reconciled effect, two viewports and foreign tenant rejection passed.\n');
 } finally{try{await browser?.close();}finally{await host?.close();}}
