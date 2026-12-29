@@ -22,6 +22,20 @@ for(const [route,file,type] of [
   const source=readFileSync(new URL(file,import.meta.url),'utf8');
   assets.set(route,{type,body:file.endsWith('.ts')?ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2023}}).outputText:source});
 }
+const historyAssets=new Map<string,{file:string;type:string}>([
+  ['/workspace.ts',{file:'./workspace.ts',type:moduleType}],
+  ['/packages/ui/host-workspace/model.ts',{file:'../../../packages/ui/host-workspace/model.ts',type:moduleType}],
+  ['/packages/ui/host-workspace/view.ts',{file:'../../../packages/ui/host-workspace/view.ts',type:moduleType}],
+  ['/packages/ui/host-workspace/workspace.css',{file:'../../../packages/ui/host-workspace/workspace.css',type:'text/css; charset=utf-8'}]
+]);
+function fixtureAsset(path:string){
+  const existing=assets.get(path);if(existing)return existing;
+  const descriptor=historyAssets.get(path);if(!descriptor)return undefined;
+  const source=readFileSync(new URL(descriptor.file,import.meta.url),'utf8');
+  const asset={type:descriptor.type,body:descriptor.file.endsWith('.ts')?ts.transpileModule(source,{compilerOptions:{
+    module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2023}}).outputText:source};
+  assets.set(path,asset);return asset;
+}
 const security={
   'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
   'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Permissions-Policy':'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
@@ -47,6 +61,9 @@ const versionOf=(req:IncomingMessage)=>{const match=/^"(0|[1-9][0-9]{0,15})"$/.e
 const segment='([-A-Za-z0-9_:.]{1,128})';const runPath=new RegExp(`^/fixture/run/${segment}$`),decisionPath=new RegExp(`^/fixture/run/${segment}/approval/${segment}$`);
 const pendingPath=new RegExp(`^/fixture/pending/${segment}$`),
   pendingReviewPath=new RegExp(`^/fixture/pending/${segment}/review/([0-9]{1,16})/${segment}/([0-9]{1,16})$`);
+const historyPath=new RegExp(`^/fixture/history/${segment}$`),
+  historyPagePath=new RegExp(`^/fixture/history/${segment}/page/${segment}$`),
+  historyDetailPath=new RegExp(`^/fixture/history/${segment}/page/${segment}/run/${segment}/([0-9]{1,16})$`);
 export async function startFixtureServer(fixture:FixtureHost,port=0){
   let hostname='',origin='';
   const server=createServer((req,res)=>{void (async()=>{
@@ -54,7 +71,7 @@ export async function startFixtureServer(fixture:FixtureHost,port=0){
       if(req.rawHeaders.length>2*headerLimit){res.writeHead(431,{...security,Connection:'close'}).end();return;}
       if(header(req,'host')!==hostname)throw new FixtureError('forbidden',403);
       const suppliedOrigin=header(req,'origin');if((suppliedOrigin!==undefined&&suppliedOrigin!==origin)||(req.method==='POST'&&suppliedOrigin!==origin))throw new FixtureError('forbidden',403);
-      const path=req.url??'',asset=assets.get(path);
+      const path=req.url??'',asset=req.method==='GET'?fixtureAsset(path):undefined;
       if(req.method==='GET'&&asset){res.writeHead(200,{...security,'Content-Type':asset.type,'Content-Length':Buffer.byteLength(asset.body)}).end(asset.body);return;}
       const session=header(req,'x-nimmee-fixture-session');
       if(path==='/fixture/context'&&req.method==='GET'){json(res,200,fixture.context(session));return;}
@@ -64,6 +81,14 @@ export async function startFixtureServer(fixture:FixtureHost,port=0){
       const pending=pendingPath.exec(path);if(pending&&req.method==='GET'){json(res,200,fixture.pending(session,pending[1]));return;}
       const review=pendingReviewPath.exec(path);if(review&&req.method==='GET'){
         const snapshot=await fixture.review(session,review[1],review[2],review[3],review[4]);
+        json(res,200,snapshot,snapshot.version);return;
+      }
+      const history=historyPath.exec(path);if(history&&req.method==='GET'){json(res,200,fixture.history(session,history[1]));return;}
+      const historyPage=historyPagePath.exec(path);if(historyPage&&req.method==='GET'){
+        json(res,200,fixture.historyPage(session,historyPage[1],historyPage[2]));return;
+      }
+      const historyDetail=historyDetailPath.exec(path);if(historyDetail&&req.method==='GET'){
+        const snapshot=await fixture.historyDetail(session,historyDetail[1],historyDetail[2],historyDetail[3],historyDetail[4]);
         json(res,200,snapshot,snapshot.version);return;
       }
       const run=runPath.exec(path);if(run&&req.method==='GET'){const snapshot=await fixture.read(session,run[1]);json(res,200,snapshot,snapshot.version);return;}
