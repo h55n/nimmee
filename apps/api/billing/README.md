@@ -37,3 +37,13 @@ cancel_pending applies only to synthetic held jobs, never to unknown outcomes.
 The receipt file models independent evidence in the disposable harness only.
 No live scheduler, service credentials, real provider or production grants are configured.
 Use reconcile_next in a fresh serializable transaction per item after restart. It skips unresolved holds without verified evidence. Retry a serialization failure only as a new database transaction. Never perform an external effect during reconciliation.
+
+## Scheduled integration
+
+Node 24 is required alongside PostgreSQL for the full suite. The scheduler accepts
+a trusted command and injected backend ports. Lookup and recovery require authenticated
+workspace context even when current spending authority has expired. Refresh must
+revalidate the grant and due occurrence. Commit must recheck trusted plan, capacity,
+funding and binding and return a ticket only after confirmed transaction success.
+The psql adapter is restricted to a synthetic free workspace and disposable test data.
+It does not grant execution to local routines. No deployment or production adapter.

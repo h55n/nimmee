@@ -115,12 +115,13 @@ def run(reviewed=False):
                     subprocess.run(cli,env=env,input=source,check=True,timeout=12)
                 else:
                     subprocess.run(cli+["-f",str(HERE/"001_usage.sql")],env=env,check=True,timeout=12)
+                    subprocess.run(cli+["-f",str(HERE/"002_scheduler.sql")],env=env,check=True,timeout=12)
                 query("""CREATE ROLE ledger_worker NOLOGIN NOSUPERUSER NOBYPASSRLS;
                     GRANT USAGE ON SCHEMA nimmee_billing TO ledger_worker;
                     GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA nimmee_billing TO ledger_worker;
                     GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA nimmee_billing TO ledger_worker;
                     SET search_path=nimmee_billing,pg_catalog;
-                    INSERT INTO wallet(workspace_id) VALUES ('race'),('dupe'),('roll'),('prepaid'),('deny'),('risk'),('unknown'),('other'),('monthcap'),('invalid'),('abort'),('collisiona'),('collisionb'),('differentacct'),('cloud'),('bench');
+                    INSERT INTO wallet(workspace_id) VALUES ('race'),('dupe'),('roll'),('prepaid'),('deny'),('risk'),('unknown'),('other'),('monthcap'),('invalid'),('abort'),('collisiona'),('collisionb'),('differentacct'),('cloud'),('scheduled'),('bench');
                     INSERT INTO allowance(workspace_id,kind,id,starts_at,ends_at,included_limit)
                     SELECT workspace_id,x.k,x.i,x.s::timestamptz,x.e::timestamptz,100 FROM wallet CROSS JOIN (VALUES
                      ('week','w1','2027-01-25T00:00:00Z','2027-02-01T00:00:00Z'),('week','w2','2027-02-01T00:00:00Z','2027-02-08T00:00:00Z'),('week','w3','2027-02-08T00:00:00Z','2027-02-15T00:00:00Z'),
@@ -354,6 +355,23 @@ def run(reviewed=False):
                 assert pump() is None
                 assert query(tx("cloud","SELECT included_used FROM nimmee_billing.allowance WHERE id='w2'"))=="6"
                 print("PASS disposable outbox to subprocess, lost response, verified recovery and no repeat effect",flush=True)
+                def scheduler(phase):
+                    node=shutil.which("node")
+                    if not node:
+                        raise RuntimeError("Node 24 required for scheduler integration")
+                    subprocess.run([node,str(HERE/"disposable-scheduler.ts"),phase],cwd=root,
+                        env={**env,"NIMMEE_DISPOSABLE":"scheduled"},check=True,timeout=20)
+
+                scheduler("deliver")
+                assert query(tx("scheduled","SELECT included_held FROM nimmee_billing.allowance WHERE id='w2'"))=="12"
+                restart_database()
+                proof=json.loads((root/"scheduled.json").read_text())
+                assert proof==dict(hold="hold",account="account0",receipt="scheduled-receipt",actual=3,output=12)
+                trusted("scheduled",proof["hold"],proof["receipt"],proof["actual"],account=proof["account"])
+                scheduler("recover")
+                assert query(tx("scheduled","SELECT included_used,included_held FROM nimmee_billing.allowance WHERE id='w2'"))=="3|0"
+                assert query(tx("scheduled","SELECT count(*) FROM nimmee_billing.dispatch_outbox"))=="1"
+                print("PASS scheduled route to reservation, execution, restart, verified recovery and replay",flush=True)
                 elapsed=[]
                 for i in range(24):
                     run_id=f"timed{i}"
