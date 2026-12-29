@@ -1,0 +1,55 @@
+name: Journal browser
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/journal-browser.yml'
+      - 'tools/journal-browser/**'
+      - 'apps/local/**'
+      - 'packages/ui/**'
+      - 'packages/contracts/**'
+      - 'package-lock.json'
+permissions:
+  contents: read
+jobs:
+  journal:
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm ci --prefix tools/journal-browser --ignore-scripts --no-audit --no-fund
+      - name: Exercise synthetic SQLite and browser flows
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PLAYWRIGHT_MODULE="file://$PWD/tools/journal-browser/node_modules/playwright-core/index.mjs"
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          google-chrome --version
+          suite=apps/local/web-journal-integration
+          node "$suite/browser.mjs"
+          if [[ -f "$suite/workspace.browser.mjs" ]]; then
+            node "$suite/workspace.browser.mjs"
+          fi
+      - name: Verify pending integration heads
+        if: github.head_ref == 'ci/307-journal-browser' && github.event.pull_request.head.repo.full_name == github.repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PLAYWRIGHT_MODULE="file://$PWD/tools/journal-browser/node_modules/playwright-core/index.mjs"
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          git config user.name CI
+          git config user.email ci@example.invalid
+          suite=apps/local/web-journal-integration
+          git merge --no-edit 4bec5b82bafc3bf3be772dddbf03aa06bc0fb15b
+          node "$suite/browser.mjs"
+          git merge --no-edit 49115c613bf7a712a849eb2e6b0a90d7014f9663
+          node "$suite/browser.mjs"
+          node "$suite/workspace.browser.mjs"
