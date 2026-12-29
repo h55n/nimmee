@@ -3,6 +3,10 @@ on:
   pull_request:
     paths:
       - apps/api/billing/**
+      - apps/api/cloud-occurrences/**
+      - apps/api/cloud-admission/**
+      - packages/core/src/route-planner.ts
+      - packages/core/src/budget.ts
       - .github/workflows/billing-postgres.yml
 permissions:
   contents: read
@@ -16,6 +20,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
       - name: Exercise the disposable database
         env:
           PG_BINDIR: /usr/lib/postgresql/16/bin
