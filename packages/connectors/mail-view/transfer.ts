@@ -110,7 +110,11 @@ function literal(text:string):LiteralBody{
   const ranges:{start:number;end:number}[]=[];
   let start=0,limited=false;
   while(start<text.length){
-    const newline=text.indexOf('\n',start),end=newline===-1?text.length:newline+1;
+    let end=start;
+    while(end<text.length){
+      const code=text.charCodeAt(end++);
+      if(code===0x000a||code===0x2028||code===0x2029)break;
+    }
     if(text[start]==='>'){
       const last=ranges.at(-1);
       if(last&&last.end===start)last.end=end;
