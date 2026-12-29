@@ -4,6 +4,7 @@ import ts from 'typescript';
 import {MAX_COMMAND_BYTES,WireError} from '../../../packages/contracts/v1/wire.ts';
 import {FixtureError,errorResult,type FixtureHost} from './host.ts';
 
+const headerLimit=24;
 const assets=new Map<string,{body:string;type:string}>();
 const moduleType='text/javascript; charset=utf-8';
 for(const [route,file,type] of [
@@ -44,6 +45,7 @@ export async function startFixtureServer(fixture:FixtureHost,port=0){
   let hostname='',origin='';
   const server=createServer((req,res)=>{void (async()=>{
     try{
+      if(req.rawHeaders.length>2*headerLimit){res.writeHead(431,{...security,Connection:'close'}).end();return;}
       if(header(req,'host')!==hostname)throw new FixtureError('forbidden',403);
       const suppliedOrigin=header(req,'origin');if((suppliedOrigin!==undefined&&suppliedOrigin!==origin)||(req.method==='POST'&&suppliedOrigin!==origin))throw new FixtureError('forbidden',403);
       const path=req.url??'',asset=assets.get(path);
@@ -60,7 +62,7 @@ export async function startFixtureServer(fixture:FixtureHost,port=0){
       throw new FixtureError('not_found',404);
     }catch(error){const result=error instanceof WireError?{status:error.status,code:error.code}:errorResult(error);if(!res.headersSent&&!res.destroyed)json(res,result.status,{code:result.code});}
   })();});
-  server.requestTimeout=5000;server.headersTimeout=5000;server.keepAliveTimeout=500;server.maxHeadersCount=24;
+  server.requestTimeout=5000;server.headersTimeout=5000;server.keepAliveTimeout=500;server.maxHeadersCount=headerLimit+1;
   await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
   const address=server.address();if(!address||typeof address==='string'){server.close();throw new FixtureError('unavailable',503);}
   hostname=`127.0.0.1:${address.port}`;origin=`http://${hostname}`;
