@@ -34,6 +34,4 @@ jobs:
           google-chrome --version
           suite=apps/local/web-journal-integration
           node "$suite/browser.mjs"
-          if [[ -f "$suite/workspace.browser.mjs" ]]; then
-            node "$suite/workspace.browser.mjs"
-          fi
+          node "$suite/workspace.browser.mjs"
