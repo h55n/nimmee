@@ -94,20 +94,37 @@ export class MailSearch {
   #lastTime = 0;
   #scopeKey: string | null = null;
   #generation = Symbol();
-  #setScope(key: string | null) {
+  #retire() {
+    this.#saved.clear();
+    this.#scopeKey = null;
+    this.#generation = Symbol();
+  }
+  #setScope(key: string) {
     if (this.#scopeKey !== key) {
-      this.#saved.clear();
+      this.#retire();
       this.#scopeKey = key;
-      this.#generation = Symbol();
+    }
+  }
+  #validated<T>(validate: () => T): T {
+    const generation = this.#generation;
+    try {
+      const result = validate();
+      if (generation !== this.#generation) fail();
+      return result;
+    } catch {
+      if (generation === this.#generation) this.#retire();
+      return fail();
     }
   }
   #current(): Readonly<Scope> {
+    const generation = this.#generation;
     try {
       const current = scope(this.#broker.current());
+      if (generation !== this.#generation) fail();
       this.#setScope(digest(current));
       return current;
     } catch {
-      this.#setScope(null);
+      if (generation === this.#generation) this.#retire();
       return fail();
     }
   }
@@ -128,19 +145,21 @@ export class MailSearch {
     s: Readonly<Scope>,
     asked: ReadonlyArray<Readonly<Route>>,
   ): Set<string> {
-    const raw = record(
-      this.#broker.authorize(s, Object.freeze(asked.slice())),
-      ["scope", "granted"],
-    );
-    if (digest(scope(raw.scope)) !== digest(s)) fail();
-    const expected = new Set(asked.map((r) => digest(r)));
-    const granted = new Set<string>();
-    for (const r of list(raw.granted, asked.length, route)) {
-      const key = digest(r);
-      if (!expected.has(key) || granted.has(key)) fail();
-      granted.add(key);
-    }
-    return granted;
+    return this.#validated(() => {
+      const raw = record(
+        this.#broker.authorize(s, Object.freeze(asked.slice())),
+        ["scope", "granted"],
+      );
+      if (digest(scope(raw.scope)) !== digest(s)) fail();
+      const expected = new Set(asked.map((r) => digest(r)));
+      const granted = new Set<string>();
+      for (const r of list(raw.granted, asked.length, route)) {
+        const key = digest(r);
+        if (!expected.has(key) || granted.has(key)) fail();
+        granted.add(key);
+      }
+      return granted;
+    });
   }
   async search(
     input: Query,
@@ -167,11 +186,25 @@ export class MailSearch {
         );
       }
       let generation: symbol | null = null;
+      let continuationExpiry: number | null = null;
+      let expectedScope: string | null = null;
       const check = () => {
-        if (generation !== null && generation !== this.#generation) fail();
         if (this.#now() >= deadline && !ctrl.signal.aborted)
           ctrl.abort("timed-out");
         if (ctrl.signal.aborted) interrupted();
+        if (expectedScope !== null) {
+          if (generation !== this.#generation) fail();
+          const current = digest(this.#current());
+          if (current !== expectedScope || generation !== this.#generation) fail();
+        }
+        const now = this.#now();
+        if (now >= deadline && !ctrl.signal.aborted)
+          ctrl.abort("timed-out");
+        if (ctrl.signal.aborted) interrupted();
+        if (generation !== null && generation !== this.#generation) fail();
+        if (continuationExpiry !== null && now >= continuationExpiry)
+          throw new Fault("invalid-cursor");
+        return now;
       };
       const wait = async <T>(make: () => Promise<T>): Promise<T> => {
         check();
@@ -195,6 +228,9 @@ export class MailSearch {
           ]);
           check();
           return v;
+        } catch (error) {
+          check();
+          throw error;
         } finally {
           ctrl.signal.removeEventListener("abort", stop);
         }
@@ -202,6 +238,7 @@ export class MailSearch {
       check();
       const s = this.#current();
       generation = this.#generation;
+      expectedScope = digest(s);
       if (q.account !== s.account) fail();
       const binding = digest([s, q]);
       for (const [k, v] of this.#saved)
@@ -216,6 +253,7 @@ export class MailSearch {
           throw new Fault("invalid-cursor");
         this.#saved.delete(cursor);
         expires = saved.expires;
+        continuationExpiry = expires;
         pos = saved.position;
       }
       const hits: Hit[] = [],
@@ -223,46 +261,45 @@ export class MailSearch {
       let more = false;
       for (let pages = 0; pages < 4; pages++) {
         check();
-        this.#current();
+        const raw = await wait(() => this.#broker.page(s, pos.token, 32, ctrl.signal));
         check();
-        const source = record(
-          await wait(() => this.#broker.page(s, pos.token, 32, ctrl.signal)),
-          ["scope", "token", "next", "routes"],
-        );
-        if (
-          digest(scope(source.scope)) !== digest(s) ||
-          token(source.token) !== pos.token
-        )
-          fail();
-        const next = token(source.next),
-          routes = list(source.routes, 32, route),
-          pageKey = digest([pos.token, next, routes]),
-          currentKey = digest(pos.token);
-        if (
-          pos.tokens.has(currentKey) ||
-          (next !== null &&
-            (currentKey === digest(next) || pos.tokens.has(digest(next))))
-        )
-          fail();
-        if (
-          pos.offset > 0 &&
-          (pageKey !== pos.pageDigest || pos.offset >= routes.length)
-        )
-          fail();
-        const once = new Set<string>();
-        for (let i = 0; i < routes.length; i++) {
-          const r = routes[i];
-          if (once.has(r.message) || (i > 0 && !ordered(routes[i - 1], r)))
+        const {next, routes} = this.#validated(() => {
+          const source = record(raw, ["scope", "token", "next", "routes"]);
+          if (digest(scope(source.scope)) !== digest(s) || token(source.token) !== pos.token)
             fail();
-          once.add(r.message);
-          if (i >= pos.offset && pos.ids.has(digest(r.message))) fail();
-        }
-        if (
-          pos.anchor &&
-          routes[pos.offset] &&
-          !ordered(pos.anchor, routes[pos.offset])
-        )
-          fail();
+          return {next: token(source.next), routes: list(source.routes, 32, route)};
+        });
+        check();
+        const {pageKey, currentKey} = this.#validated(() => {
+          const pageKey = digest([pos.token, next, routes]),
+            currentKey = digest(pos.token);
+          if (
+            pos.tokens.has(currentKey) ||
+            (next !== null &&
+              (currentKey === digest(next) || pos.tokens.has(digest(next))))
+          )
+            fail();
+          if (
+            pos.offset > 0 &&
+            (pageKey !== pos.pageDigest || pos.offset >= routes.length)
+          )
+            fail();
+          const once = new Set<string>();
+          for (let i = 0; i < routes.length; i++) {
+            const r = routes[i];
+            if (once.has(r.message) || (i > 0 && !ordered(routes[i - 1], r)))
+              fail();
+            once.add(r.message);
+            if (i >= pos.offset && pos.ids.has(digest(r.message))) fail();
+          }
+          if (
+            pos.anchor &&
+            routes[pos.offset] &&
+            !ordered(pos.anchor, routes[pos.offset])
+          )
+            fail();
+          return {pageKey, currentKey};
+        });
         let i = pos.offset;
         for (; i < routes.length; ) {
           check();
@@ -273,6 +310,7 @@ export class MailSearch {
           check();
           if (permitted && routeMatch(q, r)) {
             const body = await wait(() => this.#broker.read(s, r, ctrl.signal));
+            check();
             if (this.#proof(s, [r]).size !== 1) fail();
             check();
             const m = visible(body);
@@ -309,16 +347,12 @@ export class MailSearch {
           break;
       }
       check();
-      if (cursor !== null && this.#now() >= expires)
-        throw new Fault("invalid-cursor");
       if (this.#proof(s, included).size !== included.length) fail();
-      check();
-      if (cursor !== null && this.#now() >= expires)
-        throw new Fault("invalid-cursor");
+      const finalTime = check();
       let handle: string | null = null;
       if (
         more &&
-        this.#now() < expires &&
+        finalTime < expires &&
         this.#saved.size < this.#capacity &&
         pos.ids.size < 1024 &&
         pos.tokens.size < 32
