@@ -22,3 +22,11 @@ section,.nimmee-command-palette { background:var(--surface); padding:1rem; borde
 .nimmee-command-palette li[aria-disabled="true"] { cursor:default; color:var(--secondary); }
 .nimmee-command-palette li span,.nimmee-command-palette li small { display:block; color:var(--secondary); }
 .nimmee-command-palette output { display:block; margin:0 0 .75rem; }
+
+@media (max-height:480px) {
+  .nimmee-command-palette[open] { display:flex; flex-direction:column; gap:.35rem; padding:.5rem; }
+  .nimmee-command-palette[open] > :not(ul) { flex:none; }
+  .nimmee-command-palette h2,.nimmee-command-palette ul,.nimmee-command-palette output { margin:0; }
+  .nimmee-command-palette ul { flex:1 1 auto; min-height:0; max-height:none; }
+  .nimmee-command-palette > button { align-self:flex-start; }
+}
