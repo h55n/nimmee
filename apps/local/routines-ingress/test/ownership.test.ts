@@ -12,6 +12,46 @@ const options = { resolveKey: (_: string, revision: number) => secret(revision),
 const expectedOwner = 0x4e4d5237
 const rejected = /Dedicated routine event database required/
 
+test('the first routine ownership read already has a bounded busy handler', t => {
+  const { location } = fixture(t)
+  const db = new DatabaseSync(location)
+  const prepare = db.prepare.bind(db)
+  let observed = false
+  t.mock.method(db, 'prepare', (sql: string) => {
+    if (!observed && sql === 'PRAGMA main.application_id') {
+      observed = true
+      assert.equal(prepare('PRAGMA busy_timeout').get()?.timeout, 5000)
+    }
+    return prepare(sql)
+  })
+  try {
+    db.exec('PRAGMA busy_timeout=0')
+    createRoutineIngress(db, options)
+    assert.equal(observed, true)
+  } finally { db.close() }
+})
+
+test('a concurrent initialization between marker reads cannot split the ownership snapshot', t => {
+  const { location } = fixture(t, db => db.exec('PRAGMA journal_mode=WAL'))
+  const first = new DatabaseSync(location)
+  const second = new DatabaseSync(location)
+  const prepare = first.prepare.bind(first)
+  let raced = false
+  t.mock.method(first, 'prepare', (sql: string) => {
+    if (!raced && sql === 'PRAGMA main.user_version') {
+      raced = true
+      createRoutineIngress(second, options)
+    }
+    return prepare(sql)
+  })
+  try {
+    createRoutineIngress(first, options)
+    assert.equal(raced, true)
+    assert.equal(first.isTransaction, false)
+    assert.equal(prepare('PRAGMA main.application_id').get()?.application_id, expectedOwner)
+  } finally { second.close(); first.close() }
+})
+
 function fixture(t: TestContext, initialize?: (db: DatabaseSync) => void) {
   const dir = mkdtempSync(join(tmpdir(), 'routine-database-ownership-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -28,6 +68,19 @@ function assertUnchanged(location: string) {
   finally { db.close() }
   assert.deepEqual(readFileSync(location), prior)
 }
+
+test('refusal restores the borrowed connection timeout and preserves an existing transaction', () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    db.exec('CREATE TABLE other(id INTEGER); PRAGMA busy_timeout=37')
+    assert.throws(() => createRoutineIngress(db, options), rejected)
+    assert.equal(db.prepare('PRAGMA busy_timeout').get()?.timeout, 37)
+    db.exec('BEGIN')
+    assert.throws(() => createRoutineIngress(db, options))
+    assert.equal(db.isTransaction, true)
+    assert.equal(db.prepare('PRAGMA busy_timeout').get()?.timeout, 37)
+  } finally { db.close() }
+})
 
 test('refuse a foreign database with a legitimate sqliteMetadata table before any persistent write', t => {
   const { location } = fixture(t, db => db.exec(`

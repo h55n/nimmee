@@ -1,4 +1,3 @@
-/** Offline inventory and manifest conformance. A catalog entry never grants access. */
 export const HOSTS = ['local', 'cloud', 'self-hosted'] as const
 export const KINDS = ['app', 'skill', 'agent'] as const
 export const ACCESS = ['read', 'write'] as const
@@ -66,7 +65,6 @@ export function parseInventory(markdown: string, expectedCount = 269): readonly 
   return Object.freeze(entries)
 }
 
-/** Accept only reviewable synthetic manifests. Never execute fields or resolve URLs. */
 export function parseFixtureManifest(input: unknown): Manifest {
   const v = record(input, [
     'testId', 'manifestId', 'name', 'schemaVersion', 'revision', 'kind', 'category', 'author',
@@ -139,9 +137,6 @@ export class FixtureCatalog {
   }
 }
 
-/** The repository indexes provider names, not actual provider manifests.
- * Generate explicit synthetic inputs for lifecycle tests, without inferring vendor capabilities.
- */
 export function fixtureManifests(entries: readonly InventoryEntry[]): readonly Manifest[] {
   return entries.map(entry => parseFixtureManifest({
     ...entry, schemaVersion: 1, revision: 'fixture-v1', kind: 'app', category: 'conformance-fixture',

@@ -1,4 +1,3 @@
-// Compatibility probe for a separate, reviewed local checkout of #4. No network.
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
