@@ -141,9 +141,10 @@ export class MemoryReview{
   }
 
   async apply(rawScope:Scope,input:unknown,proof?:unknown):Promise<Result>{
-    const s=scope(rawScope),c=command(input),digest=sha(c);
+    const s=scope(rawScope),c=command(input);
     if(c.action==='stage' && proof!==undefined)throw new TypeError('unexpected_review');
     const reviewed=c.action==='stage'?null:review(proof);
+    const digest=sha(['memory-review-receipt-v2',s,c,reviewed]);
     const initial=this.#db.read(()=>{
       const prior=this.#receipt(s,c,digest);
       return prior?{prior}:{old:this.#basis(s,c)};
@@ -164,6 +165,8 @@ export class MemoryReview{
           throw new Error('review_used');
         if(this.#broker.confirms(s,c.noteId,reviewed.id,target.reviewDigest)!==true)throw new Error('review_required');
       }
+      if(observed)this.#matchSource(s,c.noteId,'review',observed);
+      this.#permit(s,'review',c.noteId);
       this.#db.run('INSERT INTO note_revision VALUES (?,?,?,?,?,?,?,?,?,?)',...key,c.noteId,note.revision,note.status,
         ref.sourceId,ref.generation,ref.contentSha256,ref.bytes);
       this.#db.run(`INSERT INTO note_head VALUES (?,?,?,?,?)

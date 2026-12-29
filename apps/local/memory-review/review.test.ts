@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync,readFileSync,rmSync,statSync,writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,7 +8,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { MemoryReview,type Broker,type Preview } from './index.ts';
-import type { Command,Scope,Source } from './spec.ts';
+import { command as normalizedCommand,type Command,type Scope,type Source } from './spec.ts';
 
 const owner:Scope={workspaceId:'fixture-workspace',agentId:'fixture-agent',ownerId:'fixture-owner',
   authorizationRevision:'3',policyRevision:'6',audience:'private'};
@@ -22,7 +23,7 @@ async function fixture(){
   writeFileSync(note,initial);
   const handle=await open(note,'r'),approved=new Map<string,string>();
   const state={sourceId:'fixture-source',generation:'1',borrowCount:0,allowed:true,available:true,
-    auth:'3',policy:'6',onBorrow:(_kind:'review'|'recall')=>{},fault:false};
+    auth:'3',policy:'6',onBorrow:(_kind:'review'|'recall')=>{},onConfirm:()=>{},fault:false};
   const allow=(s:Scope,_op:string,id:string|null)=>s.workspaceId===owner.workspaceId && s.agentId===owner.agentId &&
     s.ownerId===owner.ownerId && s.authorizationRevision===state.auth && s.policyRevision===state.policy &&
     (id===null || id===noteId) && state.allowed;
@@ -40,7 +41,7 @@ async function fixture(){
       state.onBorrow(op);
       return {source:prior,handle};
     },
-    confirms(_s,_id,reviewId,digest){return approved.get(reviewId)===digest;},
+    confirms(_s,_id,reviewId,digest){state.onConfirm();return approved.get(reviewId)===digest;},
   };
   let service=new MemoryReview(file,broker);
   const f={file,note,handle,state,broker,get service(){return service;},
@@ -313,5 +314,138 @@ test('reject raw text and path inputs and forbid updates to an existing revision
     const check=new DatabaseSync(f.file);
     try{assert.throws(()=>check.exec("UPDATE note_revision SET status='reviewed'"),/immutable_review_revision/);}
     finally{check.close();}
+  }finally{await f.cleanup();}
+});
+
+
+function persisted(file:string):unknown{
+  const db=new DatabaseSync(file,{readOnly:true});
+  try{return {
+    heads:db.prepare('SELECT * FROM note_head ORDER BY workspace,agent,owner,note').all(),
+    revisions:db.prepare('SELECT * FROM note_revision ORDER BY workspace,agent,owner,note,v').all(),
+    receipts:db.prepare('SELECT * FROM receipt ORDER BY workspace,agent,owner,note,key').all(),
+    controls:db.prepare('SELECT * FROM controls ORDER BY workspace,agent,owner').all(),
+  };}finally{db.close();}
+}
+
+for(const field of ['id','digest'] as const)test('recorded review rejects a different normalized proof '+field,async()=>{
+  const f=await fixture();
+  try{
+    await f.stage();
+    const c=req('promote','promote',1),p=f.proof(await f.service.preview(owner,c),'review-1');
+    const applied=await f.service.apply(owner,c,p);
+    f.reopen();
+    const before=persisted(f.file),borrowed=f.state.borrowCount;
+    const changed=field==='id'?{...p,id:'review-2'}:{...p,digest:'0'.repeat(64)};
+    await assert.rejects(f.service.apply(owner,c,changed),/key_reused/);
+    await assert.rejects(f.service.apply(owner,{...c,key:'another-key'},p),/stale_review_revision/);
+    assert.deepEqual(await f.service.apply(owner,c,{digest:p.digest,id:p.id}),{...applied,replay:true});
+    assert.equal(f.state.borrowCount,borrowed);
+    assert.deepEqual(persisted(f.file),before);
+    assert.equal(readFileSync(f.note,'utf8'),initial);
+  }finally{await f.cleanup();}
+});
+
+for(const field of ['authorizationRevision','policyRevision'] as const)test('stage and reviewed receipt reject a permitted changed '+field,async()=>{
+  const f=await fixture();
+  try{
+    const stage=req('stage','stage'),staged=await f.service.apply(owner,stage);
+    const c=req('promote','promote',1),proof=f.proof(await f.service.preview(owner,c),'review-1');
+    const applied=await f.service.apply(owner,c,proof);
+    f.reopen();
+    const before=persisted(f.file),borrowed=f.state.borrowCount;
+    const changed={...owner,[field]:'9'};
+    if(field==='authorizationRevision')f.state.auth='9';else f.state.policy='9';
+    assert.ok(f.service.inspect(changed,noteId));
+    const outcomes=await Promise.allSettled([f.service.apply(changed,stage),f.service.apply(changed,c,proof)]);
+    assert.deepEqual(outcomes.map(result=>result.status==='rejected'?String(result.reason):result.status),
+      ['Error: key_reused','Error: key_reused']);
+    await assert.rejects(f.service.apply(owner,c,proof),/not_authorized/);
+    f.state.auth=owner.authorizationRevision;f.state.policy=owner.policyRevision;
+    const reordered={audience:owner.audience,policyRevision:owner.policyRevision,authorizationRevision:owner.authorizationRevision,
+      ownerId:owner.ownerId,agentId:owner.agentId,workspaceId:owner.workspaceId};
+    assert.deepEqual(await f.service.apply(reordered,{key:stage.key,expected:stage.expected,noteId:stage.noteId,action:stage.action}),
+      {...staged,replay:true});
+    assert.deepEqual(await f.service.apply(reordered,c,proof),{...applied,replay:true});
+    await assert.rejects(f.service.apply(owner,stage,proof),/unexpected_review/);
+    assert.equal(f.state.borrowCount,borrowed);
+    assert.deepEqual(persisted(f.file),before);
+    assert.equal(readFileSync(f.note,'utf8'),initial);
+  }finally{await f.cleanup();}
+});
+
+test('legacy command-only synthetic receipts fail closed without rewrite or migration',async()=>{
+  const f=await fixture();
+  try{
+    const stage=req('stage','stage');await f.service.apply(owner,stage);
+    const c=req('promote','promote',1),proof=f.proof(await f.service.preview(owner,c),'legacy-review');
+    await f.service.apply(owner,c,proof);
+    const db=new DatabaseSync(f.file);
+    try{
+      const update=db.prepare('UPDATE receipt SET digest=? WHERE key=?');
+      for(const item of [stage,c])update.run(createHash('sha256').update(JSON.stringify(normalizedCommand(item))).digest('hex'),item.key);
+    }finally{db.close();}
+    f.reopen();
+    const before=persisted(f.file),borrowed=f.state.borrowCount;
+    await assert.rejects(f.service.apply(owner,stage),/key_reused/);
+    await assert.rejects(f.service.apply(owner,c,proof),/key_reused/);
+    assert.equal(f.state.borrowCount,borrowed);
+    assert.deepEqual(persisted(f.file),before);
+    assert.equal(readFileSync(f.note,'utf8'),initial);
+  }finally{await f.cleanup();}
+});
+
+test('revocation during a borrowed review denies the pending receipt and preserves the existing stage',async()=>{
+  const f=await fixture();
+  try{
+    await f.stage();
+    const c=req('promote','promote',1),proof=f.proof(await f.service.preview(owner,c),'review-1');
+    const before=persisted(f.file);
+    f.state.onBorrow=()=>{f.state.auth='9';};
+    await assert.rejects(f.service.apply(owner,c,proof),/not_authorized/);
+    assert.deepEqual(persisted(f.file),before);
+    assert.equal(readFileSync(f.note,'utf8'),initial);
+  }finally{await f.cleanup();}
+});
+
+
+for(const drift of ['authorization','source'] as const)test('confirmation callback '+drift+' drift denies the pending reviewed receipt',async()=>{
+  const f=await fixture();
+  try{
+    await f.stage();
+    const c=req('promote','promote',1),proof=f.proof(await f.service.preview(owner,c),'review-1');
+    const before=persisted(f.file);
+    f.state.onConfirm=()=>{if(drift==='authorization')f.state.allowed=false;else f.state.generation='2';};
+    await assert.rejects(f.service.apply(owner,c,proof),drift==='authorization'?/not_authorized/:/note_source_changed/);
+    assert.deepEqual(persisted(f.file),before);
+    assert.equal(readFileSync(f.note,'utf8'),initial);
+    f.state.onConfirm=()=>{};f.state.allowed=true;f.state.generation='1';
+    const applied=await f.service.apply(owner,c,proof);
+    assert.deepEqual(applied,{revision:2,status:'reviewed',replay:false});
+    f.reopen();
+    assert.deepEqual(await f.service.apply(owner,c,proof),{...applied,replay:true});
+    assert.deepEqual(counts(f.file),[1,2,2]);
+    assert.equal(readFileSync(f.note,'utf8'),initial);
+  }finally{await f.cleanup();}
+});
+
+test('archive confirmation callback revocation blocks the no-source receipt',async()=>{
+  const f=await fixture();
+  try{
+    await f.stage();
+    const c=req('archive','archive',1),proof=f.proof(await f.service.preview(owner,c),'archive-review');
+    const before=persisted(f.file),borrowed=f.state.borrowCount;
+    f.state.onConfirm=()=>{f.state.allowed=false;};
+    await assert.rejects(f.service.apply(owner,c,proof),/not_authorized/);
+    assert.deepEqual(persisted(f.file),before);
+    assert.equal(f.state.borrowCount,borrowed);
+    assert.equal(readFileSync(f.note,'utf8'),initial);
+    f.state.onConfirm=()=>{};f.state.allowed=true;
+    const applied=await f.service.apply(owner,c,proof);
+    assert.deepEqual(applied,{revision:2,status:'archived',replay:false});
+    assert.deepEqual(await f.service.apply(owner,c,proof),{...applied,replay:true});
+    assert.deepEqual(counts(f.file),[1,2,2]);
+    assert.equal(f.state.borrowCount,borrowed);
+    assert.equal(readFileSync(f.note,'utf8'),initial);
   }finally{await f.cleanup();}
 });
