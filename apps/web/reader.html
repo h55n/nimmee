@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en" data-theme="system">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Transcript reader · Nimmee</title>
+<script src="/theme.js"></script>
+<link rel="stylesheet" href="/ui/theme.css">
+<link rel="stylesheet" href="/reader.css">
+</head>
+<body>
+<header><a href="/" class="brand">nimmee</a><a href="/">Return to setup</a></header>
+<main>
+  <div class="intro">
+    <span class="eyebrow">LOCAL FILE</span>
+    <h1>Transcript reader</h1>
+    <p>Read a saved conversation on this device. The file stays in this tab. Its contents and authors are unverified.</p>
+    <div class="tools">
+      <input type="file" id="file" accept=".json,application/json" hidden>
+      <button id="choose" class="button primary" type="button">Open transcript</button>
+      <button id="close" type="button" class="button outline" hidden>Close file</button>
+    </div>
+    <p id="notice" role="status">Choose an original Nimmee JSON export up to 8 MiB.</p>
+  </div>
+  <section id="reader" aria-label="Saved conversation" hidden>
+    <div class="filters">
+      <label>Search messages or authors<input type="search" id="query" maxlength="120" autocomplete="off" spellcheck="false" placeholder="Find in conversation"></label>
+      <label>Author name<input type="search" id="authorFilter" maxlength="120" autocomplete="off" placeholder="Any author"></label>
+      <label>Written by<select id="role"><option value="all">Everyone</option><option value="member">Members</option><option value="assistant">Assistants</option></select></label>
+      <label class="check"><input type="checkbox" id="files"> With attachments</label>
+      <button type="button" id="reset" class="button outline">Reset filters</button>
+    </div>
+    <div class="summary"><h2 id="results" tabindex="-1" aria-live="polite" aria-atomic="true"></h2></div>
+    <div id="context" hidden>
+      <span id="position" role="status"></span>
+      <button id="earlier" class="button outline">Previous match</button>
+      <button id="later" class="button outline">Next match</button>
+      <button id="back" class="button outline">Back to results</button></div>
+    <ol id="messages"></ol>
+    <nav aria-label="Message pages">
+      <button id="prev" class="button outline">Previous</button>
+      <span id="page"></span>
+      <button id="next" class="button outline">Next</button>
+    </nav>
+  </section>
+</main>
+<script type="module" src="/reader.mjs"></script>
+</body>
+</html>
