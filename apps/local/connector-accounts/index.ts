@@ -66,11 +66,15 @@ function watermarks(db:DatabaseSync,scope:DirectoryScope):Map<string,Mark>{
   return marks;
 }
 function savedFor(db:DatabaseSync,scope:DirectoryScope,marks:Map<string,Mark>):Saved|undefined{
-  const row=db.prepare('SELECT * FROM main.connector_directory WHERE '+SCOPE).get(...params(scope));
+  const row=db.prepare(`SELECT revision,broker_revision,fingerprint,selection_state,selected_id,selected_account_revision,selected_status_revision,selected_broker_revision,selected_fingerprint,
+    CASE WHEN length(CAST(accounts AS BLOB))<=65536 THEN CAST(accounts AS BLOB) END AS accounts_bytes
+    FROM main.connector_directory WHERE `+SCOPE).get(...params(scope));
   if(!row){if(marks.size!==0)throw new Error('orphaned account watermark');return;}
-  if(!revision(row.revision)||!revision(row.broker_revision)||!digestString(row.fingerprint)||typeof row.accounts!=='string')throw new Error('invalid directory metadata');
-  const snapshot=parseSnapshot({scope,revision:row.broker_revision,accounts:JSON.parse(row.accounts)});
-  if(!snapshot||JSON.stringify(snapshot.accounts)!==row.accounts||hash(snapshot)!==row.fingerprint)throw new Error('invalid stored broker snapshot');
+  const raw=row.accounts_bytes;
+  if(!revision(row.revision)||!revision(row.broker_revision)||!digestString(row.fingerprint)||!(raw instanceof Uint8Array)||raw.byteLength===0||raw.byteLength>65536)throw new Error('invalid directory metadata');
+  const storedAccounts=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(raw);
+  const snapshot=parseSnapshot({scope,revision:row.broker_revision,accounts:JSON.parse(storedAccounts)});
+  if(!snapshot||JSON.stringify(snapshot.accounts)!==storedAccounts||hash(snapshot)!==row.fingerprint)throw new Error('invalid stored broker snapshot');
   for(const account of snapshot.accounts){
     const mark=marks.get(account.id);
     if(!mark||mark.present!==1||mark.accountRevision!==account.accountRevision||mark.statusRevision!==account.statusRevision||mark.digest!==hash(account))
