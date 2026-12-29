@@ -27,3 +27,12 @@
 .history-empty{color:var(--secondary);font-size:.9rem;padding:.4rem 0;}
 .host-workspace h2:focus-visible{outline:2px solid var(--accent);outline-offset:.15rem;}
 .history-selection-status{margin:.6rem 0 0;color:var(--secondary);font-size:.85rem;}
+.history-time-zone{margin:0;color:var(--secondary);font-size:.78rem;}
+.history-technical-toggle{justify-self:start;text-align:start;font-size:.82rem;min-height:44px;}
+.host-workspace:not([data-technical="open"]) .history-technical{display:none;}
+.history-exact{margin:0;color:var(--secondary);font-size:.78rem;line-height:1.5;overflow-wrap:anywhere;}
+.history-agent strong{color:var(--ink);font-size:.95rem;}
+.history-row-title{align-items:baseline;justify-content:flex-start;}
+.history-row-title>span:last-child{margin-inline-start:auto;}
+.history-row-ordinal{color:var(--secondary);font-size:.75rem;}
+.history-row-time time{font-variant-numeric:tabular-nums;}
