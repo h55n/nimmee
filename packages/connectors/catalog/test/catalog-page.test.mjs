@@ -3,7 +3,7 @@ import test from "node:test";
 import {loadIndexedCatalog,parseIndexedCatalog} from "../index.ts";
 import {collectIndexedRows,renderPublicCatalogPage} from "../../../../apps/web/catalog-page.mjs";
 
-test("public page contains every actual indexed row in readable noninteractive stable order",()=>{
+test("public page contains every actual indexed row in readable stable linked order",()=>{
   const catalog=loadIndexedCatalog(),expected=[];let after;
   for(let page=0;page<10;page++){
     const result=catalog.search("",100,after);expected.push(...result.matches);
@@ -14,7 +14,10 @@ test("public page contains every actual indexed row in readable noninteractive s
   const html=renderPublicCatalogPage(catalog);
   assert.equal((html.match(/class="catalog-row"/gu)??[]).length,expected.length);
   assert.equal((html.match(/<li hidden>/gu)??[]).length,0);
-  assert.equal((html.match(/<div class="catalog-row">/gu)??[]).length,expected.length);
+  assert.equal((html.match(/<a class="catalog-row" href="#I-002-\d{3}">/gu)??[]).length,expected.length);
+  for(const row of expected)assert.ok(html.includes('<li id="'+row.testId+'" tabindex="-1"><a class="catalog-row" href="#'+row.testId+'">'));
+  assert.equal(new Set([...html.matchAll(/<li id="(I-002-\d{3})" tabindex="-1">/gu)].map(match=>match[1])).size,expected.length);
+  assert.ok(html.includes('href="#main"'));
   assert.equal((html.match(/<button[^>]+class="catalog-row"/gu)??[]).length,0);
   assert.match(html,/id="catalog-search-controls"[^>]*hidden/);
   assert.match(html,/id="catalog-pages"[^>]*hidden/);

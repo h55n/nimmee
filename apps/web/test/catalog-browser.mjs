@@ -36,11 +36,19 @@ try{
         if(url.startsWith(base+"/"))return request.continue();
         fallbackExternal.push("Non-fixture request");return request.abort();
       });
-      await fallback.goto(route);
+      const lateId=expected.at(-1).testId;
+      await fallback.goto(route+"#"+lateId);
       const rows=fallback.locator("#catalog-entries > li:visible");
       const visible=await rows.evaluateAll(nodes=>nodes.map(row=>({displayName:row.querySelector(".catalog-name")?.textContent,manifestId:row.querySelector(".catalog-manifest")?.textContent,testId:row.querySelector(".catalog-test-id")?.textContent})));
       process.stdout.write(JSON.stringify({javaScriptEnabled,blockedModule,visibleIndexedRows:visible.length})+"\n");
       assert.deepEqual(visible,expected);
+      assert.equal(await fallback.locator(":target").getAttribute("id"),lateId);
+      assert.equal(await rows.last().getByRole("link").getAttribute("href"),"#"+lateId);
+      assert.equal(await rows.first().getByRole("link").getAttribute("href"),"#"+expected[0].testId);
+      assert.ok(await rows.last().getByRole("link").evaluate(node=>{
+        const style=getComputedStyle(node),plain=getComputedStyle(document.querySelector("#catalog-entries li:first-child a"));
+        return style.backgroundColor!==plain.backgroundColor&&style.borderColor!==plain.borderColor&&style.textDecorationLine.includes("underline");
+      }));
       assert.equal(blockedModule,javaScriptEnabled);
       assert.ok(await fallback.getByText(/indexed connectors. Use your browser/).isVisible());
       assert.equal(await fallback.getByRole("searchbox").count(),0);
@@ -101,19 +109,91 @@ try{
   }
   assert.equal((await records()).length,0);assert.ok(await page.getByText("No indexed connectors match this search.",{exact:true}).isVisible());assert.ok(await next.isDisabled());
   await search.fill("airtable");const target=expected.find(row=>row.manifestId==="airtable");assert.ok(target);
-  const selected=visible().filter({hasText:target.testId}).getByRole("button");
+  const selected=visible().filter({hasText:target.testId}).getByRole("link");
   await selected.focus();await page.keyboard.press("Enter");assert.ok(await detail.isVisible());assert.ok(await detailHeading.evaluate(node=>document.activeElement===node));
-  assert.equal(await selected.getAttribute("aria-expanded"),"true");
+  assert.equal(await selected.getAttribute("aria-current"),"location");
   assert.equal(await page.locator("#catalog-detail-name").textContent(),target.displayName);
   assert.equal(await page.locator("#catalog-detail-manifest").textContent(),target.manifestId);
   assert.equal(await page.locator("#catalog-detail-test").textContent(),target.testId);
+  assert.equal(new URL(page.url()).hash,"#"+target.testId);
+  assert.equal(await selected.getAttribute("href"),"#"+target.testId);
+  assert.ok(await selected.evaluate(node=>{
+    const style=getComputedStyle(node),rgb=value=>value.match(/[\d.]+/g).slice(0,3).map(v=>Number(v)/255);
+    const lum=value=>rgb(value).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4).reduce((sum,x,i)=>sum+x*[.2126,.7152,.0722][i],0);
+    const a=lum(style.color),b=lum(style.backgroundColor);
+    return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)>=4.5&&style.textDecorationLine.includes("underline");
+  }));
   await page.keyboard.press("Escape");assert.ok(!(await detail.isVisible()));assert.ok(await selected.evaluate(node=>document.activeElement===node));
+  assert.equal(new URL(page.url()).hash,"");
+  assert.equal(await search.inputValue(),"airtable");
   await page.keyboard.press("Enter");assert.ok(await detail.isVisible());await search.fill("Google Drive");assert.ok(!(await detail.isVisible()));
   assert.equal(await page.locator("#catalog-detail-name").textContent(),"");assert.equal(await page.locator("#catalog-detail-manifest").textContent(),"");assert.equal(await page.locator("#catalog-detail-test").textContent(),"");
+  assert.equal(new URL(page.url()).hash,"");
+  const firstId=expected[0].testId,lastId=expected.at(-1).testId;
+  await page.goto(route+"#"+lastId);
+  await page.waitForFunction(id=>document.getElementById("catalog-detail-test").textContent===id&&document.activeElement?.id==="catalog-detail-heading",lastId);
+  assert.deepEqual(await records(),expected.slice((pageCount-1)*pageSize));
+  assert.equal(await search.inputValue(),"");
+  assert.ok(await detailHeading.evaluate(node=>document.activeElement===node));
+  await page.reload();
+  await page.waitForFunction(id=>document.getElementById("catalog-detail-test").textContent===id&&document.activeElement?.id==="catalog-detail-heading",lastId);
+  assert.ok(await detailHeading.evaluate(node=>document.activeElement===node));
+  await page.evaluate(id=>{location.hash=id;},firstId);
+  await page.waitForFunction(id=>document.getElementById("catalog-detail-test").textContent===id&&document.activeElement?.id==="catalog-detail-heading",firstId);
+  assert.deepEqual(await records(),expected.slice(0,pageSize));
+  await page.goBack();
+  await page.waitForFunction(id=>document.getElementById("catalog-detail-test").textContent===id&&document.activeElement?.id==="catalog-detail-heading",lastId);
+  await page.goForward();
+  await page.waitForFunction(id=>document.getElementById("catalog-detail-test").textContent===id&&document.activeElement?.id==="catalog-detail-heading",firstId);
+  assert.ok(await detailHeading.evaluate(node=>document.activeElement===node));
+  await page.locator("#catalog-close-detail").press("Enter");
+  assert.equal(new URL(page.url()).hash,"");
+  assert.ok(await visible().first().getByRole("link").evaluate(node=>node===document.activeElement));
+  await page.mouse.move(0,0);
+  assert.ok(await visible().first().getByRole("link").evaluate(node=>{
+    const style=getComputedStyle(node),ordinary=getComputedStyle(node.closest("li").nextElementSibling.querySelector("a"));
+    return style.backgroundColor===ordinary.backgroundColor&&style.borderColor===ordinary.borderColor;
+  }),"Closed direct target must lose selection styling");
+  assert.equal(await page.locator("#catalog-entries a[aria-current]").count(),0);
+  await page.evaluate(id=>{
+    const normal=window.requestAnimationFrame;
+    window.requestAnimationFrame=function(callback){
+      window.requestAnimationFrame=normal;
+      window.releaseCatalogFocus=()=>callback(performance.now());
+      return 0;
+    };
+    location.hash=id;
+  },lastId);
+  await page.waitForFunction(id=>document.getElementById("catalog-detail-test").textContent===id&&typeof window.releaseCatalogFocus==="function",lastId,{polling:50});
+  await search.click();
+  await page.evaluate(()=>window.releaseCatalogFocus());
+  assert.ok(await search.evaluate(node=>node===document.activeElement));
+  assert.equal(await page.locator("#catalog-detail-test").textContent(),lastId);
+  await search.fill("airtable");
+  assert.equal(new URL(page.url()).hash,"");
+  assert.ok(!(await detail.isVisible()));
+  for(const hash of ["#I-002-000","#i-002-001","#I-002-001-extra","#%49-002-001","#does-not-exist"]){
+    await page.goto(route+hash);
+    await page.waitForFunction(()=>document.getElementById("catalog-detail").hidden);
+    assert.equal(await page.locator("#catalog-detail-test").textContent(),"");
+    assert.equal(await page.locator("#catalog-entries a[aria-current]").count(),0);
+  }
+  await page.goto(route+"#"+firstId);
+  await page.waitForFunction(id=>document.getElementById("catalog-detail-test").textContent===id&&document.activeElement?.id==="catalog-detail-heading",firstId);
+  await next.press("Enter");
+  assert.equal(new URL(page.url()).hash,"");
+  assert.ok(!(await detail.isVisible()));
+  assert.ok(await listHeading.evaluate(node=>node===document.activeElement));
+  assert.deepEqual(await records(),expected.slice(pageSize,pageSize*2));
+  await page.goto(route+"#"+lastId);
+  await page.waitForFunction(id=>document.getElementById("catalog-detail-test").textContent===id&&document.activeElement?.id==="catalog-detail-heading",lastId);
+  await page.locator(".skip-link").focus();await page.keyboard.press("Enter");
+  await page.waitForFunction(()=>location.hash==="#main"&&document.getElementById("catalog-detail").hidden);
+  assert.ok(await page.locator("#main").evaluate(node=>node===document.activeElement));
   const layouts=[];
   for(const width of [320,390,1440]){
     await page.setViewportSize({width,height:844});await search.fill("");await search.focus();await page.keyboard.press("Tab");
-    const first=visible().first().getByRole("button");assert.ok(await first.evaluate(node=>document.activeElement===node));
+    const first=visible().first().getByRole("link");assert.ok(await first.evaluate(node=>document.activeElement===node));
     await page.keyboard.press("Enter");assert.ok(await detail.isVisible());assert.ok(await detailHeading.evaluate(node=>document.activeElement===node));
     const layout=await page.evaluate(()=>({width:innerWidth,scrollWidth:document.documentElement.scrollWidth}));layouts.push(layout);
     assert.ok(layout.scrollWidth<=layout.width,JSON.stringify(layout));
