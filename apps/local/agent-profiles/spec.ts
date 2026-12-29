@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { types } from 'node:util';
 
 export type Profile = Readonly<{
   name: string;
@@ -55,8 +56,15 @@ function member<T extends string>(value: unknown, allowed: readonly T[]): T {
 }
 
 export function profile(raw: unknown): Profile {
-  const p = object(raw);
-  exact(p,['name','job','instructions','avatar','color','backdrop','notifications']);
+  if (types.isProxy(raw)) throw new TypeError('invalid_object');
+  const source = object(raw);
+  const fields = ['name','job','instructions','avatar','color','backdrop','notifications'] as const;
+  exact(source,fields);
+  const p: Record<string, unknown> = Object.fromEntries(fields.map(key => {
+    const entry = Object.getOwnPropertyDescriptor(source,key);
+    if (!entry || !entry.enumerable || !Object.hasOwn(entry,'value')) throw new TypeError('invalid_fields');
+    return [key,entry.value] as const;
+  }));
   if (typeof p.color !== 'string' || !/^#[0-9a-fA-F]{6}(?![\s\S])/.test(p.color)) throw new TypeError('invalid_color');
   return Object.freeze({
     name: bounded(p.name,80,false,false), job: bounded(p.job,160,false,false),
