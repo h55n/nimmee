@@ -250,3 +250,77 @@ export function createExcerptSelection(decoded) {
     dispose
   };
 }
+
+export const maxHighlightRanges = 64;
+
+export function highlightRanges(value, query) {
+  return highlightResult(value,query).ranges;
+}
+
+export function highlightResult(value, query, limit = Infinity) {
+  const needle = fold(query.trim());
+  if (!needle || !value) return {ranges:[],partial:false,work:0};
+  const canonical = fold(value);
+  if (!canonical.includes(needle)) return {ranges:[],partial:false,work:0};
+  const ascii = /^[\x00-\x7f]*$/u.test(value) && !value.includes("\r\n");
+  const work = Math.max(value.length*(ascii?1:2),canonical.length);
+  if (work > limit) return {ranges:[],partial:true,work:0};
+  if (ascii) {
+    return {...findRanges(canonical,needle,i=>i,i=>i+1),work};
+  }
+  if (typeof Intl.Segmenter !== "function") return {ranges:[],partial:true,work};
+  const segmenter = new Intl.Segmenter(undefined, {granularity:"grapheme"});
+  const parts = [], starts = [], ends = [];
+  let position=0;
+  for (const char of value) {
+    const part = fold(char);
+    parts.push(part);
+    for(let i=0;i<part.length;i++){starts.push(position);ends.push(position+char.length);}
+    position+=char.length;
+  }
+  let mapped;
+  if(parts.join("")===canonical) mapped=findRanges(canonical,needle,i=>starts[i],i=>ends[i]);
+  else {
+    const decomposedParts=[],offsets=[];
+    position=0;
+    for(const char of value){
+      const part=char.normalize("NFKD");
+      decomposedParts.push(part);
+      for(let i=0;i<part.length;i++)offsets.push([position,position+char.length]);
+      position+=char.length;
+    }
+    const decomposed=decomposedParts.join(""),folded=[],decomposedStarts=[],decomposedEnds=[];
+    for(const {segment,index} of segmenter.segment(decomposed)){
+      const part=fold(segment);
+      const start=offsets[index][0],end=offsets[index+segment.length-1][1];
+      folded.push(part);
+      for(let i=0;i<part.length;i++){decomposedStarts.push(start);decomposedEnds.push(end);}
+    }
+    if(folded.join("")!==canonical)return {ranges:[],partial:true,work};
+    mapped=findRanges(canonical,needle,i=>decomposedStarts[i],i=>decomposedEnds[i]);
+  }
+  const segments=segmenter.segment(value),expanded=[];
+  for(const [start,end] of mapped.ranges){
+    const first=segments.containing(start),last=segments.containing(end-1);
+    if(!first||!last)return {ranges:[],partial:true,work};
+    const left=first.index,right=last.index+last.segment.length,previous=expanded.at(-1);
+    if(previous&&left<=previous[1])previous[1]=Math.max(previous[1],right);
+    else expanded.push([left,right]);
+  }
+  return {ranges:expanded,partial:mapped.partial,work};
+}
+function findRanges(haystack,needle,startAt,endAt) {
+  const ranges = [];
+  let from = 0;
+  while (from < haystack.length) {
+    const at = haystack.indexOf(needle,from);
+    if (at < 0) break;
+    const start = startAt(at), end = endAt(at+needle.length-1);
+    const last = ranges.at(-1);
+    if (last && start <= last[1]) last[1] = Math.max(last[1],end);
+    else if (ranges.length < maxHighlightRanges) ranges.push([start,end]);
+    else return {ranges,partial:true};
+    from = at + 1;
+  }
+  return {ranges,partial:false};
+}

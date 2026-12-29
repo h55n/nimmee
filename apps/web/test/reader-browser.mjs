@@ -8,7 +8,8 @@ import {exportTranscript} from "../../local/transcript-export/export.ts";
 const {chromium} = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 const base = "http://127.0.0.1:" + Number(process.env.PORT ?? 4175);
 const sample = Array.from({length:51}, (_, i) => record(i + 1, {
-  text: i === 44 ? "Check the launch notes for Friday. <img src=outside>" :
+  author: i===44 ? "ΝΙΚΟΣ ﬃ" : record(i+1).author,
+  text: i === 44 ? "Check the launch notes for Friday. <img src=outside> e\u0301 É ﬃ ㄱㅏ ΟΣ/ος/οσ 👩‍💻 " + "z ".repeat(65) :
     i % 2 ? "The next review is scheduled for Friday." : "Which items need a second review?",
   attachments: i === 44 ? [{name:"notes.txt",size:128,mediaType:"text/plain"}] : []
 }));
@@ -19,9 +20,9 @@ try {
   for (const width of [390,1440,320]) {
     const page = await browser.newPage({viewport:{width,height:900}, colorScheme:width===390?"dark":"light"});
     page.setDefaultTimeout(5000);
-    const errors=[], requests=[];
+    const errors=[], requests=[], outside=[];
     page.on("pageerror", e=>errors.push(e.message));
-    await page.route("**/*", route=>new URL(route.request().url()).origin===base?route.continue():route.abort());
+    await page.route("**/*", route=>{if(new URL(route.request().url()).origin===base)return route.continue();outside.push(route.request().method());return route.abort();});
     await page.goto(base);
     await page.getByRole("link",{name:"Read a saved transcript"}).click();
     await page.waitForLoadState("load");
@@ -41,7 +42,39 @@ try {
     await query.fill("launch notes");
     await query.press("Enter");
     assert.equal(await rows.count(),1);
+    assert.deepEqual(await rows.locator(".message mark").allTextContents(),["launch notes"]);
+    assert.equal(await rows.locator(".message").textContent(),sample[44].text);
+    for (const [needle,expected] of [["é",["e\u0301","É"]],["fi",["ﬃ"]],["가",["ㄱㅏ"]],["οσ",["ΟΣ","ος","οσ"]],["💻",["👩‍💻"]],["<img",["<img"]]]) {
+      await query.fill(needle);
+      assert.equal(await rows.count(),1);
+      assert.deepEqual(await rows.locator(".message mark").allTextContents(),expected);
+      assert.equal(await rows.locator(".message").textContent(),sample[44].text);
+      assert.equal(await rows.locator("img").count(),0);
+      assert.ok(await query.evaluate(el=>document.activeElement===el));
+    }
+    await query.fill("z");
+    assert.equal(await rows.locator(".message mark").count(),64);
+    assert.match(await page.locator("#results").textContent(),/Some matches are not highlighted/);
+    assert.equal(await rows.locator(".message").textContent(),sample[44].text);
+    assert.ok(await rows.locator(".message mark").first().evaluate(el=>{
+      const rgb=value=>value.match(/[\d.]+/g).slice(0,3).map(v=>Number(v)/255);
+      const lum=value=>rgb(value).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4).reduce((sum,x,i)=>sum+x*[.2126,.7152,.0722][i],0);
+      const style=getComputedStyle(el),a=lum(style.color),b=lum(style.backgroundColor);
+      return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)>=4.5 && style.textDecorationLine.includes("underline");
+    }));
+    await query.fill("launch notes");
+    assert.doesNotMatch(await page.locator("#results").textContent(),/Some matches are not highlighted/);
     const authorFilter=page.locator("#authorFilter");
+    await authorFilter.fill("νικοσ");
+    assert.deepEqual(await rows.locator("bdi mark").allTextContents(),["ΝΙΚΟΣ"]);
+    assert.equal(await rows.locator(".byline bdi").textContent(),sample[44].author);
+    await query.fill("");
+    assert.equal(await rows.locator(".message mark").count(),0);
+    assert.equal(await rows.count(),1);
+    await authorFilter.fill("");
+    await query.fill("νικοσ");
+    assert.deepEqual(await rows.locator(".byline bdi mark").allTextContents(),["ΝΙΚΟΣ"]);
+    await query.fill("launch notes");
     await authorFilter.fill("nonmatching author");
     assert.equal(await rows.count(),0);
     await authorFilter.fill(sample[44].author);
@@ -61,6 +94,7 @@ try {
     await page.getByRole("button",{name:"Show in conversation"}).press("Enter");
     assert.equal(await rows.count(),11);
     assert.equal(await page.evaluate(()=>document.activeElement.value),45);
+    assert.deepEqual(await rows.locator(".message mark").allTextContents(),["launch notes"]);
     await page.locator("#back").press("Enter");
     assert.equal(await rows.count(),1);
     assert.ok(await page.evaluate(()=>document.activeElement.closest("li")?.value===45));
@@ -78,7 +112,7 @@ try {
     await page.locator("#back").click();
     assert.equal(await page.locator("#page").textContent(),"2 / 3");
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-    if (width === 1440) {
+    if (width === 1440 || width === 320) {
       await page.evaluate(()=>{document.documentElement.style.fontSize="200%";});
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     }
@@ -103,6 +137,7 @@ try {
       await page.locator("#close").click();
     }
     assert.deepEqual(requests,[]);
+    assert.deepEqual(outside,[]);
     assert.deepEqual(errors,[]);
     await page.close();
     console.log("Reader passed at",width);
