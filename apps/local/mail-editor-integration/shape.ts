@@ -1,0 +1,17 @@
+export const BODY_LIMIT=196608;
+export type Editable=Readonly<{to:readonly string[];cc:readonly string[];bcc:readonly string[];subject:string;body:string}>;
+export type State=Readonly<{revision:number;content:Editable}>;
+export type Save=Readonly<{expectedRevision:number;key:string;content:Editable}>;
+export type Saved=Readonly<{savedRevision:number;state:State}>;
+const bad=():never=>{throw new TypeError('Invalid draft fixture data');};
+function exact(value:unknown,keys:readonly string[]):Record<string,unknown>{if(!value||typeof value!=='object'||Array.isArray(value))return bad();const fields=Object.getOwnPropertyDescriptors(value);if(Object.getOwnPropertySymbols(value).length||Object.keys(fields).length!==keys.length||keys.some(k=>!Object.hasOwn(fields,k)||!Object.hasOwn(fields[k],'value')||!fields[k].enumerable))return bad();return Object.fromEntries(keys.map(k=>[k,fields[k].value]));}
+function rev(value:unknown):number{return typeof value==='number'&&Number.isSafeInteger(value)&&value>=1&&value<=2147483647?value:bad();}
+function text(value:unknown,max:number,forbidden:RegExp):string{return typeof value==='string'&&value.length<=max&&new TextEncoder().encode(value).byteLength<=max&&!/[\uD800-\uDFFF]/u.test(value)&&!forbidden.test(value)?value:bad();}
+const atom=/^[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+(?:\.[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+)*(?![\s\S])/;
+const domain=/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?![\s\S])/;
+function mailbox(value:unknown):string{if(typeof value!=='string'||value.length>254||/[^\x21-\x7e]/u.test(value))return bad();const p=value.split('@');if(p.length!==2||p[0].length>64||!atom.test(p[0]))return bad();const parts=p[1].split('.');if(parts.length<2||!parts.every(v=>domain.test(v)))return bad();return p[0]+'@'+p[1].toLowerCase();}
+function recipients(value:unknown,seen:Set<string>):readonly string[]{if(!Array.isArray(value)||value.length>64||Reflect.ownKeys(value).length!==value.length+1)return bad();const rows=Array.from({length:value.length},(_,i)=>{const d=Object.getOwnPropertyDescriptor(value,String(i));if(!d||!d.enumerable||!Object.hasOwn(d,'value'))return bad();const address=mailbox(d.value),key=address.toLowerCase();if(seen.size>=64||seen.has(key))return bad();seen.add(key);return address;});return Object.freeze(rows);}
+export function parseEditable(value:unknown):Editable{const r=exact(value,['to','cc','bcc','subject','body']),seen=new Set<string>();return Object.freeze({to:recipients(r.to,seen),cc:recipients(r.cc,seen),bcc:recipients(r.bcc,seen),subject:text(r.subject,512,/[\x00-\x1f\x7f-\x9f\u2028\u2029]/u),body:text(r.body,65536,/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/u)});}
+export function parseState(value:unknown):State{const r=exact(value,['revision','content']),content=parseEditable(r.content);if(JSON.stringify(content)!==JSON.stringify(r.content))return bad();return Object.freeze({revision:rev(r.revision),content});}
+export function parseSave(value:unknown):Save{const r=exact(value,['expectedRevision','key','content']);if(typeof r.key!=='string'||!/^[A-Za-z0-9_-]{1,96}(?![\s\S])/u.test(r.key))return bad();return Object.freeze({expectedRevision:rev(r.expectedRevision),key:r.key,content:parseEditable(r.content)});}
+export function parseSaved(value:unknown):Saved{const r=exact(value,['savedRevision','state']),state=parseState(r.state),savedRevision=rev(r.savedRevision);if(savedRevision>state.revision)return bad();return Object.freeze({savedRevision,state});}
