@@ -20,7 +20,6 @@ export function digest(parts: readonly (string | boolean | string[])[]): string 
     return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
 export function intentDigest(intent: NoteIntent): string {
-    // Explicit v1 field order: never hash an arbitrary object's insertion order.
     const canonical = {
         accountId: intent.accountId, operation: intent.operation, destination: intent.destination,
         payload: { text: intent.payload.text }, attachmentDigests: intent.attachmentDigests,
@@ -29,7 +28,6 @@ export function intentDigest(intent: NoteIntent): string {
     };
     return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
-// This is deliberately a separate durable service simulator. No network or paid provider.
 export class FakeNoteProvider {
     readonly #db: DatabaseSync;
     readonly id: string;

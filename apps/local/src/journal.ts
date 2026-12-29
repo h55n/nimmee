@@ -101,7 +101,6 @@ export class LocalJournal {
     readonly #owner: string;
     readonly #now: () => number;
     readonly #fault: (p: FaultPoint) => void;
-    // workspace and owner are supplied by the trusted host, never by a mutation body.
     constructor(file: string, workspace: string, owner: string, hooks: Hooks = {}) {
         ident(workspace);
         ident(owner);
@@ -141,7 +140,6 @@ export class LocalJournal {
         if (!r.approval_digest)
             throw new JournalError('preview_unavailable');
         const hash = String(r.approval_digest);
-        // This offline, single-owner fixture has fixed policy and grant revisions.
         return { v: 1 as const, id: this.#effectId(id, hash), workspaceId: this.#workspace, runId: id,
             grantRevision: '1', policyRevision: '1', intent: this.#intent(r), intentDigest: hash };
     }
@@ -290,8 +288,6 @@ export class LocalJournal {
             };
         });
     }
-    // Bounded restart scan: a parked session must not starve an unrelated session.
-    // This only advances work whose approval or queued input is already durable.
     resumePending(provider: FakeNoteProvider, limit = 32): RunView[] {
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 128)
             throw new JournalError('invalid_page');
@@ -314,7 +310,6 @@ export class LocalJournal {
       ORDER BY r.rowid LIMIT ?`).all(this.#workspace, limit - expired.length);
         return [...expired, ...ids.map(r => this.advance(String(r.id), provider))];
     }
-    // Trusted local executor entry point. No polling loop, public listener or arbitrary action.
     advance(id: string, provider: FakeNoteProvider, onDelta?: (d: Delta) => void): RunView {
         const plan = transaction(this.#db, () => {
             const r = this.#row(id);
@@ -350,15 +345,12 @@ export class LocalJournal {
         });
         if (plan === 'preview') {
             this.#fault('after_prepare');
-            // Transient progress only. The canonical approval and intent live in get().
             for (const [n, text] of ['Preparing ', 'a local note.'].entries())
                 onDelta?.({ runId: id, generation: '1', offset: String(n), text });
         }
         if (plan === 'submit' || plan === 'reconcile') {
             if (plan === 'submit')
                 this.#fault('after_dispatch_intent');
-            // The two databases are intentionally not atomic. Serialize a final cancellation
-            // check with simulated delivery; the independent provider enforces its effect key.
             transaction(this.#db, () => {
                 const r = this.#row(id);
                 if (r.effect !== 'dispatching' || this.#reconciled(r))
@@ -379,7 +371,6 @@ export class LocalJournal {
                         this.#change(id, 'failed', 'fixture-worker', { reason: 'approval_expired' });
                         return;
                     }
-                    // Only this durable, idempotent fake provider can definitively report absence.
                     receipt = provider.applyOnce(effectKey, intent);
                     this.#fault('after_provider_commit');
                 }
