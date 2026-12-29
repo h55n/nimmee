@@ -5,12 +5,10 @@ import { type Event, parseVersioned, v1 } from "./wire.ts";
 export type Checkpoint = {workspaceId:string;subjectId:string;epoch:string;authorizationRevision:string;
   cursor:string;lastVisibleSeq:string};
 export type SeenEvent = {seq:string;canonical:string};
-/** Stable identity for supported fields, not display text or a provider session. */
 export function seenEvent(event:Event): SeenEvent {
   const decoded=parseVersioned(v1.event,event);
   return {seq:decoded.seq,canonical:JSON.stringify(decoded)};
 }
-/** Caller commits events and next checkpoint atomically; only an authenticated feed can supply pages. */
 export function decodeReplayPage(a:Authority, saved:Checkpoint, raw:unknown,
     lookup:(eventId:string)=>SeenEvent|undefined): {events:Event[];next:Checkpoint} {
   if (a.workspaceId!==saved.workspaceId || a.subjectId!==saved.subjectId ||
@@ -42,9 +40,6 @@ export type ProjectionPlan =
   | {kind:"apply";events:Event[];seen:Event[];next:Checkpoint}
   | {kind:"refresh_required";resource:{kind:"run";id:string};expectedVersion:string;observedVersion:string};
 
-/** Decode against the authorized feed then independently plan aggregate application.
- * Missing versions require resource refresh before any events, seen identities or checkpoint commit.
- */
 export function planProjection(a:Authority,saved:Checkpoint,raw:unknown,
     lookup:(eventId:string)=>SeenEvent|undefined, lookupVersion:(resource:{kind:"run";id:string})=>string|undefined):ProjectionPlan {
   const decoded=decodeReplayPage(a,saved,raw,lookup), events:Event[]=[];
