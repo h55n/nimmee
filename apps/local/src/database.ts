@@ -16,7 +16,6 @@ export function transaction<T>(db: DatabaseSync, fn: () => T): T {
         throw e;
     }
 }
-// Paths come only from the trusted local host. Never accept a database path over IPC.
 export function openDatabase(file: string, application: number, schema: string): DatabaseSync {
     try {
         closeSync(openSync(file, 'wx', 0o600));

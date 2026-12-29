@@ -43,7 +43,6 @@ function documentOf(d:SkillDocument):SkillDocument {
   requireValue(fields(d,["title","markdown","declaredTools"])&&boundedText(d.title,512,false)&&boundedText(d.markdown,65_536,true)&&Array.isArray(d.declaredTools)&&d.declaredTools.length<=32,"invalid");
   const tools=[...d.declaredTools];
   requireValue(tools.every(x=>typeof x==="string"&&x.length>=1&&x.length<=96&&!/[^a-zA-Z0-9_.:-]/.test(x))&&new Set(tools).size===tools.length,"invalid");
-  // Tool names are inert declarations. Canonical order removes set-order ambiguity in review.
   tools.sort();
   return Object.freeze({title:d.title,markdown:d.markdown,declaredTools:Object.freeze(tools)});
 }
