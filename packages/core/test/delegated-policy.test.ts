@@ -86,7 +86,6 @@ test("bounded chain length, allowlist length, and authority growth cannot repair
     assert.equal(match(req,fixture(names),now),n<=16)
   }
   const large=fixture();large.hops[0].grants=Array(129).fill(large.hops[0].grants[0]);assert.equal(match(req,large,now),false)
-  // Exhaust all 8 masks of an enabled 3-hop chain against an independent intersection oracle.
   for(let mask=0;mask<8;mask++) {
     const s=fixture()
     for(let i=0;i<3;i++) if(!(mask & (1<<i))) s.hops[i].grants=[]

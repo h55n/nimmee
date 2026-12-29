@@ -4,19 +4,40 @@ permissions:
   contents: read
 jobs:
   core:
+    if: github.event.repository.visibility == 'public'
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-24.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: 24
-          cache: npm
+          node-version: '24.24.0'
       - run: npm ci --ignore-scripts
+      - run: node --check scripts/test-focused.mjs
       - run: npm test
+      - run: node scripts/test-focused.mjs
+      - name: Independent JSON Schema check
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          checker=packages/contracts/test/schema-check.py
+          requirements=packages/contracts/test/schema-requirements-linux.txt
+          if [ -f "$checker" ] && [ -f "$requirements" ]; then
+            python3.12 -m venv "$RUNNER_TEMP/nimmee-schema"
+            "$RUNNER_TEMP/nimmee-schema/bin/python" --version
+            "$RUNNER_TEMP/nimmee-schema/bin/python" -m pip --isolated install --disable-pip-version-check --require-hashes --only-binary=:all: --no-cache-dir --index-url https://pypi.org/simple -r "$requirements"
+            "$RUNNER_TEMP/nimmee-schema/bin/python" -B "$checker"
+          elif [ -e packages/contracts ]; then
+            echo "Landed contract suite is missing the independent checker or locked requirements." >&2
+            exit 1
+          else
+            echo "Independent JSON Schema check: contracts not landed on this checkout."
+          fi
       - run: npm run demo

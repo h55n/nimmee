@@ -1,0 +1,590 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "append": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "text"
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32768
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 32
+        },
+        "mentions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+          },
+          "minItems": 0,
+          "maxItems": 128,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "id",
+        "parts",
+        "mentions"
+      ],
+      "additionalProperties": false
+    },
+    "decision": {
+      "type": "object",
+      "properties": {
+        "decision": {
+          "enum": [
+            "approve_once",
+            "deny"
+          ]
+        },
+        "intentDigest": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "decision",
+        "intentDigest"
+      ],
+      "additionalProperties": false
+    },
+    "intent": {
+      "type": "object",
+      "properties": {
+        "accountId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+        },
+        "operation": {
+          "const": "demo.deliver"
+        },
+        "destination": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        "attachmentDigests": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64,
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "minItems": 0,
+          "maxItems": 32,
+          "uniqueItems": true
+        },
+        "maxChargeMicroUsd": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 18,
+          "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
+        },
+        "preconditions": {
+          "type": "object",
+          "properties": {
+            "resourceId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+            },
+            "resourceVersion": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 18,
+              "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
+            }
+          },
+          "required": [
+            "resourceId",
+            "resourceVersion"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "accountId",
+        "operation",
+        "destination",
+        "payload",
+        "attachmentDigests",
+        "maxChargeMicroUsd",
+        "preconditions"
+      ],
+      "additionalProperties": false
+    },
+    "effect": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+        },
+        "grantRevision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 18,
+          "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
+        },
+        "policyRevision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 18,
+          "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
+        },
+        "intent": {
+          "type": "object",
+          "properties": {
+            "accountId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+            },
+            "operation": {
+              "const": "demo.deliver"
+            },
+            "destination": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+            },
+            "payload": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32768
+                }
+              },
+              "required": [
+                "text"
+              ],
+              "additionalProperties": false
+            },
+            "attachmentDigests": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 64,
+                "maxLength": 64,
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "minItems": 0,
+              "maxItems": 32,
+              "uniqueItems": true
+            },
+            "maxChargeMicroUsd": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 18,
+              "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
+            },
+            "preconditions": {
+              "type": "object",
+              "properties": {
+                "resourceId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+                },
+                "resourceVersion": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 18,
+                  "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
+                }
+              },
+              "required": [
+                "resourceId",
+                "resourceVersion"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "accountId",
+            "operation",
+            "destination",
+            "payload",
+            "attachmentDigests",
+            "maxChargeMicroUsd",
+            "preconditions"
+          ],
+          "additionalProperties": false
+        },
+        "intentDigest": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "workspaceId",
+        "runId",
+        "grantRevision",
+        "policyRevision",
+        "intent",
+        "intentDigest"
+      ],
+      "additionalProperties": false
+    },
+    "event": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+        },
+        "epoch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 18,
+          "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
+        },
+        "seq": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 18,
+          "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+        },
+        "type": {
+          "const": "run.queued"
+        },
+        "aggregate": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "run"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+            },
+            "version": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 18,
+              "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "version"
+          ],
+          "additionalProperties": true
+        },
+        "causeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+        },
+        "traceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "taskId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+            },
+            "agentId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+            },
+            "conversationId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+            }
+          },
+          "required": [
+            "taskId",
+            "agentId",
+            "conversationId"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "workspaceId",
+        "epoch",
+        "seq",
+        "at",
+        "type",
+        "aggregate",
+        "causeId",
+        "traceId",
+        "data"
+      ],
+      "additionalProperties": true
+    },
+    "page": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+        },
+        "epoch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 18,
+          "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
+        },
+        "after": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+        },
+        "nextCursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "v": {
+                "const": 1
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+              },
+              "workspaceId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+              },
+              "epoch": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 18,
+                "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
+              },
+              "seq": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 18,
+                "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+              },
+              "type": {
+                "const": "run.queued"
+              },
+              "aggregate": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "run"
+                  },
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+                  },
+                  "version": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 18,
+                    "pattern": "^(?:0|[1-9][0-9]*)(?![\\s\\S])"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "id",
+                  "version"
+                ],
+                "additionalProperties": true
+              },
+              "causeId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+              },
+              "traceId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+              },
+              "data": {
+                "type": "object",
+                "properties": {
+                  "taskId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+                  },
+                  "agentId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+                  },
+                  "conversationId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "pattern": "^[^\\u0000-\\u001f\\u007f\\uD800-\\uDFFF]+(?![\\s\\S])"
+                  }
+                },
+                "required": [
+                  "taskId",
+                  "agentId",
+                  "conversationId"
+                ],
+                "additionalProperties": true
+              }
+            },
+            "required": [
+              "v",
+              "id",
+              "workspaceId",
+              "epoch",
+              "seq",
+              "at",
+              "type",
+              "aggregate",
+              "causeId",
+              "traceId",
+              "data"
+            ],
+            "additionalProperties": true
+          },
+          "minItems": 0,
+          "maxItems": 256
+        }
+      },
+      "required": [
+        "v",
+        "workspaceId",
+        "epoch",
+        "after",
+        "nextCursor",
+        "events"
+      ],
+      "additionalProperties": true
+    }
+  }
+}

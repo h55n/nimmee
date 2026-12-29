@@ -23,9 +23,6 @@ function reject(result: PreviewResult, code: NotePreviewError) {
   assert.equal(result.previewOnly, true)
   return result
 }
-/** Representative synthetic editor: its private document is never supplied
- * to the helper. Obsidian's Editor exposes the same three retrieval methods.
- */
 class FixtureEditor implements NoteEditorPort {
   readonly #note: string
   readonly #selection: EditorSelection
@@ -34,7 +31,6 @@ class FixtureEditor implements NoteEditorPort {
   listSelections(): readonly EditorSelection[] { this.reads.ranges++; return [this.#selection] }
   getSelection(): string {
     this.reads.selected++
-    // Fixture supports LF and CRLF Markdown, deriving exact UTF-16 offsets.
     const offset = (pos: EditorPosition): number => {
       const lines = [...this.#note.matchAll(/\r\n|\n|\r/g)]
       const beginning = pos.line === 0 ? 0 : lines[pos.line-1].index! + lines[pos.line-1][0].length

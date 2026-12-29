@@ -19,7 +19,6 @@ async function fixture(t: TestContext, original: string | Buffer) {
   return { file, dir, handle };
 }
 const fails = (code: MemoryPreviewFailure) => (e: unknown) => {
-  // No path, original cause, note content or proposed text in error messages.
   assert.ok(e instanceof MemoryPreviewError);
   assert.equal(e.code, code);
   assert.equal(e.message, 'Memory note preview failed: ' + code);
@@ -70,7 +69,6 @@ test('non-regular descriptors and closed handles fail safely', async t => {
   const {handle,dir} = await fixture(t,'sample');
   let directory: FileHandle | undefined;
   try { directory = await open(dir,'r'); } catch (error) {
-    // Some platforms refuse open on directories before stat is possible.
     if (process.platform !== 'win32') throw error;
   }
   if (directory) {
@@ -103,7 +101,6 @@ test('stable edit preview does not write; unchanged is not a conflict', async t 
 test('two independent editors retain both versions when the expected digest is stale', async t => {
   const {handle,file} = await fixture(t,'original');
   const a = await inspectMemoryFile(handle,64);
-  // A second editor has already saved bytes. The helper must not overwrite them.
   await writeFile(file,'editor A');
   const conflict = await previewMemoryEdit(handle,a.contentSha256,'editor B',64);
   assert.equal(conflict.kind,'conflict');
@@ -123,8 +120,6 @@ test('preview rejects ill-formed revision, proposed surrogate and oversized mult
   await assert.rejects(previewMemoryEdit(handle,hash('note'),'012345',5),fails('too-large'));
 });
 
-// Interleave real file I/O at the read boundary to reproduce an external edit
-// deterministically. No mock metadata, hash, data content or filesystem.
 function interleaveRead(t: TestContext, handle: FileHandle, change:()=>Promise<void>, afterDataReads=1) {
   const originalRead = handle.read.bind(handle);
   let dataReads = 0;
@@ -148,6 +143,15 @@ test('observed same-size competing edit during the second read is rejected', asy
   const {handle,file} = await fixture(t,'ABCD');
   interleaveRead(t,handle,async()=>writeFile(file,'WXYZ!').then(()=>writeFile(file,'WXYZ')),2);
   await assert.rejects(inspectMemoryFile(handle,64),fails('changed'));
+});
+test('second-read same-size write is rejected even when coarse metadata stays unchanged', async t => {
+  const {handle,file} = await fixture(t,'ABCD');
+  const observed=await handle.stat({bigint:true});
+  t.mock.method(handle,'stat',async()=>observed);
+  let wrote=false;
+  interleaveRead(t,handle,async()=>{await writeFile(file,'WXYZ');wrote=true;},2);
+  await assert.rejects(inspectMemoryFile(handle,64),fails('changed'));
+  assert.equal(wrote,true);
 });
 test('ordinary short reads preserve byte order and report exact revision', async t => {
   const {handle}=await fixture(t,'synthetic!');
