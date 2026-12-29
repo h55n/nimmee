@@ -15,9 +15,6 @@ function view(i: Installation): InstallationView {
     host: i.host, fixtureOnly: true })
 }
 
-/** Implements the fixture host boundary and synthetic endpoint together.
- * It cannot reach an external provider. Do not expose it as a network service.
- */
 export class ConnectorHarness {
   readonly #authority: FixtureAuthority
   readonly #catalog: FixtureCatalog
@@ -45,7 +42,6 @@ export class ConnectorHarness {
       this.#used.set(p.workspaceId, used)
     }
     if (used.has(id)) throw new Error('installation ID already used')
-    // Listing may include a synthetic skill or agent, but it never supplies executable code.
     if (manifest.tools.some(t => t.id !== 'fixture-read' && t.id !== 'fixture-write' ||
         (t.id === 'fixture-read' ? t.access !== 'read' : t.access !== 'write'))) {
       throw new Error('unsupported fixture tool')
@@ -104,10 +100,6 @@ export class ConnectorHarness {
     this.#workspaces.get(owner.workspaceId)!.delete(installationId)
   }
 
-  /** Synchronous fake effects are atomic within this fixture host. Receipts
-   * survive transport retries while the fixture lives, not process death.
-   * No approval or durable idempotency is implied for any real provider.
-   */
   invoke(agentSession: string, installationId: string, toolId: string, input: unknown): Receipt {
     const p = this.#authority.resolve(agentSession)
     if (p.role !== 'agent') throw new Error('denied')
@@ -123,7 +115,6 @@ export class ConnectorHarness {
     const request = record(input, ['effectId', 'value'])
     const effectId = identifier(request.effectId)
     const value = boundedText(request.value, 2048)
-    // Scope receipt identity by current actor and exact intent; deny cross-actor lookup.
     const digest = createHash('sha256').update(JSON.stringify([p.subjectId, p.generation, toolId, value])).digest('hex')
     const previous = i.effects.get(effectId)
     if (previous) {

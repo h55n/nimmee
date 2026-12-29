@@ -1,4 +1,3 @@
-// Pure preview only. This code neither authorizes nor claims a scheduled run.
 export type CalendarRule =
   | { kind: 'once'; date: string; time: string }
   | { kind: 'interval'; anchorUtc: string; everySeconds: number }
@@ -9,7 +8,7 @@ export type CalendarRule =
 
 export interface Occurrence {
   utc: string;
-  local: string; // ISO local timestamp without offset; offsetSeconds identifies the instant.
+  local: string;
   offsetSeconds: number;
 }
 export interface CalendarPreview {
@@ -93,9 +92,6 @@ function localAt(fmt: Intl.DateTimeFormat, utc: number): Occurrence {
   const offset = offsetSeconds(fmt, utc);
   return { utc: new Date(utc).toISOString(), local: new Date(utc + offset * 1000).toISOString().slice(0, -1), offsetSeconds: offset };
 }
-// Named-zone offsets on both sides of a civil day cover transitions, including
-// non-hour and international date-line jumps. Round-trip every candidate: a
-// gap has none, a fold has two, and the order in UTC selects the earlier one.
 function earlierWallTime(fmt: Intl.DateTimeFormat, wallMs: number): number | undefined {
   const offsets = new Set([-dayMs, 0, dayMs].map(delta => offsetSeconds(fmt, wallMs + delta)));
   let result: number | undefined;
@@ -112,8 +108,6 @@ function* walls(rule: Exclude<CalendarRule, { kind: 'interval' }>, startMs: numb
   const start = new Date(startMs);
   const year = start.getUTCFullYear(), month0 = start.getUTCMonth();
   const midnight = Date.UTC(year, month0, start.getUTCDate(), hour, minute);
-  // Jump by whole periods, not minutes or an unbounded scan. Even leap-day
-  // previews across a non-leap century need fewer than 48 annual candidates.
   for (let n = 0; n < 48; n++) {
     if (rule.kind === 'weekly') {
       const isoDay = start.getUTCDay() || 7;
@@ -128,10 +122,6 @@ function* walls(rule: Exclude<CalendarRule, { kind: 'interval' }>, startMs: numb
   }
 }
 
-/** Next three occurrences strictly after afterUtc; a one-off may have zero or one.
- * Inputs use ISO years 1970–9999. Results stop at the end of that UTC range.
- * Calendar rules use local minute precision. Intervals retain their UTC anchor's
- * milliseconds. Only the schedule's explicit IANA zone and installed tzdata apply. */
 export function previewCalendar(raw: unknown, timeZone: string, afterUtc: string): CalendarPreview {
   const rule = decode(raw), after = instant(afterUtc), fmt = zoneFormatter(timeZone);
   const preview: CalendarPreview = {
