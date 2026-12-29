@@ -16,25 +16,29 @@ export function mountQuestions(container:HTMLElement,model:Card){
   fields.append(controls);form.append(title,prompt,fields,validation,status,send);container.append(form);
   const choices=new Map<string,HTMLInputElement>();
   let answerText:HTMLTextAreaElement|null=null,notes:HTMLTextAreaElement|null=null;
-  let signature="",latest=model.view(),composing=new Set<HTMLTextAreaElement>();
-  function textarea(labelText:string,max:number,change:(value:string)=>boolean){
+  let signature="",latest=model.view(),composing=new Set<HTMLTextAreaElement>(),controlGeneration=0;
+  function currentControl(generation:number,input:HTMLElement){
+    return generation===controlGeneration&&controls.contains(input);
+  }
+  function textarea(labelText:string,max:number,change:(value:string)=>boolean,generation:number){
     const label=doc.createElement("label");label.textContent=labelText;
     const input=doc.createElement("textarea");input.maxLength=max;input.rows=3;
-    input.addEventListener("compositionstart",()=>{composing.add(input);update(model.view());});
-    input.addEventListener("compositionend",()=>{if(!composing.has(input))return;composing.delete(input);change(input.value);update(model.view());});
+    input.addEventListener("compositionstart",()=>{if(!currentControl(generation,input))return;composing.add(input);update(model.view());});
+    input.addEventListener("compositionend",()=>{if(!currentControl(generation,input)||!composing.has(input))return;composing.delete(input);change(input.value);update(model.view());});
     input.addEventListener("input",event=>{
-      if(!composing.has(input)&&!(event as InputEvent).isComposing){change(input.value);update(model.view());}
+      if(currentControl(generation,input)&&!composing.has(input)&&!(event as InputEvent).isComposing){change(input.value);update(model.view());}
     });
     label.append(input);controls.append(label);return input;
   }
   function rebuild(view:View){
+    const generation=++controlGeneration;
     controls.replaceChildren();choices.clear();composing.clear();answerText=null;notes=null;
     const q=view.question;
     if(!q){legend.textContent="No question";return;}
     const spec=q.spec;
     if(spec.kind==="text"){
       legend.textContent="Free-text answer";
-      answerText=textarea("Answer",spec.maxLength,value=>model.setText(value));
+      answerText=textarea("Answer",spec.maxLength,value=>model.setText(value),generation);
     }else{
       legend.textContent=spec.kind==="single"?"Choose one option":"Choose "+spec.min+" to "+spec.max+" options";
       for(const option of spec.options){
@@ -46,11 +50,11 @@ export function mountQuestions(container:HTMLElement,model:Card){
         if(option.recommended){
           const recommended=doc.createElement("small");recommended.textContent="Recommended";label.append(recommended);
         }
-        input.addEventListener("change",()=>{model.choose(option.id,input.checked);update(model.view());});
+        input.addEventListener("change",()=>{if(!currentControl(generation,input))return;model.choose(option.id,input.checked);update(model.view());});
         choices.set(option.id,input);controls.append(label);
       }
     }
-    if(q.notesAllowed)notes=textarea("Optional notes",LIMITS.notes,value=>model.setNotes(value));
+    if(q.notesAllowed)notes=textarea("Optional notes",LIMITS.notes,value=>model.setNotes(value),generation);
   }
   function update(view:View){
     latest=view;
@@ -76,5 +80,5 @@ export function mountQuestions(container:HTMLElement,model:Card){
   }
   form.addEventListener("submit",event=>{event.preventDefault();if(latest.canSubmit&&!composing.size)void model.submit();});
   const unsubscribe=model.subscribe(update);
-  return {dispose(){unsubscribe();form.remove();model.dispose();}};
+  return {dispose(){controlGeneration++;unsubscribe();form.remove();model.dispose();}};
 }
