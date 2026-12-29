@@ -6,7 +6,7 @@ import {runScheduled,recoverScheduled,SerializationAbort,type Scheduler} from '.
 import {fixture,command,now} from './scheduler-fixture.ts';
 
 if (process.env.NIMMEE_DISPOSABLE!=='scheduled'||!process.env.PGHOST?.startsWith('/')) throw new Error('Private harness only');
-const queued=process.argv[2]==='queue'||process.argv[2]==='queue-recover';
+const queued=process.argv[2]==='queue-plan'||process.argv[2]==='queue'||process.argv[2]==='queue-recover';
 const workspace=queued?'aaaaaaaa-0000-4000-8000-000000000001':'scheduled';
 const worker='aaaaaaaa-0000-4000-8000-000000000002';
 const at="'"+new Date(now).toISOString()+"'::timestamptz";
@@ -25,6 +25,8 @@ function sql(statement:string) {
 }
 
 const job=process.argv[3];
+const generation=Number(process.argv[4]);
+if(queued&&(!Number.isSafeInteger(generation)||generation<1||generation>5)) throw new Error('Invalid lease');
 if(queued&&!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(job)) throw new Error('Invalid occurrence');
 const queuedCommand=queued?sql("command FROM delivery_command WHERE job='"+job+"'"):command;
 const ports:Scheduler={
@@ -38,7 +40,7 @@ const ports:Scheduler={
       month:{...f.usage.month,used:counts.month}}};
   },
   async commit(c,p,slots){
-    if(queued) return sql("admit_delivery('"+job+"','"+worker+"',1,"+json(c)+","+json(p)+","+slots+","+at+")");
+    if(queued) return sql("admit_delivery('"+job+"','"+worker+"',"+generation+","+json(c)+","+json(p)+","+slots+","+at+")");
     return sql('schedule_synthetic('+json(c)+','+json(p)+','+slots+','+at+')');},
   async executeSynthetic(ticket){
     const values=[2,4,6];
@@ -53,22 +55,28 @@ const ports:Scheduler={
 
 if (queued) {
   const c=queuedCommand;
-  if(process.argv[2]==='queue'){
+  if(process.argv[2]==='queue-plan'){
+    const f=await ports.refresh(c);
+    assert.ok(f);
+    const estimate=planCloudAttempt(c,f.usage,f.request,f.registry,f.now);
+    assert.equal(estimate.kind,'estimate');
+    writeFileSync('plan.json',JSON.stringify(estimate),{flag:'wx'});
+  } else if(process.argv[2]==='queue'){
     const f=fixture(workspace);
     const p=planCloudAttempt(c,f.usage,f.request,f.registry,now);
     assert.equal(p.kind,'estimate');
-    const admit=(cmd:unknown,estimate:unknown,generation=1,clock=at)=>
-      sql("admit_delivery('"+job+"','"+worker+"',"+generation+","+json(cmd)+","+json(estimate)+",1,"+clock+")");
+    const admit=(cmd:unknown,estimate:unknown,lease=generation,clock=at)=>
+      sql("admit_delivery('"+job+"','"+worker+"',"+lease+","+json(cmd)+","+json(estimate)+",1,"+clock+")");
     assert.throws(()=>admit({...c,step:'other'},p),/delivery_scope/);
-    assert.throws(()=>admit(c,p,2),/stale_delivery/);
-    assert.throws(()=>admit(c,p,1,at+" + interval '30 seconds'"),/stale_delivery/);
+    assert.throws(()=>admit(c,p,generation-1),/stale_delivery/);
+    assert.throws(()=>admit(c,p,generation,at+" + interval '30 seconds'"),/stale_delivery/);
     assert.throws(()=>admit(c,{...p,includedMicroUsd:1}),/scheduler_funding_changed/);
     assert.equal(sql("count(*) FROM cloud_queue.occurrence WHERE accepted_at IS NOT NULL"),0);
     assert.equal(sql("count(*) FROM usage_hold"),0);
     assert.equal(sql("count(*) FROM dispatch_outbox"),0);
     assert.equal(sql("included_held FROM allowance WHERE id='w2'"),0);
     assert.equal(await runScheduled(c,ports),'awaiting_receipt');
-    assert.deepEqual(admit(c,p,1,at+" + interval '1 day'"),{dispatch:false,state:'unknown'});
+    assert.deepEqual(admit(c,p,generation,at+" + interval '1 day'"),{dispatch:false,state:'unknown'});
     assert.equal(await runScheduled(c,ports),'unknown');
   } else {
     assert.equal(await recoverScheduled(workspace,ports),1);

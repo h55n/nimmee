@@ -397,13 +397,15 @@ def run(reviewed=False):
                     GRANT SELECT,UPDATE,INSERT ON ALL TABLES IN SCHEMA cloud_queue TO ledger_worker;
                     REVOKE INSERT,UPDATE ON nimmee_billing.delivery_command FROM ledger_worker;
                     INSERT INTO cloud_queue.routine(workspace,id,owner_id,revision,grant_revision,enabled,next_due)
-                    VALUES('{tenant}','{routine}',gen_random_uuid(),1,1,true,'{NEXT}')""")
-                job=query(tx(tenant,f"SELECT cloud_queue.enqueue('{routine}',1,1,'{NEXT}',NULL,'{NEXT}')"))
+                    VALUES('{tenant}','{routine}',gen_random_uuid(),1,1,true,'2027-01-31T23:59:30Z')""")
+                job=query(tx(tenant,f"SELECT cloud_queue.enqueue('{routine}',1,1,'2027-01-31T23:59:30Z','{NEXT}','2027-01-31T23:59:30Z')"))
                 command=dict(workspace=tenant,run=job,step="plan",attempt=1,hold="queued",request="req",intentDigest="a"*64)
                 query(f"INSERT INTO nimmee_billing.delivery_command VALUES('{tenant}','{job}',{literal(json.dumps(command))})")
-                assert result(tenant,f"SELECT cloud_queue.claim_delivery('{worker}','{NEXT}')")["run"]==job
+                first=result(tenant,f"SELECT cloud_queue.claim_delivery('{worker}','2027-01-31T23:59:30Z')")
+                offer=result(tenant,f"SELECT cloud_queue.claim_delivery('{worker}','{NEXT}')")
+                assert first["run"]==offer["run"]==job and offer["generation"]==2
                 denied("other",f"SELECT nimmee_billing.admit_delivery('{job}','{worker}',1,'{{}}','{{}}',1,'{NEXT}')","delivery_scope")
-                scheduler("queue",job)
+                scheduler("queue",job,str(offer["generation"]))
                 assert query(tx(tenant,"SELECT count(*) FROM cloud_queue.occurrence WHERE accepted_at IS NOT NULL"))=="1"
                 assert query(tx(tenant,"SELECT included_held FROM nimmee_billing.allowance WHERE id='w2'"))=="12"
                 restart_database(abrupt=True)
@@ -411,10 +413,25 @@ def run(reviewed=False):
                 proof=json.loads((root/"queued.json").read_text())
                 assert proof==dict(hold="queued",account="account0",receipt="queue-receipt",actual=3,output=12)
                 trusted(tenant,proof["hold"],proof["receipt"],proof["actual"],account=proof["account"])
-                scheduler("queue-recover",job)
+                scheduler("queue-recover",job,str(offer["generation"]))
                 assert query(tx(tenant,"SELECT included_used,included_held FROM nimmee_billing.allowance WHERE id='w2'"))=="3|0"
                 assert query(tx(tenant,"SELECT count(*) FROM nimmee_billing.dispatch_outbox"))=="1"
                 print("PASS atomic queue admission, denied and rolled back offers, immediate shutdown and single settlement",flush=True)
+                other_job=query(tx(tenant,f"SELECT cloud_queue.enqueue('{routine}',1,1,'{NEXT}',NULL,'{NEXT}')"))
+                other_command={**command,"run":other_job,"hold":"queued-race"}
+                payload=literal(json.dumps(other_command))
+                query(f"INSERT INTO nimmee_billing.delivery_command VALUES('{tenant}','{other_job}',{payload})")
+                other_offer=result(tenant,f"SELECT cloud_queue.claim_delivery('{worker}','{NEXT}')")
+                assert other_offer["run"]==other_job and other_offer["generation"]==1
+                scheduler("queue-plan",other_job,str(other_offer["generation"]))
+                plan=literal((root/"plan.json").read_text())
+                submit=f"SELECT nimmee_billing.admit_delivery('{other_job}','{worker}',1,{payload},{plan},1,'{NEXT}')"
+                winner=race(tenant,submit,submit)
+                assert winner["dispatch"] and winner["hold"]=="queued-race"
+                assert result(tenant,submit)==dict(dispatch=False,state="unknown")
+                assert query(tx(tenant,"SELECT included_held FROM nimmee_billing.allowance WHERE id='w2'"))=="12"
+                assert query(tx(tenant,"SELECT count(*) FROM nimmee_billing.dispatch_outbox"))=="2"
+                print("PASS lease rollover and concurrent queue admission produce one ticket per occurrence",flush=True)
                 elapsed=[]
                 for i in range(24):
                     run_id=f"timed{i}"
