@@ -1,8 +1,5 @@
 import { identifier } from './catalog.ts'
 
-/** Fixture identity authority, not authentication. Only the test host
- * registers and revokes sessions; callers pass an issued session reference.
- */
 export type Principal = Readonly<{ workspaceId: string; subjectId: string; role: 'owner' | 'agent' }>
 export type CurrentPrincipal = Principal & Readonly<{ generation: number }>
 export class FixtureAuthority {

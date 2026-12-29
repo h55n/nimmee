@@ -29,7 +29,6 @@ export interface MemoryEditPreview {
   readonly proposed: MemoryRevision;
 }
 
-// This limit is independent of the caller's lower product/host limit.
 function assertLimit(maxBytes: number): void {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_NOTE_BYTES) {
     throw new MemoryPreviewError('invalid-limit');
@@ -39,7 +38,6 @@ function assertLimit(maxBytes: number): void {
 function revision(buf: Buffer): MemoryRevision {
   let text: string;
   try {
-    // Preserve BOM and line endings; the digest identifies the exact bytes.
     text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf);
   } catch {
     throw new MemoryPreviewError('invalid-utf8');
@@ -60,7 +58,6 @@ function sameSnapshot(a: BigIntStats, b: BigIntStats): boolean {
 async function readSnapshot(handle: FileHandle, size: number): Promise<Buffer> {
   const bytes = Buffer.alloc(size);
   let offset = 0;
-  // Short reads are possible. Bound attempts as well as bytes.
   for (let attempts = 0; offset < size; attempts++) {
     if (attempts === 128) throw new MemoryPreviewError('read-failed');
     const { bytesRead } = await handle.read(bytes, offset, size - offset, offset);
@@ -74,14 +71,6 @@ async function readSnapshot(handle: FileHandle, size: number): Promise<Buffer> {
   return bytes;
 }
 
-/**
- * Inspect one regular file already opened and authorized by the broker.
- * Never open a path, grant access, close the caller's handle or change its offset.
- * A content digest is an exact-byte revision, not a file identity or grant.
- * Three bounded reads and stable stat checks detect observed concurrent changes.
- * The result is a preview of an observed snapshot, not a lock against future or
- * adversarial concurrent writes. The authority must revalidate before apply.
- */
 export async function inspectMemoryFile(handle: FileHandle, maxBytes: number): Promise<MemoryRevision> {
   assertLimit(maxBytes);
   try {
@@ -90,7 +79,6 @@ export async function inspectMemoryFile(handle: FileHandle, maxBytes: number): P
     if (before.nlink < 1n) throw new MemoryPreviewError('changed');
     if (before.size > BigInt(maxBytes) || before.size < 0n) throw new MemoryPreviewError('too-large');
 
-    // Do not allocate from unchecked file metadata or consume the current offset.
     const size = Number(before.size);
     const first = await readSnapshot(handle, size);
     const middle = await handle.stat({ bigint: true });
@@ -98,26 +86,16 @@ export async function inspectMemoryFile(handle: FileHandle, maxBytes: number): P
     const second = await readSnapshot(handle, size);
     const afterSecond = await handle.stat({ bigint: true });
     if (!sameSnapshot(before, afterSecond) || !first.equals(second)) throw new MemoryPreviewError('changed');
-    // A same-size write after the second data read may not advance exposed
-    // timestamps while a reader is open. Independently compare the bytes again.
     const final = await readSnapshot(handle, size);
     const after = await handle.stat({ bigint: true });
     if (!sameSnapshot(before, after) || !first.equals(final)) throw new MemoryPreviewError('changed');
     return revision(first);
   } catch (error) {
-    // Native error details can contain local paths. Never leak them or note text.
     if (error instanceof MemoryPreviewError) throw error;
     throw new MemoryPreviewError('read-failed');
   }
 }
 
-/**
- * Compare proposed UTF-8 text with the current file and the expected exact-byte
- * digest. Retain both versions on conflict. This performs no write, merge,
- * history persistence or undo. The broker must bind expectedContentSha256 to
- * the authorized note identity separately; identical content across notes
- * cannot prove that identity.
- */
 export async function previewMemoryEdit(
   handle: FileHandle,
   expectedContentSha256: string,
@@ -132,7 +110,6 @@ export async function previewMemoryEdit(
     throw new MemoryPreviewError('too-large');
   }
   const proposed = revision(Buffer.from(proposedText, 'utf8'));
-  // Buffer.from replaces lone UTF-16 surrogates. Reject accidental replacement.
   if (proposed.text !== proposedText) throw new MemoryPreviewError('invalid-text');
 
   const current = await inspectMemoryFile(handle, maxBytes);
