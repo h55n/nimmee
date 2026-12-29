@@ -220,7 +220,7 @@ function workspace(now) {
   });
   field.value = state.drafts[state.roomId];
   const messages = state.status === "restricted" || state.status === "loading" || state.status === "empty" ? [] : state.messages[state.roomId];
-  const transcript = el("div", { class: "transcript", role: "region", "aria-label": "Conversation history", tabindex: 0 },
+  const transcript = el("div", { id: "conversation-history", class: "transcript", role: "region", "aria-label": "Conversation history", tabindex: 0 },
     el("div", { class: "transcript-inner" }, statusCopy[state.status] ? el("section", { class: "state-banner", role: "status" },
       el("h2", {}, statusCopy[state.status][0]), el("p", {}, statusCopy[state.status][1]),
       button("Return to ready state", () => changeStatus("ready"), { class: "button outline" })) : null,
