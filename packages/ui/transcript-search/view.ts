@@ -58,10 +58,15 @@ export function mountTranscriptSearch(host: HTMLElement, model: Search, actions:
   panel.addEventListener("submit", event => event.preventDefault());
   const inputLabel = doc.createElement("label");
   inputLabel.append(doc.createTextNode("Find in this thread"));
-  const input = doc.createElement("input");
-  input.type = "search";
-  input.autocomplete = "off";
-  input.maxLength = LIMITS.maxQuery;
+  function makeInput() {
+    const field = doc.createElement("input");
+    field.type = "search";
+    field.autocomplete = "off";
+    field.maxLength = LIMITS.maxQuery;
+    field.setAttribute("aria-describedby", `${id}-status`);
+    return field;
+  }
+  let input = makeInput();
   inputLabel.append(input);
   const button = (name: string) => {
     const node = doc.createElement("button");
@@ -78,7 +83,6 @@ export function mountTranscriptSearch(host: HTMLElement, model: Search, actions:
   status.setAttribute("role", "status");
   status.setAttribute("aria-live", "polite");
   status.setAttribute("aria-atomic", "true");
-  input.setAttribute("aria-describedby", status.id);
   panel.append(inputLabel, previous, next, more, closeButton, status);
   toolbar.append(openButton, panel);
   host.prepend(toolbar);
@@ -136,22 +140,45 @@ export function mountTranscriptSearch(host: HTMLElement, model: Search, actions:
 
   openButton.addEventListener("click", open);
   closeButton.addEventListener("click", close);
-  input.addEventListener("compositionstart", () => { composingScope = model.view().scope; });
-  input.addEventListener("input", event => {
-    if (composingScope === undefined && (!("isComposing" in event) || event.isComposing !== true)) queryChanged();
-  });
-  input.addEventListener("compositionend", () => {
-    const sameThread = composingScope !== undefined && composingScope === model.view().scope;
+  function bindInput(field: HTMLInputElement) {
+    field.addEventListener("compositionstart", () => {
+      if (field !== input) return;
+      composingScope = model.view().scope;
+    });
+    field.addEventListener("input", event => {
+      if (field !== input) return;
+      if (composingScope === undefined && (!("isComposing" in event) || event.isComposing !== true)) queryChanged();
+    });
+    field.addEventListener("compositionend", () => {
+      if (field !== input) return;
+      const sameThread = composingScope !== undefined && composingScope === model.view().scope;
+      composingScope = undefined;
+      if (sameThread) queryChanged();
+      else field.value = model.view().query;
+    });
+  }
+  bindInput(input);
+
+  function discardComposition(view: SearchView) {
+    const oldInput = input;
+    const hadFocus = doc.activeElement === oldInput;
+    const nextInput = makeInput();
+    nextInput.value = view.query;
+    nextInput.disabled = view.scope === null;
+    input = nextInput;
     composingScope = undefined;
-    if (sameThread) queryChanged();
-    else input.value = model.view().query;
-  });
+    bindInput(nextInput);
+    oldInput.replaceWith(nextInput);
+    if (hadFocus && !panel.hidden && !nextInput.disabled) nextInput.focus({ preventScroll: true });
+  }
   previous.addEventListener("click", () => move(-1));
   next.addEventListener("click", () => move(1));
   more.addEventListener("click", () => { void model.loadOlder(); });
   host.addEventListener("keydown", keys);
   const unsubscribe = model.subscribe(view => {
-    if (composingScope !== undefined && composingScope !== view.scope) composingScope = undefined;
+    if (composingScope !== undefined && (composingScope !== view.scope || view.status === "offline" || view.status === "idle")) {
+      discardComposition(view);
+    }
     if (composingScope === undefined && input.value !== view.query) input.value = view.query;
     openButton.disabled = input.disabled = view.scope === null;
     previous.disabled = next.disabled = view.matches.length < 2;
