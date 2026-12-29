@@ -112,7 +112,6 @@ test('selected UTC instants agree with an independent minute enumeration at civi
     const f = new Intl.DateTimeFormat('sv-SE',{timeZone, calendar:'iso8601', numberingSystem:'latn', hourCycle:'h23',
       year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
     const mid = Date.parse(day+'T12:00:00.000Z');
-    // Enumerate actual UTC instants, not candidate offsets like the implementation.
     const first = mid - 36*3600_000, last = mid + 36*3600_000;
     let earliest: string | undefined;
     for (let ms=first; ms<=last; ms+=60_000) {
