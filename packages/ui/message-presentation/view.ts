@@ -11,7 +11,7 @@ export function mountMessagePresentation(container:HTMLElement,model:Model){
   const status=doc.createElement("output");status.setAttribute("role","status");status.setAttribute("aria-live","polite");status.setAttribute("aria-atomic","true");
   const messages=doc.createElement("div");messages.className="message-groups";
   root.append(zoneLabel,zone,resolvedZone,status,messages);container.append(root);
-  let latest=model.view(),requestedFocus:string|null=null;
+  let latest=model.view();
   const rowNodes=new Map<string,HTMLElement>(),retryNodes=new Map<string,HTMLButtonElement>();
   function renderRow(row:DisplayRow,view:View){
     const article=doc.createElement("article");article.className=row.kind==="message"?"visible-message":"broken-message";
@@ -35,7 +35,7 @@ export function mountMessagePresentation(container:HTMLElement,model:Model){
         const target=row.id,expected=view.scope;
         const retry=doc.createElement("button");retry.type="button";retry.textContent=row.pending?"Recovering message":"Retry message";
         retry.disabled=!row.canRetry;retry.dataset.retryKey=row.key;retryNodes.set(row.key,retry);
-        retry.addEventListener("click",()=>{requestedFocus=row.key;void model.recover(expected,target);});
+        retry.addEventListener("click",()=>{void model.recover(expected,target);});
         article.append(retry);
         if(!row.canRetry&&!row.pending){const note=doc.createElement("p");note.textContent="Recovery is unavailable while another attempt is pending or until a refreshed snapshot.";article.append(note);}
       }
@@ -45,10 +45,14 @@ export function mountMessagePresentation(container:HTMLElement,model:Model){
   function authorityKey(view:View){return view.scope?JSON.stringify([view.scope.viewer,view.scope.workspace,view.scope.thread,view.scope.revision]):"";}
   function update(view:View){
     const previous=authorityKey(latest),next=authorityKey(view);
-    let focused: string|null=null;
+    let focused:{key:string;preferRetry:boolean}|null=null;
     const active=doc.activeElement;
-    if(active instanceof HTMLElement&&root.contains(active))focused=active.dataset.retryKey??active.dataset.messageKey??null;
-    if(previous!==next){requestedFocus=null;focused=null;}
+    if(active instanceof HTMLElement&&messages.contains(active)){
+      const key=active.dataset.retryKey??active.dataset.messageKey??null;
+      if(key!==null&&retryNodes.get(key)===active)focused={key,preferRetry:true};
+      else if(key!==null&&rowNodes.get(key)===active)focused={key,preferRetry:latest.groups.some(g=>g.rows.some(r=>r.key===key&&r.kind==="broken"&&r.pending))};
+    }
+    if(previous!==next)focused=null;
     latest=view;
     if(zone.value!==view.enteredZone)zone.value=view.enteredZone;
     zone.setAttribute("aria-invalid",String(view.zoneError));
@@ -56,7 +60,7 @@ export function mountMessagePresentation(container:HTMLElement,model:Model){
     status.textContent=view.status;
     rowNodes.clear();retryNodes.clear();messages.replaceChildren();
     if(!view.groups.length){
-      const empty=doc.createElement("p");empty.textContent=view.scope&&!view.zoneError?"No visible messages.":"No messages displayed.";messages.append(empty);requestedFocus=null;return;
+      const empty=doc.createElement("p");empty.textContent=view.scope&&!view.zoneError?"No visible messages.":"No messages displayed.";messages.append(empty);return;
     }
     for(const group of view.groups){
       if(group.day===null){for(const row of group.rows)messages.append(renderRow(row,view));continue;}
@@ -64,11 +68,9 @@ export function mountMessagePresentation(container:HTMLElement,model:Model){
       const heading=doc.createElement("h3");heading.textContent=group.day;section.append(heading);
       for(const row of group.rows)section.append(renderRow(row,view));messages.append(section);
     }
-    const preferred=requestedFocus??focused;
-    if(preferred){
-      const retry=retryNodes.get(preferred);
-      if(retry&&!retry.disabled)retry.focus({preventScroll:true});else rowNodes.get(preferred)?.focus({preventScroll:true});
-      if(!view.groups.some(g=>g.rows.some(r=>r.kind==="broken"&&r.pending)))requestedFocus=null;
+    if(focused){
+      const retry=focused.preferRetry?retryNodes.get(focused.key):undefined;
+      if(retry&&!retry.disabled)retry.focus({preventScroll:true});else rowNodes.get(focused.key)?.focus({preventScroll:true});
     }
   }
   zone.addEventListener("input",()=>{const requested=zone.value;model.setZone(requested);const accepted=model.view().enteredZone;if(accepted!==requested)zone.value=accepted;});
