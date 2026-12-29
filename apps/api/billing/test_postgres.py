@@ -56,7 +56,7 @@ def run(reviewed=False):
                 else: assert p.returncode==0,p.stderr
                 return p.stdout.strip()
             def tx(w,sql,role="ledger_worker"):
-                assert role in ("ledger_worker","receipt_verifier")
+                assert role in ("ledger_worker","receipt_verifier","queue_producer")
                 return (f"BEGIN ISOLATION LEVEL SERIALIZABLE; SET LOCAL ROLE {role}; "
                         f"SET LOCAL nimmee.workspace_id={literal(w)}; SET LOCAL statement_timeout='8s'; {sql}; COMMIT;")
             def reserve(id,cost,at=AT,route="r",revision="v1",attempt=1,run_id=None,step="step",provider="synthetic",account="acct"):
@@ -396,11 +396,36 @@ def run(reviewed=False):
                     GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA cloud_queue TO ledger_worker;
                     GRANT SELECT,UPDATE,INSERT ON ALL TABLES IN SCHEMA cloud_queue TO ledger_worker;
                     REVOKE INSERT,UPDATE ON nimmee_billing.delivery_command FROM ledger_worker;
+                    REVOKE EXECUTE ON FUNCTION nimmee_billing.enqueue_delivery(uuid,bigint,bigint,timestamptz,timestamptz,timestamptz,
+                      nimmee_billing.ident,nimmee_billing.ident,nimmee_billing.ident,text) FROM ledger_worker;
                     INSERT INTO cloud_queue.routine(workspace,id,owner_id,revision,grant_revision,enabled,next_due)
                     VALUES('{tenant}','{routine}',gen_random_uuid(),1,1,true,'2027-01-31T23:59:30Z')""")
-                job=query(tx(tenant,f"SELECT cloud_queue.enqueue('{routine}',1,1,'2027-01-31T23:59:30Z','{NEXT}','2027-01-31T23:59:30Z')"))
+                query("""CREATE ROLE queue_producer NOLOGIN NOSUPERUSER NOBYPASSRLS;
+                    GRANT USAGE ON SCHEMA nimmee_billing,cloud_queue TO queue_producer;
+                    GRANT SELECT,UPDATE(next_due) ON cloud_queue.routine TO queue_producer;
+                    GRANT SELECT,INSERT,UPDATE(generation) ON cloud_queue.occurrence TO queue_producer;
+                    GRANT SELECT,UPDATE(prepaid_held) ON nimmee_billing.wallet TO queue_producer;
+                    GRANT SELECT ON nimmee_billing.usage_hold TO queue_producer;
+                    GRANT SELECT,INSERT ON nimmee_billing.delivery_command TO queue_producer;
+                    GRANT EXECUTE ON FUNCTION cloud_queue.scope_id(),nimmee_billing.require_context(),
+                      cloud_queue.enqueue(uuid,bigint,bigint,timestamptz,timestamptz,timestamptz),
+                      nimmee_billing.enqueue_delivery(uuid,bigint,bigint,timestamptz,timestamptz,timestamptz,
+                        nimmee_billing.ident,nimmee_billing.ident,nimmee_billing.ident,text) TO queue_producer;""")
+                def produce(r,slot,following,hold):
+                    after=literal(following) if following else "NULL"
+                    return (f"SELECT nimmee_billing.enqueue_delivery('{r}',1,1,'{slot}',{after},'{slot}',"
+                            f"'plan','{hold}','req',repeat('a',64))")
+                before="2027-01-31T23:59:30Z"
+                create=produce(routine,before,NEXT,"queued")
+                denied(tenant,create,"42501")
+                query(tx(tenant,create+"; SELECT 1/0","queue_producer"),"division by zero")
+                assert query(tx(tenant,"SELECT count(*) FROM cloud_queue.occurrence"))=="0"
+                assert query(tx(tenant,"SELECT count(*) FROM nimmee_billing.delivery_command"))=="0"
+                job=query(tx(tenant,create,"queue_producer"))
+                assert query(tx(tenant,create,"queue_producer"))==job
+                query(tx(tenant,produce(routine,before,NEXT,"changed"),"queue_producer"),"delivery_command_conflict")
                 command=dict(workspace=tenant,run=job,step="plan",attempt=1,hold="queued",request="req",intentDigest="a"*64)
-                query(f"INSERT INTO nimmee_billing.delivery_command VALUES('{tenant}','{job}',{literal(json.dumps(command))})")
+                print("PASS atomic scheduled command creation, rollback, role separation and replay",flush=True)
                 first=result(tenant,f"SELECT cloud_queue.claim_delivery('{worker}','2027-01-31T23:59:30Z')")
                 offer=result(tenant,f"SELECT cloud_queue.claim_delivery('{worker}','{NEXT}')")
                 assert first["run"]==offer["run"]==job and offer["generation"]==2
@@ -422,10 +447,10 @@ def run(reviewed=False):
                 assert query(tx(tenant,"SELECT included_used,included_held FROM nimmee_billing.allowance WHERE id='w2'"))=="3|0"
                 assert query(tx(tenant,"SELECT count(*) FROM nimmee_billing.dispatch_outbox"))=="1"
                 print("PASS atomic queue admission, denied and rolled back offers, immediate shutdown and single settlement",flush=True)
-                other_job=query(tx(tenant,f"SELECT cloud_queue.enqueue('{routine}',1,1,'{NEXT}',NULL,'{NEXT}')"))
+                other_job=query(tx(tenant,produce(routine,NEXT,None,"queued-race"),"queue_producer"))
                 other_command={**command,"run":other_job,"hold":"queued-race"}
                 payload=literal(json.dumps(other_command))
-                query(f"INSERT INTO nimmee_billing.delivery_command VALUES('{tenant}','{other_job}',{payload})")
+                assert query(tx(tenant,f"SELECT command={payload}::jsonb FROM nimmee_billing.delivery_command WHERE job='{other_job}'"))=="t"
                 other_offer=result(tenant,f"SELECT cloud_queue.claim_delivery('{worker}','{NEXT}')")
                 assert other_offer["run"]==other_job and other_offer["generation"]==1
                 scheduler("queue-plan",other_job,str(other_offer["generation"]))
@@ -439,9 +464,9 @@ def run(reviewed=False):
                 print("PASS lease rollover and concurrent queue admission produce one ticket per occurrence",flush=True)
                 third="aaaaaaaa-0000-4000-8000-000000000004"
                 query(f"INSERT INTO cloud_queue.routine(workspace,id,owner_id,revision,grant_revision,enabled,next_due) VALUES('{tenant}','{third}',gen_random_uuid(),1,1,true,'{NEXT}')")
-                other_job=query(tx(tenant,f"SELECT cloud_queue.enqueue('{third}',1,1,'{NEXT}',NULL,'{NEXT}')"))
+                other_job=query(tx(tenant,produce(third,NEXT,None,"blocked"),"queue_producer"))
                 payload=literal(json.dumps({**command,"run":other_job,"hold":"blocked"}))
-                query(f"INSERT INTO nimmee_billing.delivery_command VALUES('{tenant}','{other_job}',{payload})")
+                assert query(tx(tenant,f"SELECT command={payload}::jsonb FROM nimmee_billing.delivery_command WHERE job='{other_job}'"))=="t"
                 assert result(tenant,f"SELECT cloud_queue.claim_delivery('{worker}','{NEXT}')")["run"]==other_job
                 trusted(tenant,"queued-race","race-final",1,account="account0")
                 result(tenant,f"SELECT nimmee_billing.reconcile_next('{NEXT}')")

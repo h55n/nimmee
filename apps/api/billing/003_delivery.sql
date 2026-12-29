@@ -40,6 +40,26 @@ END $$;
 CREATE TRIGGER register_before_use BEFORE INSERT ON delivery_command
   FOR EACH ROW EXECUTE FUNCTION register_delivery();
 
+CREATE FUNCTION enqueue_delivery(r uuid,rev bigint,epoch bigint,slot timestamptz,following timestamptz,
+                                 t timestamptz,step_id ident,hold_id ident,request_id ident,intent text)
+RETURNS uuid LANGUAGE plpgsql SET search_path=pg_catalog,nimmee_billing,pg_temp AS $$
+DECLARE w text:=require_context(); job_id uuid; expected jsonb; prior jsonb;
+BEGIN
+  IF w IS DISTINCT FROM cloud_queue.scope_id()::text OR num_nulls(step_id,hold_id,request_id,intent)>0
+    OR length(intent)<>64 OR intent ~ '[^0-9a-f]' THEN RAISE EXCEPTION 'invalid_delivery'; END IF;
+  job_id:=cloud_queue.enqueue(r,rev,epoch,slot,following,t);
+  expected:=jsonb_build_object('workspace',w,'run',job_id::text,'step',step_id,'attempt',1,
+    'hold',hold_id,'request',request_id,'intentDigest',intent);
+  SELECT command INTO prior FROM delivery_command WHERE workspace_id=w::uuid AND job=job_id;
+  IF FOUND THEN
+    IF prior IS DISTINCT FROM expected THEN RAISE EXCEPTION 'delivery_command_conflict'; END IF;
+    RETURN job_id;
+  END IF;
+  INSERT INTO delivery_command(workspace_id,job,command) VALUES(w::uuid,job_id,expected);
+  RETURN job_id;
+END $$;
+REVOKE ALL ON FUNCTION enqueue_delivery(uuid,bigint,bigint,timestamptz,timestamptz,timestamptz,ident,ident,ident,text) FROM PUBLIC;
+
 CREATE FUNCTION guard_delivery_path() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog,nimmee_billing,pg_temp AS $$
 BEGIN
