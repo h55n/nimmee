@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { performance } from "node:perf_hooks";
 import { createComputerControl } from "./control.ts";
 import type { Computer, ControlDriver, ControlOptions, ControlResult, Ticket, VerifiedAccess } from "./control.ts";
 
@@ -381,4 +382,66 @@ test("revocation during frame snapshot never returns protected bytes", async () 
   });
   assert.deepEqual(await fx.client.observe(agent, fx.ticket()), { ok: false, reason: "stale" });
   assert.equal(fx.phase(), "locked");
+});
+
+const driverDeadlineMs = 100;
+function blockPastDriverDeadline() {
+  const before = performance.now();
+  const sleeper = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  assert.equal(Atomics.wait(sleeper, 0, 0, 250), "timed-out");
+  assert.ok(performance.now() - before >= driverDeadlineMs);
+}
+
+test("a synchronous late input acknowledgement is uncertain and never retries", async () => {
+  const fx = fixture({ sendInput: blockPastDriverDeadline }, driverDeadlineMs);
+  const stamp = fx.ticket();
+  assert.deepEqual(await fx.client.input(agent, stamp, click), { ok: false, reason: "input_unknown" });
+  assert.equal(fx.phase(), "locked");
+  assert.deepEqual(fx.sent, [{ generation: stamp.generation, kind: "click" }]);
+  assert.deepEqual(await fx.client.input(agent, stamp, click), { ok: false, reason: "stale" });
+  assert.deepEqual(await fx.client.input(agent, fx.ticket(), click), { ok: false, reason: "unavailable" });
+  assert.equal(fx.sent.length, 1);
+});
+
+test("a synchronous late frame is not released and the broker locks", async () => {
+  let captures = 0;
+  const fx = fixture({ readFrame() { captures++; blockPastDriverDeadline(); return Uint8Array.of(7, 8); } }, driverDeadlineMs);
+  const stamp = fx.ticket();
+  assert.deepEqual(await fx.client.observe(agent, stamp), { ok: false, reason: "driver_failed" });
+  assert.equal(fx.phase(), "locked");
+  assert.deepEqual(await fx.client.observe(agent, stamp), { ok: false, reason: "stale" });
+  assert.deepEqual(await fx.client.observe(agent, fx.ticket()), { ok: false, reason: "unavailable" });
+  assert.equal(captures, 1);
+});
+
+test("synchronous quiescence that settles after the deadline cannot grant human control", async () => {
+  const fx = fixture({ stopAgent: blockPastDriverDeadline }, driverDeadlineMs);
+  const stamp = fx.ticket();
+  assert.deepEqual(await fx.client.take(human, stamp), { ok: false, reason: "timed_out" });
+  assert.equal(fx.phase(), "locked");
+  assert.equal(fx.ticket().generation, stamp.generation + 2n);
+  assert.deepEqual(await fx.client.input(agent, stamp, click), { ok: false, reason: "stale" });
+  assert.deepEqual(await fx.client.input(human, fx.ticket(), click), { ok: false, reason: "unavailable" });
+  assert.deepEqual(await fx.client.input(agent, fx.ticket(), click), { ok: false, reason: "unavailable" });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(fx.steps, ["suspend", "stop", "drain"]);
+  assert.equal(fx.phase(), "locked");
+  assert.deepEqual(fx.sent, []);
+});
+
+test("synchronous late release drain cannot restore agent control", async () => {
+  let delayed = false;
+  const fx = fixture({ drainInput() { if (delayed) blockPastDriverDeadline(); } }, driverDeadlineMs);
+  const humanTicket = value(await fx.client.take(human, fx.ticket())).ticket;
+  delayed = true;
+  assert.deepEqual(await fx.client.release(human, humanTicket), { ok: false, reason: "timed_out" });
+  assert.equal(fx.phase(), "locked");
+  assert.equal(fx.ticket().generation, humanTicket.generation + 2n);
+  assert.deepEqual(await fx.client.input(human, humanTicket, click), { ok: false, reason: "stale" });
+  assert.deepEqual(await fx.client.input(agent, fx.ticket(), click), { ok: false, reason: "unavailable" });
+  assert.deepEqual(await fx.client.input(human, fx.ticket(), click), { ok: false, reason: "unavailable" });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(fx.steps, ["suspend", "stop", "drain", "suspend", "stop", "drain"]);
+  assert.equal(fx.phase(), "locked");
+  assert.deepEqual(fx.sent, []);
 });
