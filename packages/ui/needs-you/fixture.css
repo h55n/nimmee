@@ -1,0 +1,7 @@
+html[data-scale="large"] { font-size: 200%; }
+.fixture { max-inline-size: 56rem; margin-inline: auto; padding: 16px 8px 32px; display: grid; gap: 16px; }
+.fixture-header { display: grid; gap: 8px; margin-inline: auto; max-inline-size: 44rem; inline-size: 100%; }
+.fixture-header p { color: var(--secondary); }
+.fixture-label { font-weight: 650; }
+.fixture-header .button { justify-self: start; max-inline-size: 100%; min-block-size: 44px; }
+#mount { min-inline-size: 0; --needs-you-safe-left: 28px; --needs-you-safe-right: 19px; }
