@@ -24,6 +24,7 @@ for(const [route,file,type] of [
 }
 const historyAssets=new Map<string,{file:string;type:string}>([
   ['/workspace.ts',{file:'./workspace.ts',type:moduleType}],
+  ['/packages/ui/host-workspace/directory.ts',{file:'../../../packages/ui/host-workspace/directory.ts',type:moduleType}],
   ['/packages/ui/host-workspace/model.ts',{file:'../../../packages/ui/host-workspace/model.ts',type:moduleType}],
   ['/packages/ui/host-workspace/view.ts',{file:'../../../packages/ui/host-workspace/view.ts',type:moduleType}],
   ['/packages/ui/host-workspace/workspace.css',{file:'../../../packages/ui/host-workspace/workspace.css',type:'text/css; charset=utf-8'}]
@@ -64,6 +65,7 @@ const pendingPath=new RegExp(`^/fixture/pending/${segment}$`),
 const historyPath=new RegExp(`^/fixture/history/${segment}$`),
   historyPagePath=new RegExp(`^/fixture/history/${segment}/page/${segment}$`),
   historyDetailPath=new RegExp(`^/fixture/history/${segment}/page/${segment}/run/${segment}/([0-9]{1,16})$`);
+const directoryMessagePath=/^\/fixture\/directory\/([0-9a-f]{64})\/messages(?:\/([0-9a-f]{64}))?$/;
 export async function startFixtureServer(fixture:FixtureHost,port=0){
   let hostname='',origin='';
   const server=createServer((req,res)=>{void (async()=>{
@@ -74,6 +76,9 @@ export async function startFixtureServer(fixture:FixtureHost,port=0){
       const path=req.url??'',asset=req.method==='GET'?fixtureAsset(path):undefined;
       if(req.method==='GET'&&asset){res.writeHead(200,{...security,'Content-Type':asset.type,'Content-Length':Buffer.byteLength(asset.body)}).end(asset.body);return;}
       const session=header(req,'x-nimmee-fixture-session');
+      if(path==='/fixture/directory'&&req.method==='GET'){json(res,200,fixture.directory(session));return;}
+      const directoryMessage=directoryMessagePath.exec(path);
+      if(directoryMessage&&req.method==='GET'){json(res,200,fixture.directoryMessages(session,directoryMessage[1],directoryMessage[2]??null));return;}
       if(path==='/fixture/context'&&req.method==='GET'){json(res,200,fixture.context(session));return;}
       if(path==='/fixture/append'&&req.method==='POST'){
         fixture.authorized(session);const key=keyOf(req),body=await bytes(req),accepted=fixture.append(session,key,body);json(res,202,accepted,accepted.version);return;

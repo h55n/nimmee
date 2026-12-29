@@ -61,3 +61,9 @@ main{max-width:92rem;max-inline-size:92rem;}
 #selected details{margin-block:.5rem;color:var(--secondary);}
 #technical-facts dd,#scope-ids{margin-inline-start:0;overflow-wrap:anywhere;}
 @media(min-width:68rem){.fixture-layout{grid-template-columns:minmax(10rem,.6fr) minmax(0,1.55fr) minmax(0,1fr);gap:1rem;}#room-rail{position:sticky;inset-block-start:1rem;max-block-size:calc(100dvh - 2rem);overflow:auto;border-inline-end:1px solid var(--divider);padding-inline-end:.85rem;}}
+#directory-rooms{display:grid;gap:.4rem}
+#directory-rooms [aria-current="true"]{font-weight:700;border-inline-start:.25rem solid currentColor}
+#directory-messages{padding:0;list-style:none;display:grid;gap:.75rem}
+#directory-messages p{white-space:pre-wrap;overflow-wrap:anywhere;margin:.25rem 0}
+#directory-messages li{min-width:0;border-inline-start:2px solid currentColor;padding-inline-start:.75rem}
+#directory-messages small{display:block}
