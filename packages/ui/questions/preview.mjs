@@ -10,6 +10,7 @@ for (const [route, name, type] of [
   ["/preview.ts", "preview.ts", "text/javascript; charset=utf-8"],
   ["/model.ts", "model.ts", "text/javascript; charset=utf-8"],
   ["/view.ts", "view.ts", "text/javascript; charset=utf-8"],
+  ["/numbered-shortcuts.ts", "numbered-shortcuts.ts", "text/javascript; charset=utf-8"],
 ]) {
   const source = readFileSync(new URL(name, import.meta.url), "utf8");
   const content = name.endsWith(".ts") ?
