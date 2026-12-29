@@ -120,7 +120,7 @@ def run(reviewed=False):
                     GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA nimmee_billing TO ledger_worker;
                     GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA nimmee_billing TO ledger_worker;
                     SET search_path=nimmee_billing,pg_catalog;
-                    INSERT INTO wallet(workspace_id) VALUES ('race'),('dupe'),('roll'),('prepaid'),('deny'),('risk'),('unknown'),('other'),('monthcap'),('invalid'),('abort'),('collisiona'),('collisionb'),('differentacct'),('cloud'),('bench');
+                    INSERT INTO wallet(workspace_id) VALUES ('race'),('dupe'),('roll'),('prepaid'),('deny'),('risk'),('unknown'),('other'),('monthcap'),('invalid'),('abort'),('collisiona'),('collisionb'),('differentacct'),('cloud'),('ambiguous'),('bench');
                     INSERT INTO allowance(workspace_id,kind,id,starts_at,ends_at,included_limit)
                     SELECT workspace_id,x.k,x.i,x.s::timestamptz,x.e::timestamptz,100 FROM wallet CROSS JOIN (VALUES
                      ('week','w1','2027-01-25T00:00:00Z','2027-02-01T00:00:00Z'),('week','w2','2027-02-01T00:00:00Z','2027-02-08T00:00:00Z'),('week','w3','2027-02-08T00:00:00Z','2027-02-15T00:00:00Z'),
@@ -247,9 +247,9 @@ def run(reviewed=False):
                        VALUES ('invalid','month','overlap','2027-02-01T00:00:01Z','2027-02-20T00:00:00Z',100)""")
                 denied("invalid",reserve("overlap",1,"2027-02-02T00:00:00Z"),"invalid_allowance_windows")
                 # Reopen the same disposable data, not a reconstructed fixture or an application cache.
-                def restart_database():
+                def restart_database(abrupt=False):
                     nonlocal server
-                    server.send_signal(signal.SIGINT); server.wait(timeout=6)
+                    server.send_signal(signal.SIGQUIT if abrupt else signal.SIGINT); server.wait(timeout=6)
                     server=subprocess.Popen(cmd,env=env,stderr=log,stdout=log)
                     for _ in range(70):
                         if server.poll() is not None: raise RuntimeError("Disposable PostgreSQL failed to restart: "+(root/"server.log").read_text()[-3000:])
@@ -271,6 +271,12 @@ def run(reviewed=False):
                     return f"SELECT nimmee_billing.cancel_pending({literal(key)})"
                 def recover(key):
                     return f"SELECT nimmee_billing.reconcile_bound({literal(key)},{literal(NEXT)})"
+                result("ambiguous",reserve("amb",12))
+                query("""INSERT INTO nimmee_billing.allowance(workspace_id,kind,id,starts_at,ends_at,included_limit)
+                    VALUES ('ambiguous','month','overlap','2027-01-15T00:00Z','2027-02-02T00:00Z',100)""")
+                denied("ambiguous",take("amb"),"dispatch_unavailable")
+                assert result("ambiguous",reserve("amb",12))["state"]=="held"
+                print("PASS overlapping active month leaves reservation held",flush=True)
                 def balances():
                     return query(tx("cloud","""SELECT prepaid_balance,prepaid_held,
                         (SELECT included_held FROM nimmee_billing.allowance WHERE id='w1'),
@@ -330,7 +336,7 @@ def run(reviewed=False):
                 assert pump() is None
                 assert result("cloud",reserve("work",12,NEXT))["state"]=="unknown"
                 denied("cloud",recover("work"),"reconciliation_pending")
-                restart_database()
+                restart_database(abrupt=True)
                 assert pump() is None
                 scan=f"SELECT nimmee_billing.reconcile_next({literal(NEXT)})"
                 assert result("cloud",scan)=={"recovered":False}
