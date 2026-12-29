@@ -2,19 +2,33 @@ import {createRunSelection,same,validId} from './selection.ts';
 import {createComposer,type Context,type Scope} from '../../../packages/ui/composer/model.ts';
 import {mountComposer} from '../../../packages/ui/composer/view.ts';
 import {parseVersioned,parseCommand,v1} from '../../../packages/contracts/v1/wire.ts';
+import {mountNeedsYou} from '../../../packages/ui/needs-you/view.ts';
+import {DISPLAY_FRESHNESS_MS,type Scope as InboxScope,type ReviewSelection} from '../../../packages/ui/needs-you/model.ts';
 import type {FixtureContext,FixtureSnapshot} from './host.ts';
 
 const byId=<T extends HTMLElement>(id:string)=>document.getElementById(id) as T;
 const connection=byId<HTMLOutputElement>('connection'),selected=byId('selected'),approval=byId('approval'),runState=byId<HTMLOutputElement>('run-state');
-const approve=byId<HTMLButtonElement>('approve'),deny=byId<HTMLButtonElement>('deny'),reconnect=byId<HTMLButtonElement>('reconnect');
+let approve=byId<HTMLButtonElement>('approve'),deny=byId<HTMLButtonElement>('deny');
+const reconnect=byId<HTMLButtonElement>('reconnect');
 let context:FixtureContext|null=null,snapshot:FixtureSnapshot|null=null,runId:string|null=null,generation=0,decisionPending=false,checking=false;
+type Observation={scope:InboxScope;owner:FixtureContext;generation:number;controller:AbortController;deadline:number;timer?:number};
+let observation:Observation|null=null,chosen:{observation:Observation;selection:ReviewSelection}|null=null,selectedRead=0;
+const inboxMessage=byId('inbox-message'),back=byId<HTMLButtonElement>('back-to-inbox');
 const selection=createRunSelection(()=>sessionStorage,history);
 const readContext=():Context|null=>context?{scope:context.scope,available:!decisionPending&&!checking,reason:decisionPending?'Decision pending.':checking?'Checking the current fixture host.':''}:null;
-function clearView(){snapshot=null;approval.hidden=true;selected.hidden=true;approve.disabled=deny.disabled=true;byId('payload').textContent='';byId('facts').replaceChildren();byId('receipt').textContent='';byId('run-id').textContent='';runState.textContent='';byId('decision-status').textContent='';}
-function offline(){generation++;checking=false;context=null;composer.disconnect();clearView();connection.textContent='Disconnected. Reconnect to the synthetic host.';syncControls();}
-function syncControls(){const pending=composer.view().state==='pending';reconnect.disabled=checking||decisionPending||pending;approve.disabled=deny.disabled=checking||decisionPending||pending||!snapshot?.approval;}
+function clearView(){selectedRead++;snapshot=null;chosen=null;back.hidden=true;approval.hidden=true;selected.hidden=true;approve.disabled=deny.disabled=true;byId('payload').textContent='';byId('facts').replaceChildren();byId('receipt').textContent='';byId('run-id').textContent='';runState.textContent='';byId('decision-status').textContent='';}
+function offline(){generation++;checking=false;retireInbox('offline');context=null;composer.disconnect();clearView();connection.textContent='Disconnected. Reconnect to the synthetic host.';syncControls();}
+function syncControls(){const pending=composer.view().state==='pending';reconnect.disabled=checking||decisionPending||pending;approve.disabled=deny.disabled=checking||decisionPending||pending||!snapshot?.approval||(chosen!==null&&!fresh(chosen.observation));}
 function render(value:FixtureSnapshot){
-  snapshot=value;selected.hidden=false;byId('run-id').textContent=value.runId;runState.textContent=`${value.state} · ${value.effect}`;
+  if(snapshot!==value){
+    const attach=(old:HTMLButtonElement,choice:'approve_once'|'deny')=>{
+      const button=old.cloneNode(true) as HTMLButtonElement;old.replaceWith(button);
+      button.addEventListener('click',()=>{if(snapshot===value&&button.isConnected&&button===(choice==='approve_once'?approve:deny)&&approval.contains(button))void decision(choice);});
+      return button;
+    };
+    approve=attach(approve,'approve_once');deny=attach(deny,'deny');
+  }
+  snapshot=value;selected.hidden=false;back.hidden=chosen===null;byId('run-id').textContent=value.runId;runState.textContent=`${value.state} · ${value.effect}`;
   byId('receipt').textContent=value.receipt?`Synthetic receipt: ${value.receipt}`:'';
   approval.hidden=!value.approval;syncControls();
   byId('facts').replaceChildren();byId('payload').textContent='';
@@ -33,40 +47,123 @@ function checkedSnapshot(raw:FixtureSnapshot,scope:Scope,id:string):FixtureSnaps
 }
 function current(g:number,scope:Scope){return g===generation&&!!context&&same(context.scope,scope);}
 async function refresh(g:number,scope:Scope){
-  if(!runId){clearView();return;}const id=runId,r=await fetch('/fixture/run/'+encodeURIComponent(id));
-  if(!current(g,scope)||runId!==id)return;
+  if(!runId){clearView();return;}const read=++selectedRead,id=runId,r=await fetch('/fixture/run/'+encodeURIComponent(id));
+  if(!current(g,scope)||runId!==id||read!==selectedRead)return;
   if(r.status===404){selection.select(scope,null);runId=null;clearView();return;}if(!r.ok)throw new Error('Fixture snapshot unavailable');
-  const value=checkedSnapshot(await r.json() as FixtureSnapshot,scope,id);if(current(g,scope)&&runId===id)render(value);
+  const value=checkedSnapshot(await r.json() as FixtureSnapshot,scope,id);if(current(g,scope)&&runId===id&&read===selectedRead)render(value);
 }
 const composer=createComposer({current:readContext,async submit(request,signal){
   if(!context||!same(context.scope,request.scope))return 'refused';const g=generation,scope=request.scope;
+  retireInbox('unknown');
   const command=parseCommand(1,'append',{id:crypto.randomUUID(),parts:[{kind:'text',text:request.text}],mentions:[context.agent]});
   const response=await fetch('/fixture/append',{method:'POST',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},body:JSON.stringify(command),signal});
   if(response.status!==202){if(response.status>=400&&response.status<500)return 'refused';throw new Error('Unknown delivery');}
   const result=await response.json() as {runId:unknown};if(!validId(result.runId))throw new Error('Unknown delivery');
-  if(current(g,scope)){if(runId!==result.runId)clearView();runId=result.runId;selection.select(scope,runId);try{await refresh(g,scope);}catch{if(current(g,scope))connection.textContent='Accepted. Reconnect to refresh selected run.';}}
+  if(current(g,scope)){if(runId!==result.runId)clearView();runId=result.runId;selection.select(scope,runId);try{await Promise.all([refresh(g,scope),refreshInbox()]);}catch{if(current(g,scope))connection.textContent='Accepted. Reconnect to refresh selected run.';}}
   return 'accepted';
 }});
 mountComposer(byId('composer'),composer);
+const inbox=mountNeedsYou(byId('inbox'),{onReview:item=>{void openReview(item);},onRefresh:()=>{void connect();}});
 composer.subscribe(syncControls);
+function retireInbox(reason:'unknown'|'offline'|'error',message=''){
+  const restoreFocus=chosen!==null&&!document.hidden&&selected.contains(document.activeElement);
+  const old=observation;observation=null;
+  if(old){old.controller.abort();if(old.timer!==undefined)window.clearTimeout(old.timer);inbox.unavailable(old.scope,reason);}
+  if(chosen)clearView();
+  inboxMessage.textContent=message;
+  if(restoreFocus)(byId('inbox').querySelector<HTMLElement>('.needs-you-refresh')??byId('inbox-scope')).focus({preventScroll:true});
+}
+function fresh(o:Observation){
+  return observation===o&&context===o.owner&&generation===o.generation&&!document.hidden&&navigator.onLine&&performance.now()<o.deadline;
+}
+function expire(o:Observation){
+  if(observation===o)retireInbox('unknown','The last check has expired. Refresh the inbox for a current review.');
+}
+function arm(o:Observation){
+  if(o.timer!==undefined)window.clearTimeout(o.timer);
+  o.timer=window.setTimeout(()=>expire(o),Math.max(0,Math.ceil(o.deadline-performance.now())));
+}
+async function refreshInbox(){
+  retireInbox('unknown');
+  const owner=context;
+  if(!owner||document.hidden||!navigator.onLine)return;
+  const revision=Number(owner.scope.revision);
+  if(!Number.isSafeInteger(revision)||revision<=0||String(revision)!==owner.scope.revision)return;
+  const scope=inbox.begin({viewerId:owner.scope.viewer,workspaceId:owner.scope.workspace,authorizationRevision:revision,
+    viewerLabel:'Fixture operator',workspaceLabel:'Synthetic fixture session'});
+  if(!scope)return;
+  const start=performance.now(),o:Observation={owner,scope,generation,controller:new AbortController(),deadline:start+DISPLAY_FRESHNESS_MS};
+  observation=o;arm(o);
+  try{
+    const r=await fetch('/fixture/pending/'+scope.challenge,{signal:o.controller.signal});
+    if(!fresh(o)){expire(o);return;}
+    if(!r.ok)throw Error('Pending requests unavailable');
+    const raw=await r.json();
+    if(!fresh(o)){expire(o);return;}
+    if(!Array.isArray(raw?.items)||!raw.items.every((x:{kind?:unknown;location?:unknown;threadId?:unknown;agentLabel?:unknown;expiresAt?:unknown})=>
+      x?.kind==='approval'&&x.location==='device'&&x.threadId===owner.scope.thread&&x.agentLabel===owner.agent&&typeof x.expiresAt==='string'))throw Error('Unexpected pending scope');
+    if(!inbox.receive(raw))throw Error('Pending requests unavailable');
+    for(const row of raw.items)o.deadline=Math.min(o.deadline,start+Date.parse(row.expiresAt)-Date.parse(raw.observedAt));
+    if(!fresh(o)){expire(o);return;}arm(o);
+  }catch{if(observation===o)retireInbox('error','Could not check this fixture room. Reconnect to try again.');}
+}
+async function openReview(item:ReviewSelection){
+  const o=observation;
+  if(!o||checking||decisionPending||composer.view().state==='pending')return;
+  if(!fresh(o)){expire(o);return;}
+  if(item.challenge!==o.scope.challenge||item.workspaceId!==o.scope.workspaceId||item.viewerId!==o.scope.viewerId||
+    item.authorizationRevision!==o.scope.authorizationRevision||item.threadId!==o.owner.scope.thread)return;
+  clearView();const choice={observation:o,selection:item};chosen=choice;
+  inboxMessage.textContent='Opening the exact request from the local journal…';
+  try{
+    const route='/fixture/pending/'+item.challenge+'/review/'+item.snapshotRevision+'/'+encodeURIComponent(item.itemId)+'/'+item.itemVersion;
+    const r=await fetch(route,{signal:o.controller.signal});
+    if(chosen!==choice||!fresh(o)){if(chosen===choice)expire(o);return;}
+    if(!r.ok)throw Error('Request changed');
+    const raw=await r.json() as FixtureSnapshot;
+    if(chosen!==choice||!fresh(o)){if(chosen===choice)expire(o);return;}
+    if(!validId(raw?.runId)||raw.version!==String(item.itemVersion)||r.headers.get('etag')!=='"'+raw.version+'"')throw Error('Review changed');
+    const value=checkedSnapshot(raw,o.owner.scope,raw.runId);
+    if(!value.approval||value.approval.id!==item.itemId)throw Error('Review changed');
+    runId=value.runId;selection.select(o.owner.scope,runId);render(value);
+    inboxMessage.textContent='Exact request opened. No decision has been made.';
+    byId('review-heading').focus();
+  }catch{if(chosen===choice)retireInbox('unknown','The request is no longer current. Refresh the inbox to review it.');}
+}
+back.addEventListener('click',()=>{
+  if(!chosen||!context||decisionPending)return;
+  runId=null;selection.select(context.scope,null);clearView();inboxMessage.textContent='';
+  (byId('inbox').querySelector<HTMLElement>('.needs-you-row, .needs-you-refresh')??byId('inbox-scope')).focus();
+});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)retireInbox('unknown');});
+window.addEventListener('pagehide',()=>retireInbox('unknown'));
+window.addEventListener('offline',offline);
 async function connect(){
   if(checking||decisionPending||composer.view().state==='pending')return;
-  const g=++generation,previous=context;checking=true;clearView();connection.textContent='Checking the current fixture host.';
+  const g=++generation,previous=context;checking=true;retireInbox('unknown');clearView();connection.textContent='Checking the current fixture host.';
   if(previous)composer.refresh();else composer.disconnect();syncControls();
   try{
     const r=await fetch('/fixture/context');if(!r.ok)throw new Error('Fixture unavailable');const value=await r.json() as FixtureContext;
     if(!value.scope||![value.scope.viewer,value.scope.workspace,value.scope.thread,value.scope.revision,value.agent].every(validId))throw new Error('Bad scope');
     if(g!==generation)return;if(previous&&!same(previous.scope,value.scope))composer.disconnect();
-    context=value;runId=selection.recover(value.scope);await refresh(g,value.scope);if(g===generation)connection.textContent='Connected: '+value.scope.workspace;
+    context=value;runId=selection.recover(value.scope);await Promise.all([refresh(g,value.scope),refreshInbox()]);if(g===generation)connection.textContent='Connected: '+value.scope.workspace;
   }catch{if(g===generation)offline();}finally{if(g===generation){checking=false;composer.refresh();}syncControls();}
 }
 async function decision(choice:'approve_once'|'deny'){
   const value=snapshot,a=value?.approval,c=context;if(!value||!a||!c||checking||decisionPending||composer.view().state==='pending'||runId!==value.runId)return;
-  const g=generation;decisionPending=true;composer.refresh();syncControls();
+  const selectedFromInbox=chosen!==null;
+  if(chosen&&!fresh(chosen.observation)){expire(chosen.observation);return;}
+  const g=generation;decisionPending=true;chosen=null;back.hidden=true;retireInbox('unknown');composer.refresh();syncControls();
+  byId('decision-status').textContent='Recording decision…';
   try{
     const body=parseCommand(1,'decision',{decision:choice,intentDigest:a.effect.intentDigest});
     const response=await fetch('/fixture/run/'+encodeURIComponent(value.runId)+'/approval/'+encodeURIComponent(a.id),{method:'POST',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID(),'if-match':`"${value.version}"`},body:JSON.stringify(body)});
-    if(current(g,c.scope)){byId('decision-status').textContent=response.ok?'Decision recorded.':'Decision refused. Refresh current state.';await refresh(g,c.scope);}
+    if(current(g,c.scope)){
+      if(selectedFromInbox&&!response.ok){clearView();}
+      else{byId('decision-status').textContent=response.ok?'Decision recorded.':'Decision refused. Refresh current state.';await refresh(g,c.scope);}
+      await refreshInbox();
+      if(current(g,c.scope)&&selectedFromInbox&&!response.ok)inboxMessage.textContent='Decision refused. Refresh to review the current request.';
+    }
   }catch{if(current(g,c.scope))offline();}finally{decisionPending=false;if(context)composer.refresh();syncControls();if(snapshot)render(snapshot);}
 }
-reconnect.addEventListener('click',()=>{void connect();});approve.addEventListener('click',()=>{void decision('approve_once');});deny.addEventListener('click',()=>{void decision('deny');});void connect();
+reconnect.addEventListener('click',()=>{void connect();});void connect();
