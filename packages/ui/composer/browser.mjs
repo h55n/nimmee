@@ -66,6 +66,49 @@ try {
   assert.equal(await field.inputValue(),""); await field.fill("New room draft");
   await page.getByRole("button",{name:"Complete held submission"}).click();
   assert.equal(await field.inputValue(),"New room draft"); assert.equal(await count.textContent(),"Submitted: 0");
+  const switcher=page.getByRole("button",{name:"Switch conversation",exact:true});
+  await field.focus();
+  const obsolete=await field.elementHandle();assert.ok(obsolete);
+  try{
+    await obsolete.evaluate(node=>{
+      node.dispatchEvent(new CompositionEvent("compositionstart",{bubbles:true}));
+      node.value="Old conversation composition";
+      node.dispatchEvent(new InputEvent("input",{bubbles:true,isComposing:true,data:node.value}));
+    });
+    await switcher.click();
+    assert.equal(await field.inputValue(),"");assert.ok(await send.isDisabled());
+    assert.ok(await switcher.evaluate(node=>node===document.activeElement));
+    await obsolete.evaluate(node=>{
+      node.dispatchEvent(new CompositionEvent("compositionend",{bubbles:true}));
+      node.value="Obsolete final input";node.setSelectionRange(node.value.length,node.value.length);
+      node.dispatchEvent(new InputEvent("input",{bubbles:true,isComposing:false,data:node.value,inputType:"insertText"}));
+    });
+    assert.equal(await field.inputValue(),"","Obsolete input must not populate the empty new conversation");
+    assert.ok(await send.isDisabled());assert.equal(await count.textContent(),"Submitted: 0");
+    assert.equal(await obsolete.evaluate(node=>node.isConnected),false);
+    await field.focus();await page.keyboard.type("Genuine new draft");
+    assert.equal(await field.inputValue(),"Genuine new draft");assert.ok(await send.isEnabled());
+    await obsolete.evaluate(node=>{
+      node.dispatchEvent(new CompositionEvent("compositionstart",{bubbles:true}));
+      node.value="Obsolete second value";
+      node.dispatchEvent(new InputEvent("input",{bubbles:true,isComposing:true,data:node.value}));
+      node.dispatchEvent(new CompositionEvent("compositionend",{bubbles:true,data:node.value}));
+      node.dispatchEvent(new InputEvent("input",{bubbles:true,isComposing:false,data:node.value,inputType:"insertText"}));
+      node.dispatchEvent(new Event("select",{bubbles:true}));
+      node.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
+    });
+    assert.equal(await field.inputValue(),"Genuine new draft","Stale field handlers must not replace genuine new typing");
+    assert.ok(await field.evaluate(node=>node===document.activeElement));assert.ok(await send.isEnabled());
+    assert.equal(await count.textContent(),"Submitted: 0","Stale Enter must not submit the new draft");
+    await field.press("Enter");
+    await page.waitForFunction(()=>document.querySelector("#count")?.textContent==="Submitted: 1");
+    assert.equal(await message.textContent(),"Genuine new draft");assert.equal(await field.inputValue(),"");
+  }finally{await obsolete.dispose();}
+  await field.focus();await page.keyboard.type("Focused old draft");
+  await switcher.evaluate(node=>node.click());
+  assert.equal(await field.inputValue(),"");assert.ok(await field.evaluate(node=>node===document.activeElement),"Focused composer retains focus after host scope change");
+  await page.keyboard.type("Current focused draft");assert.equal(await field.inputValue(),"Current focused draft");
+  assert.equal(await count.textContent(),"Submitted: 0");
   await page.getByRole("button",{name:"Disconnect"}).click();
   assert.ok(await field.isDisabled()); assert.equal(await field.inputValue(),"");
   await page.getByRole("button",{name:"Reconnect"}).click();
