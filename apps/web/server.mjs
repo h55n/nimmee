@@ -1,6 +1,5 @@
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
-// Only the explicit public preview assets can be served. No arbitrary paths or user files.
 const files = new Map([
   ["/", [new URL("./index.html", import.meta.url), "text/html; charset=utf-8"]],
   ["/index.html", [new URL("./index.html", import.meta.url), "text/html; charset=utf-8"]],

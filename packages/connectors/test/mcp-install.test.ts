@@ -239,7 +239,6 @@ test('malformed semver and ambiguous package source cannot be treated as pinned'
 })
 
 test('bounded malformed and valid-shape inputs always produce an inert outcome', () => {
-  // Deterministic perturbations of known test inputs; no external fuzz service.
   const seed = '{"mcpServers":{"sample":{"command":"node","args":["server.js"]}}}'
   for (let i = 0; i < seed.length; i++) {
     for (const char of ['"', '\\', ',', '{', '}', '[', ']', ':', '\u0000']) {

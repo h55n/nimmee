@@ -15,8 +15,8 @@ function setup(t:TestContext,mode:string,options={requestTimeoutMs:5000,cancelTi
     const physical=join(home,"physical");mkdirSync(physical);
     approvedPath=join(home,"alias");symlinkSync(physical,approvedPath,process.platform==="win32"?"junction":"dir");
   }
-  // The fixture broker resolves its own authorized disposable directory before launching
-  // the peer. macOS temp paths may have a different lexical alias than child getcwd().
+  // The fixture broker resolves its own authorized disposable directory before launching the peer. https://nodejs.org/api/child_process.html#child_processspawncommand-args-options
+  // macOS temp paths may have a different lexical alias than child getcwd(). https://nodejs.org/api/fs.html#fsrealpathsyncpath-options
   const cwd=realpathSync(approvedPath);
   const child=spawn(process.execPath,[peer,mode],{cwd,stdio:["pipe","pipe","pipe"],env:{PATH:process.env.PATH??"",...(process.platform==="win32"?{SystemRoot:process.env.SystemRoot??"C:\\Windows"}:{})}});
   let fixtureCwdMismatch=false;
