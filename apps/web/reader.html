@@ -14,7 +14,7 @@
   <div class="intro">
     <span class="eyebrow">LOCAL FILE</span>
     <h1>Transcript reader</h1>
-    <p>Read a saved conversation on this device. The file stays in this tab. Its contents and authors are unverified.</p>
+    <p>Read a saved conversation on this device. Its contents and authors are unverified. Nothing is uploaded; only a reviewed excerpt you explicitly download leaves this tab.</p>
     <div class="tools">
       <input type="file" id="file" accept=".json,application/json" hidden>
       <button id="choose" class="button primary" type="button">Open transcript</button>
@@ -23,6 +23,7 @@
     <p id="notice" role="status">Choose an original Nimmee JSON export up to 8 MiB.</p>
   </div>
   <section id="reader" aria-label="Saved conversation" hidden>
+    <div id="browse">
     <div class="filters">
       <label>Search messages or authors<input type="search" id="query" maxlength="120" autocomplete="off" spellcheck="false" placeholder="Find in conversation"></label>
       <label>Author name<input type="search" id="authorFilter" maxlength="120" autocomplete="off" placeholder="Any author"></label>
@@ -30,6 +31,11 @@
       <label class="check"><input type="checkbox" id="files"> With attachments</label>
       <button type="button" id="reset" class="button outline">Reset filters</button>
     </div>
+    <section id="selection-box" aria-label="Excerpt selection">
+      <div id="selection-controls" class="selection-controls"></div>
+      <p id="selection-status" role="status" aria-live="polite" aria-atomic="true" hidden></p>
+      <p id="selection-error" role="status" aria-live="polite" hidden></p>
+    </section>
     <div class="summary"><h2 id="results" tabindex="-1" aria-live="polite" aria-atomic="true"></h2></div>
     <div id="context" hidden>
       <span id="position" role="status"></span>
@@ -42,6 +48,8 @@
       <span id="page"></span>
       <button id="next" class="button outline">Next</button>
     </nav>
+    </div>
+    <section id="excerpt-review" aria-label="Review local excerpt" hidden></section>
   </section>
 </main>
 <script type="module" src="/reader.mjs"></script>

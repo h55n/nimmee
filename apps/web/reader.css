@@ -43,3 +43,27 @@ summary {cursor:pointer;padding:.5rem 0}
   .intro {padding-block:1rem}
   .tools {margin-block:.8rem}
 }
+
+#selection-box {padding-block:1rem 0;border-bottom:1px solid var(--divider)}
+.selection-controls,.review-header,.review-actions {display:flex;flex-wrap:wrap;align-items:center;gap:.7rem;min-inline-size:0}
+.selection-controls button,.review-header button,.review-actions button {min-block-size:44px;min-inline-size:0;max-inline-size:100%;overflow-wrap:anywhere}
+#selection-status,#selection-error {font-size:.875rem;margin:.55rem 0 .85rem;overflow-wrap:anywhere}
+#selection-error {color:var(--danger)}
+#selection-status {color:var(--secondary);font-variant-numeric:tabular-nums}
+.excerpt-choice,.review-confirm {display:flex;gap:.6rem;align-items:center;min-block-size:44px;max-inline-size:100%;min-inline-size:0;overflow-wrap:anywhere;cursor:pointer}
+.excerpt-choice input,.review-confirm input {flex:none}
+.excerpt-choice {width:fit-content;margin-block:.4rem;font-size:.875rem}
+li.excerpt-selected {border-color:var(--action);background:var(--raised)}
+li .button + .excerpt-choice,li .excerpt-choice + .button {margin-inline-start:.4rem}
+#excerpt-review {display:grid;gap:1rem}
+.review-header {justify-content:space-between}
+.review-counts {font-variant-numeric:tabular-nums;font-size:.875rem}
+.review-notice {color:var(--secondary);padding:.8rem;border:1px solid var(--divider);background:var(--surface);border-radius:.75rem}
+.excerpt-preview {box-sizing:border-box;width:100%;min-inline-size:0;max-inline-size:100%;max-block-size:min(55dvh,34rem);min-block-size:7rem;overflow:auto;
+  white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext;background:var(--surface);color:var(--ink);border:1px solid var(--input-boundary);
+  padding:.8rem;border-radius:.75rem;margin:0;font: .9rem/1.6 var(--mono)}
+.review-confirm {padding:.85rem;border:1px solid var(--input-boundary);border-radius:.75rem;background:var(--surface)}
+.review-actions {align-items:flex-start}
+.download-status {font-size:.875rem;overflow-wrap:anywhere;min-inline-size:0}
+.download-status:empty {display:none}
+@media(max-width:32rem){.selection-controls button,.review-header button,.review-actions button{flex:1 1 8rem}.review-header h2{width:100%}.review-actions .download-status{width:100%}}

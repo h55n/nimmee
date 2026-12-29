@@ -1,6 +1,7 @@
 export const maxBytes = 8 * 1024 * 1024;
 export const pageSize = 20;
 const encoder = new TextEncoder();
+const validatedTranscripts = new WeakSet();
 
 function requireValid(ok) {
   if (!ok) throw Error("Unsupported transcript");
@@ -71,7 +72,9 @@ export function decodeTranscript(bytes) {
     Object.freeze(item);
   }
   requireValid(JSON.stringify(doc) + "\n" === source);
-  return Object.freeze(doc.messages);
+  const messages = Object.freeze(doc.messages);
+  validatedTranscripts.add(messages);
+  return messages;
 }
 
 export function createReader() {
@@ -111,5 +114,139 @@ export function indexMessages(messages) {
       if (author.includes(authorNeedle) && (text.includes(needle) || (!authorNeedle && author.includes(needle)))) matches.push(i);
     });
     return matches;
+  };
+}
+
+export const maxExcerptRecords = 100;
+export const maxExcerptBytes = 2 * 1024 * 1024;
+export const excerptFilename = "nimmee-transcript-excerpt.txt";
+
+function escaped(value, body) {
+  const parts = [];
+  for (const char of value) {
+    if (char === "\\") parts.push("\\\\");
+    else if (body && char === "\n") parts.push("\n");
+    else if (char === "\n") parts.push("\\n");
+    else if (char === "\r") parts.push("\\r");
+    else if (char === "\t") parts.push("\\t");
+    else if (/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(char)) {
+      const code = char.codePointAt(0);
+      if (code >= 0xd800 && code <= 0xdfff) throw Error("Unsupported literal text");
+      parts.push("\\u{" + code.toString(16).toUpperCase() + "}");
+    } else parts.push(char);
+  }
+  return parts.join("");
+}
+
+function excerptRecord(item) {
+  const parts = ["  Role: " + (item.role === "member" ? "Member" : "Assistant") +
+    "\n  Author: " + escaped(item.author, false) + "\n  UTC: " + item.at + "\n  Body:\n"];
+  for (const line of escaped(item.text, true).split("\n")) parts.push("  | " + line + "\n");
+  parts.push("\n");
+  const text = parts.join("");
+  return Object.freeze({ text, byteLength: encoder.encode(text).byteLength });
+}
+function serializeExcerpt(records, indices) {
+  let byteLength = 0;
+  const parts = [];
+  function add(part, size = encoder.encode(part).byteLength) {
+    if (size > maxExcerptBytes - byteLength) return false;
+    byteLength += size;
+    parts.push(part);
+    return true;
+  }
+  if (!add("Nimmee local transcript excerpt\nUnverified source; not an authenticated Nimmee export.\n" +
+    "Selected messages: " + indices.length + ". Attachment metadata and internal identifiers omitted.\n" +
+    "Literal text: body lines begin with two spaces, | and a space. Backslashes and control characters are escaped.\n\n")) return null;
+  for (let n = 0; n < indices.length; n++) {
+    const record = records.get(indices[n]);
+    if (!record || !add("Message " + (n+1) + "\n") || !add(record.text,record.byteLength)) return null;
+  }
+  return Object.freeze({ text: parts.join(""), byteLength });
+}
+
+function indexSet(values, length, limit) {
+  if (!Array.isArray(values) || values.length > limit) return null;
+  const seen = new Set();
+  for (const i of values) {
+    if (!Number.isInteger(i) || i < 0 || i >= length || seen.has(i)) return null;
+    seen.add(i);
+  }
+  return seen;
+}
+
+export function createExcerptSelection(decoded) {
+  if (!validatedTranscripts.has(decoded)) throw Error("Choose a validated transcript first");
+  let messages = decoded;
+  let indices = [];
+  let records = new Map();
+  let revision = 0;
+  let candidate = null;
+  let prepared = null;
+  function set(index, include) {
+    if (!messages || !Number.isInteger(index) || index < 0 || index >= messages.length || typeof include !== "boolean") {
+      prepared = null;
+      return "invalid";
+    }
+    if (indices.includes(index) === include) return "unchanged";
+    if (revision === Number.MAX_SAFE_INTEGER) { dispose(); return "invalid"; }
+    prepared = null;
+    const next = include ? [...indices, index].sort((a,b)=>a-b) : indices.filter(i=>i!==index);
+    if (next.length > maxExcerptRecords) return "capacity";
+    const nextRecords = new Map(records);
+    if (include) nextRecords.set(index,excerptRecord(messages[index]));
+    else nextRecords.delete(index);
+    const text = next.length ? serializeExcerpt(nextRecords, next) : null;
+    if (next.length && !text) return "capacity";
+    records = nextRecords;
+    indices = next;
+    candidate = text;
+    revision++;
+    return "changed";
+  }
+  function clear() {
+    prepared = null;
+    if (indices.length && revision < Number.MAX_SAFE_INTEGER) revision++;
+    indices = [];
+    records.clear();
+    candidate = null;
+  }
+  function summary(visible, matching) {
+    if (!messages) return null;
+    const page = indexSet(visible, messages.length, pageSize);
+    const filter = indexSet(matching, messages.length, messages.length);
+    if (!page || !filter) return null;
+    return Object.freeze({
+      count: indices.length, byteLength: candidate?.byteLength ?? 0,
+      outsidePage: indices.filter(i=>!page.has(i)).length,
+      outsideFilters: indices.filter(i=>!filter.has(i)).length,
+      outsideEither: indices.filter(i=>!page.has(i)||!filter.has(i)).length,
+      indices: Object.freeze([...indices]), revision
+    });
+  }
+  function prepare(visible, matching) {
+    prepared = null;
+    const counts = summary(visible, matching);
+    if (!counts || !candidate || !counts.count) return null;
+    prepared = Object.freeze({ ...candidate, counts, filename: excerptFilename });
+    return prepared;
+  }
+  function current(review) {
+    return messages !== null && prepared !== null && review === prepared && prepared.counts.revision === revision;
+  }
+  function consume(review, acknowledged) {
+    if (!current(review) || (review.counts.outsideEither > 0 && acknowledged !== true)) return null;
+    const exact = prepared;
+    prepared = null;
+    return exact;
+  }
+  function dispose() {
+    clear();
+    messages = null;
+  }
+  return {
+    set, clear, summary, prepare, current, consume,
+    invalidateReview() { prepared = null; },
+    dispose
   };
 }
