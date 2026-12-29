@@ -94,7 +94,7 @@ function setup() {
           el("span", { class: "setup-option-copy" }, el("strong", {}, path.label), el("span", {}, path.detail)),
           icon("chevron")))),
       el("aside", { class: "notice" }, icon("shield"), el("span", {}, "Explore with synthetic data. No provider, sign-in, payment or external action is available in this preview."))),
-    el("div", { class: "welcome-footer" }, "Private by design · Choose a location before granting access"));
+    el("div", { class: "welcome-footer" }, el("p", {}, "Private by design · Choose a location before granting access"), el("a", { class: "button primary", href: "/connectors/catalog" }, "Browse public connector index")));
 }
 function roomButton(room, now) {
   return el("button", { type: "button", class: "room-row " + (room.id === state.roomId ? "selected" : ""), "aria-current": room.id === state.roomId ? "page" : null,

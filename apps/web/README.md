@@ -6,7 +6,7 @@ Run from the repository root:
 node apps/web/server.mjs
 ```
 
-Visit http://127.0.0.1:4175/ on that computer. The server binds only to loopback, validates the Host header, and serves an explicit allowlist of six assets. Use `PORT` to choose another unprivileged port. No login or secrets required.
+Visit http://127.0.0.1:4175/ on that computer. The server binds only to loopback, validates the Host header, and serves an explicit allowlist of eight assets and one fixed read-only public connector catalog page. Use `PORT` to choose another unprivileged port. No login or secrets required.
 
 This is the isolated **fixture-backed** lane requested by #5, not the authenticated web app or production UI framework. Local, cloud and existing-server setup paths are navigable, but connect to nothing. Room messages, the approval and its decision, and the usage bars are synthetic; no provider call, execution, payment, message delivery or credential collection occurs. The only persistent value is the device's appearance preference. Refreshing resets fixture state.
 
@@ -28,6 +28,15 @@ PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs CHROMIUM_PATH=/path/to/chromium 
 ```
 
 Optionally set `SCREENSHOT_DIR` to an existing directory to capture four sanitized proof images. The checked-in mobile screenshot shows the literal text injection test and an unsent draft; all names and messages are synthetic.
+
+The setup screen links to the public indexed connector catalog at `/connectors/catalog`. This reads the canonical three-field index using the existing parser. It does not connect or install an account, verify capabilities or grant access. Proposed route acceptance remains owned by Codex (ADR 252).
+
+```sh
+node --test packages/connectors/catalog/test/catalog-page.test.mjs
+PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs CHROMIUM_PATH=/path/to/chromium node apps/web/test/catalog-browser.mjs
+```
+
+The pure catalog presentation tests are included in the tracked connector test gate; the optional actual browser test verifies canonical inventory, responsive focus, search and detail.
 
 ## Integration boundary
 

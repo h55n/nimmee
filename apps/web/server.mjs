@@ -8,7 +8,10 @@ const files = new Map([
   ["/app.mjs", [new URL("./app.mjs", import.meta.url), "text/javascript; charset=utf-8"]],
   ["/ui/shell-state.mjs", [new URL("../../packages/ui/shell-state.mjs", import.meta.url), "text/javascript; charset=utf-8"]],
   ["/ui/theme.css", [new URL("../../packages/ui/theme.css", import.meta.url), "text/css; charset=utf-8"]],
+  ["/connector-catalog.mjs", [new URL("./connector-catalog.mjs", import.meta.url), "text/javascript; charset=utf-8"]],
+  ["/connector-catalog.css", [new URL("./connector-catalog.css", import.meta.url), "text/css; charset=utf-8"]],
 ]);
+import {renderPublicCatalogPage} from "./catalog-page.mjs";
 const port = Number(process.env.PORT ?? 4175);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("PORT must be an integer between 1024 and 65535.");
 const securityHeaders = {
@@ -19,7 +22,19 @@ const securityHeaders = {
 const server = createServer(async (req, res) => {
   if (req.headers.host !== "127.0.0.1:" + port) { res.writeHead(403, securityHeaders).end(); return; }
   if (!["GET", "HEAD"].includes(req.method)) { res.writeHead(405, { ...securityHeaders, Allow: "GET, HEAD" }).end(); return; }
-  const asset = files.get(req.url?.split("?")[0]);
+  const route=req.url?.split("?")[0];
+  if(route==="/connectors/catalog"){
+    try{
+      const content=Buffer.from(renderPublicCatalogPage(),"utf8");
+      res.writeHead(200,{...securityHeaders,"Content-Type":"text/html; charset=utf-8","Content-Length":content.length});
+      res.end(req.method==="HEAD"?undefined:content);
+    }catch{
+      res.writeHead(503,{...securityHeaders,"Content-Type":"text/plain; charset=utf-8"});
+      res.end(req.method==="HEAD"?undefined:"Public connector index unavailable.");
+    }
+    return;
+  }
+  const asset = files.get(route);
   if (!asset) { res.writeHead(404, securityHeaders).end("Not found"); return; }
   try {
     const content = await readFile(asset[0]);
