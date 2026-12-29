@@ -8,7 +8,7 @@ const byId=<T extends HTMLElement>(id:string)=>document.getElementById(id) as T;
 const connection=byId<HTMLOutputElement>('connection'),selected=byId('selected'),approval=byId('approval'),runState=byId<HTMLOutputElement>('run-state');
 const approve=byId<HTMLButtonElement>('approve'),deny=byId<HTMLButtonElement>('deny'),reconnect=byId<HTMLButtonElement>('reconnect');
 let context:FixtureContext|null=null,snapshot:FixtureSnapshot|null=null,runId:string|null=null,generation=0,decisionPending=false,checking=false;
-const selection=createRunSelection(()=>sessionStorage);
+const selection=createRunSelection(()=>sessionStorage,history);
 const readContext=():Context|null=>context?{scope:context.scope,available:!decisionPending&&!checking,reason:decisionPending?'Decision pending.':checking?'Checking the current fixture host.':''}:null;
 function clearView(){snapshot=null;approval.hidden=true;selected.hidden=true;approve.disabled=deny.disabled=true;byId('payload').textContent='';byId('facts').replaceChildren();byId('receipt').textContent='';byId('run-id').textContent='';runState.textContent='';byId('decision-status').textContent='';}
 function offline(){generation++;checking=false;context=null;composer.disconnect();clearView();connection.textContent='Disconnected. Reconnect to the synthetic host.';syncControls();}

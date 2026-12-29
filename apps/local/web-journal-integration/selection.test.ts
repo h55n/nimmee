@@ -35,3 +35,22 @@ test('blocked storage and malformed hints cannot supply a selected run',()=>{
     assert.equal(createRunSelection(()=>({getItem:()=>value,setItem(){}})).recover(scope),null);
   }
 });
+
+test('cold reload ignores a previous saved hint after write failure until a new selection persists',()=>{
+  let value=saved,blocked=true;
+  const navigation={state:{other:'keep',nimmeeStaleRun:false},replaceState(next:{other:string;nimmeeStaleRun:boolean}){this.state=next;}};
+  const storage=()=>({getItem:()=>value,setItem(_key:string,data:string){
+    if(blocked)throw Error('Storage unavailable');
+    value=data;
+  }});
+  const open=()=>createRunSelection(storage,navigation);
+  assert.equal(open().recover(scope),'old');
+  open().select(scope,'new');
+  assert.equal(value,saved);
+  assert.deepEqual(navigation.state,{other:'keep',nimmeeStaleRun:true});
+  assert.equal(open().recover(scope),null);
+  blocked=false;
+  open().select(scope,'latest');
+  assert.equal(open().recover(scope),'latest');
+  assert.deepEqual(navigation.state,{other:'keep',nimmeeStaleRun:false});
+});
