@@ -159,3 +159,45 @@ test('leading UTF8 BOM is explicitly outside subset including split prefix at ra
     assert.deepEqual(d.finish(), {kind: 'unsupported'});
   }
 });
+
+function rawFixture(): string {
+  const f = fixture();
+  f[9] = {...f[9], response: response('completed', [item('completed', [part(output)])],
+    {...usage, input_tokens_details: {...usage.input_tokens_details, cache_write_tokens: 1}})};
+  return sse(f).toString('utf8');
+}
+function runRaw(source: string) { const d = decoder(); d.push(Buffer.from(source)); return d.finish(); }
+
+for (const [key, original, lexeme] of [
+  ['sequence_number', '0', '1e-400'],
+  ['output_index', '0', '0.00000000000000000000000000000000000001e-400'],
+  ['content_index', '0', '1e-400'],
+  ['input_tokens', '4', '4.0000000000000001'],
+  ['output_tokens', '3', '3.0000000000000001'],
+  ['total_tokens', '7', '7.0000000000000001'],
+  ['cached_tokens', '2', '2.0000000000000001'],
+  ['cache_write_tokens', '1', '1.00000000000000001'],
+  ['reasoning_tokens', '0', '1e-400'],
+  ['sequence_number', '0', '-0'],
+  ['input_tokens', '4', '4e0'],
+  ['input_tokens', '4', '4.0'],
+]) {
+  test(`reject noncanonical integer lexeme ${key}=${lexeme} before rounding`, () => {
+    const source = rawFixture(), pattern = `"${key}":${original}`;
+    assert.ok(source.includes(pattern));
+    assert.deepEqual(runRaw(source.replace(pattern, `"${key}":${lexeme}`)), {kind: 'invalid'});
+  });
+}
+
+test('canonical counters and index literals remain valid; unrelated metadata may contain fractional numbers', () => {
+  const expected = {...success, usage: {...success.usage, cacheWriteTokens: 1}};
+  assert.deepEqual(runRaw(rawFixture()), expected);
+  const source = rawFixture().replace('"sequence_number":0', '"sequence_number":0,"metadata":{"sequence_number":0.125,"response":{"usage":{"input_tokens":4.5}},"values":[{"content_index":0.5}]}')
+    .replace('"object":"response"', '"object":"response","temperature":0.5,"top_p":9e-1,"metadata":{"input_tokens":1.25},"usage.input_tokens":1.5');
+  assert.deepEqual(runRaw(source), expected);
+});
+
+test('escaped member names use the same numeric validation', () => {
+  const source = rawFixture().replace('"sequence_number":0', '"sequence_\\u006eumber":1e-400');
+  assert.deepEqual(runRaw(source), {kind: 'invalid'});
+});

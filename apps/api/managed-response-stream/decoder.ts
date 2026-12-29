@@ -16,6 +16,16 @@ class InvalidStream extends Error {
   constructor(kind: Failure) { super(kind); this.kind = kind; }
 }
 const fail = (kind: Failure = 'invalid'): never => { throw new InvalidStream(kind); };
+type JsonPath = readonly (string | number)[];
+function integerField(path: JsonPath): boolean {
+  const [first, second, third, fourth] = path;
+  if (path.length === 1) return first === 'sequence_number' || first === 'output_index' || first === 'content_index';
+  if (first !== 'response' || second !== 'usage') return false;
+  if (path.length === 3) return third === 'input_tokens' || third === 'output_tokens' || third === 'total_tokens';
+  return path.length === 4 &&
+    (third === 'input_tokens_details' && (fourth === 'cached_tokens' || fourth === 'cache_write_tokens') ||
+      third === 'output_tokens_details' && fourth === 'reasoning_tokens');
+}
 function strictJson(source: string): unknown {
   let pos = 0;
   const space = () => { while (pos < source.length && ' \t\r\n'.includes(source[pos])) pos++; };
@@ -28,7 +38,7 @@ function strictJson(source: string): unknown {
     }
     return fail();
   }
-  function value(depth: number): void {
+  function value(depth: number, path: JsonPath): void {
     if (depth > 64) fail('overflow');
     space();
     const start = source[pos];
@@ -39,15 +49,18 @@ function strictJson(source: string): unknown {
       const keys = new Set<string>();
       pos++; space();
       if (source[pos] === end) { pos++; return; }
+      let index = 0;
       for (;;) {
+        let member: string | number = index++;
         if (isObject) {
           if (source[pos] !== '"') fail();
           const key = quoted();
+          member = key;
           if (keys.has(key)) fail();
           keys.add(key); space();
           if (source[pos++] !== ':') fail();
         }
-        value(depth + 1); space();
+        value(depth + 1, [...path, member]); space();
         if (source[pos] === end) { pos++; return; }
         if (source[pos++] !== ',') fail();
         space();
@@ -56,9 +69,11 @@ function strictJson(source: string): unknown {
     const from = pos;
     while (pos < source.length && !' \t\r\n,]}'.includes(source[pos])) pos++;
     if (from === pos) fail();
-    JSON.parse(source.slice(from, pos));
+    const lexeme = source.slice(from, pos);
+    if (integerField(path) && /^[-0-9]/.test(lexeme) && !/^(0|[1-9][0-9]*)$/.test(lexeme)) fail();
+    JSON.parse(lexeme);
   }
-  value(0); space();
+  value(0, []); space();
   if (pos !== source.length) fail();
   return JSON.parse(source);
 }
