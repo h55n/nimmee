@@ -3,6 +3,7 @@ function element(id,kind){
   if(!(node instanceof kind))throw Error("Catalog display unavailable");
   return node;
 }
+const controls=element("catalog-search-controls",HTMLDivElement),pages=element("catalog-pages",HTMLElement),fallback=element("catalog-fallback",HTMLParagraphElement);
 const list=element("catalog-entries",HTMLUListElement),search=element("catalog-search",HTMLInputElement);
 const status=element("catalog-status",HTMLOutputElement),empty=element("catalog-empty",HTMLParagraphElement);
 const previous=element("catalog-previous",HTMLButtonElement),next=element("catalog-next",HTMLButtonElement);
@@ -13,10 +14,13 @@ const pageSize=Number(list.dataset.pageSize);
 if(!Number.isInteger(pageSize)||pageSize<1||pageSize>100||list.children.length<269||list.children.length>999)throw Error("Catalog display unavailable");
 const fold=value=>value.normalize("NFKC").toLowerCase();
 const entries=Object.freeze(Array.from(list.children,row=>{
-  const button=row.firstElementChild;
-  if(!(row instanceof HTMLLIElement)||!(button instanceof HTMLButtonElement))throw Error("Catalog display unavailable");
-  const name=button.querySelector(".catalog-name")?.textContent,manifest=button.querySelector(".catalog-manifest")?.textContent,testId=button.querySelector(".catalog-test-id")?.textContent;
+  const display=row.firstElementChild;
+  if(!(row instanceof HTMLLIElement)||!(display instanceof HTMLDivElement)||!display.classList.contains("catalog-row"))throw Error("Catalog display unavailable");
+  const name=display.querySelector(".catalog-name")?.textContent,manifest=display.querySelector(".catalog-manifest")?.textContent,testId=display.querySelector(".catalog-test-id")?.textContent;
   if(!name||!manifest||!testId)throw Error("Catalog display unavailable");
+  const button=document.createElement("button");button.type="button";button.className="catalog-row";
+  button.setAttribute("aria-expanded","false");button.setAttribute("aria-controls",detail.id);
+  button.replaceChildren(...Array.from(display.childNodes,node=>node.cloneNode(true)));
   return Object.freeze({row,button,name,manifest,testId,key:fold([testId,manifest,name].join(" "))});
 }));
 let matches=[...entries],page=0,invalid=false,selected=null,visible=new Set();
@@ -58,4 +62,6 @@ previous.addEventListener("click",()=>{if(previous.disabled)return;clearDetail(f
 next.addEventListener("click",()=>{if(next.disabled)return;clearDetail(false);page++;renderPage();listHeading.focus();});
 close.addEventListener("click",()=>clearDetail(true));
 detail.addEventListener("keydown",event=>{if(event.key==="Escape"&&!detail.hidden){event.preventDefault();clearDetail(true);}});
-renderPage();
+for(const entry of entries)entry.row.replaceChildren(entry.button);
+applySearch();
+controls.hidden=false;pages.hidden=false;fallback.hidden=true;
