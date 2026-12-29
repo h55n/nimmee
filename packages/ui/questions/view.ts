@@ -1,10 +1,12 @@
 import { LIMITS } from "./model.ts";
+import {numberedQuestionShortcuts} from "./numbered-shortcuts.ts";
 import type { View,createQuestionCard } from "./model.ts";
 type Card=ReturnType<typeof createQuestionCard>;
 let sequence=0;
 export function mountQuestions(container:HTMLElement,model:Card){
   const doc=container.ownerDocument,id="nimmee-question-"+ ++sequence;
   const form=doc.createElement("form");form.className="nimmee-question";form.setAttribute("aria-label","Question");
+  const shortcuts=numberedQuestionShortcuts(form,model,()=>composing.size>0);
   const title=doc.createElement("h2");title.id=id+"-title";title.textContent="Question";
   const prompt=doc.createElement("p");prompt.id=id+"-prompt";prompt.className="question-prompt";
   const fields=doc.createElement("fieldset");fields.setAttribute("aria-describedby",id+"-validation");
@@ -66,6 +68,7 @@ export function mountQuestions(container:HTMLElement,model:Card){
     fields.disabled=!q?.available||view.state==="pending"||view.state==="uncertain"||resolved;
     fields.hidden=!q||resolved;
     for(const [option,input] of choices)input.checked=view.draft.choices.includes(option);
+    shortcuts.update(view,choices,controls);
     if(answerText&&!composing.has(answerText)&&answerText.value!==view.draft.text)answerText.value=view.draft.text;
     if(notes&&!composing.has(notes)&&notes.value!==view.draft.notes)notes.value=view.draft.notes;
     validation.textContent=resolved||!q?"":view.validation;
