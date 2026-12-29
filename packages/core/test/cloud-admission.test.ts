@@ -138,3 +138,18 @@ test('included and prepaid estimates conserve exact integer cost over plan edges
     }
   }
 });
+
+test('ledger identifiers preserve opaque scalars without changing routing scope',()=>{
+  const {plan}=fixture();
+  for (const key of ['run','step','hold']) {
+    for (const value of ['作業42','x'.repeat(97),'😀'.repeat(256),'e\u0301']) {
+      const result=plan({},{},{},{[key]:value});
+      assert.equal(result.kind,'estimate');
+      assert.ok(result.reserve.includes(value));
+    }
+    for (const value of ['','\0','\n','\x7f','\ud800','x'.repeat(257)]) {
+      assert.equal(plan({},{},{},{[key]:value}).kind,'blocked');
+    }
+  }
+  assert.equal(plan({},{},{},{request:'作業42'}).kind,'blocked');
+});

@@ -14,6 +14,8 @@ export type CloudAttempt = Readonly<{
 }>;
 
 const id = (value:unknown) => typeof value==='string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/.test(value);
+const ledgerId = (v:unknown) => typeof v==='string' && v.length>0 && v.length<=512 &&
+  !/[\u0000-\u001f\u007f\ud800-\udfff]/u.test(v) && Array.from(v).length<=256;
 function amount(value:number) {
   if (!Number.isSafeInteger(value) || value<0) throw new RangeError('Invalid count');
   return value;
@@ -31,7 +33,7 @@ const blocked = (reason:'invalid'|'scope'|'expired'|'capacity'|'budget'|'route'|
 export function planCloudAttempt(command:CloudAttempt, usage:CloudUsage, request:RouteRequest, registry:RouteSnapshot, now:number) {
   try {
     amount(now);
-    if (![command.workspace,command.run,command.step,command.hold,command.request].every(id) ||
+    if (![command.workspace,command.request].every(id) || ![command.run,command.step,command.hold].every(ledgerId) ||
         amount(command.attempt)<1 || command.attempt>2147483647 || typeof usage.plan!=='string' ||
         !Object.hasOwn(PLANS,usage.plan)) return blocked('invalid');
     if (command.workspace!==usage.workspace || command.workspace!==request.workspace ||
