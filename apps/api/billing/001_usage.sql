@@ -229,6 +229,7 @@ BEGIN
     OR NOT EXISTS(SELECT FROM rate WHERE workspace_id=w AND row_key=h.pricing_key
       AND route_id=h.route_id AND revision=h.rate_revision AND provider_id=h.provider_id
       AND starts_at<=p_at AND p_at<ends_at)
+    OR (SELECT count(*) FROM allowance WHERE workspace_id=w AND starts_at<=p_at AND p_at<ends_at)<>2
     OR (SELECT count(*) FROM allowance WHERE workspace_id=w AND starts_at<=p_at AND p_at<ends_at
       AND ((kind='week' AND id=h.week_id) OR (kind='month' AND id=h.month_id)))<>2
     THEN RAISE EXCEPTION 'dispatch_unavailable'; END IF;
