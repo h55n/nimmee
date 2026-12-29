@@ -1,0 +1,102 @@
+import {join,basename,dirname,isAbsolute} from 'node:path';
+import {tmpdir} from 'node:os';
+import {lstatSync,realpathSync} from 'node:fs';
+import {LocalJournal,type RunView} from '../src/journal.ts';
+import {FakeNoteProvider} from '../src/fake-provider.ts';
+import {JournalError} from '../src/database.ts';
+import {id,ordinal,instant} from '../../../packages/contracts/v1/codec.ts';
+import {parseCommandBytes,parseVersioned,v1,type Effect,type Event} from '../../../packages/contracts/v1/wire.ts';
+import {intentDigest} from '../../../packages/contracts/v1/policy.ts';
+import type {Scope} from '../../../packages/ui/composer/model.ts';
+
+export type Tenant='a'|'b';
+export type FixtureContext=Readonly<{scope:Scope;agent:string}>;
+export type FixtureRun=Readonly<{runId:string;state:RunView['state'];version:string}>;
+export type FixtureSnapshot=FixtureRun&Readonly<{effect:'none'|'dispatching'|'applied';receipt?:string;approval?:Readonly<{id:string;expiresAt:string;effect:Effect}>}>;
+export type FixtureEvidence=Readonly<{providerCount:number;queued:readonly Event[]}>;
+export class FixtureError extends Error{
+  constructor(readonlyCode:string,readonlyStatus:number){super(readonlyCode);this.code=readonlyCode;this.status=readonlyStatus;}
+  readonly code:string;readonly status:number;
+}
+const refused=(code='unavailable',status=503):never=>{throw new FixtureError(code,status);};
+export function privateFixtureDirectory(directory:string):void{
+  const stat=lstatSync(directory);
+  if(!isAbsolute(directory)||realpathSync(directory)!==directory||dirname(directory)!==realpathSync(tmpdir())||
+    !/^nimmee-web-journal-[A-Za-z0-9]{6}$/.test(basename(directory))||!stat.isDirectory()||
+    (process.platform!=='win32'&&((stat.mode&0o077)!==0||stat.uid!==process.getuid?.())))refused();
+}
+const validToken=(s:unknown):s is string=>typeof s==='string'&&s.length===64&&!/[^0-9a-f]/.test(s);
+export function fixtureTokens(tokens:unknown):tokens is readonly [string,string]{
+  return Array.isArray(tokens)&&tokens.length===2&&validToken(tokens[0])&&validToken(tokens[1])&&tokens[0]!==tokens[1];
+}
+const states=new Set(['queued','running','waiting','cancelled','succeeded','failed']);
+function result(run:RunView):FixtureRun{
+  if(!states.has(run.state))return refused();return Object.freeze({runId:id.read(run.id),state:run.state,version:ordinal.read(run.version)});
+}
+export function createFixtureHost(directory:string,tokens:readonly [string,string]){
+  privateFixtureDirectory(directory);if(!fixtureTokens(tokens))return refused();
+  let crashTenant:Tenant|null=null;
+  type Session={scope:Scope;agent:string;journal:LocalJournal;provider:FakeNoteProvider};
+  const tenants=new Map<Tenant,Session>(),sessions=new Map<string,Session>();
+  const close=()=>{for(const s of tenants.values()){try{s.journal.close();}finally{s.provider.close();}}tenants.clear();sessions.clear();};
+  try{
+    for(const [index,tenant] of (['a','b'] as const).entries()){
+      const scope=Object.freeze({viewer:`fixture-owner-${tenant}`,workspace:`fixture-workspace-${tenant}`,thread:`fixture-room-${tenant}`,revision:'1'});
+      const provider=new FakeNoteProvider(join(directory,`provider-${tenant}.sqlite`));
+      try{
+        const journal=new LocalJournal(join(directory,`journal-${tenant}.sqlite`),scope.workspace,scope.viewer,{fault(point){if(point==='after_provider_commit'&&crashTenant===tenant)process.exit(87);}});
+        const session={scope,agent:`fixture-agent-${tenant}`,journal,provider};tenants.set(tenant,session);sessions.set(tokens[index],session);
+      }catch(error){provider.close();throw error;}
+    }
+  }catch(error){close();throw error;}
+  function session(token:unknown):Session{const s=validToken(token)?sessions.get(token):undefined;return s??refused('unauthorized',401);}
+  function trusted(tenant:Tenant):Session{return tenants.get(tenant)??refused('not_found',404);}
+  async function selected(s:Session,runId:string):Promise<FixtureSnapshot>{
+    const view=s.journal.get(id.read(runId)),base=result(view);
+    if(view.effect!=='none'&&view.effect!=='dispatching'&&view.effect!=='applied')return refused();
+    const receipt=view.receipt===undefined?undefined:id.read(view.receipt);
+    if(view.state==='waiting'&&view.approval?.status==='pending'){
+      const approvalId=id.read(view.approval.id),expiresAt=instant.read(view.approval.expiresAt),effect=parseVersioned(v1.effect,s.journal.effectPreview(runId));
+      if(effect.workspaceId!==s.scope.workspace||effect.runId!==runId||effect.intent.destination!==s.scope.thread||effect.intentDigest!==view.approval.digest||await intentDigest(effect.intent)!==effect.intentDigest)return refused();
+      const current=s.journal.get(runId);
+      if(current.version!==view.version||current.state!==view.state||current.approval?.id!==approvalId||current.approval?.digest!==effect.intentDigest||current.approval?.status!=='pending')return refused('version_conflict',412);
+      return Object.freeze({...base,effect:view.effect,approval:Object.freeze({id:approvalId,expiresAt,effect})});
+    }
+    return Object.freeze({...base,effect:view.effect,...(receipt===undefined?{}:{receipt})});
+  }
+  return {
+    context(token:unknown):FixtureContext{const s=session(token);return Object.freeze({scope:s.scope,agent:s.agent});},
+    authorized(token:unknown):void{session(token);},
+    append(token:unknown,key:string,bytes:Uint8Array):FixtureRun{
+      const s=session(token),body=parseCommandBytes(1,'append',bytes);id.read(key);
+      if(body.parts.length!==1||body.mentions.length!==1||body.mentions[0]!==s.agent)return refused('invalid_input',422);
+      return result(s.journal.create(s.scope.thread,key,body));
+    },
+    read(token:unknown,runId:string):Promise<FixtureSnapshot>{return selected(session(token),runId);},
+    decide(token:unknown,runId:string,approvalId:string,key:string,version:string,bytes:Uint8Array):FixtureRun{
+      const s=session(token),body=parseCommandBytes(1,'decision',bytes);
+      return result(s.journal.decideCommand(id.read(runId),id.read(key),ordinal.read(version),id.read(approvalId),body));
+    },
+    advance(tenant:Tenant,runId:string,crash=false):FixtureRun{
+      const s=trusted(tenant);crashTenant=crash?tenant:null;
+      try{return result(s.journal.advance(id.read(runId),s.provider));}finally{crashTenant=null;}
+    },
+    evidence(tenant:Tenant,runId:string):FixtureEvidence{
+      const s=trusted(tenant);s.journal.get(id.read(runId));
+      const queued=s.journal.events('0',256).filter(e=>e.type==='run.queued'&&e.aggregate.id===runId).map(e=>parseVersioned(v1.event,e));
+      if(queued.some(e=>e.workspaceId!==s.scope.workspace||e.data.conversationId!==s.scope.thread||e.data.agentId!==s.agent||e.data.taskId!==runId))return refused();
+      return Object.freeze({providerCount:s.provider.countNotes(),queued:Object.freeze(queued)});
+    },close,
+  };
+}
+export type FixtureHost=ReturnType<typeof createFixtureHost>;
+export const errorResult=(error:unknown):Readonly<{status:number;code:string}>=>{
+  if(error instanceof FixtureError)return {status:error.status,code:error.code};
+  if(error instanceof JournalError){
+    const code=error.code;
+    if(code==='not_found')return {status:404,code};if(code==='version_conflict')return {status:412,code};
+    if(['key_reused','message_reused','intent_mismatch','approval_expired','preview_unavailable'].includes(code))return {status:409,code};
+    if(['invalid_id','invalid_fields','invalid_integer','invalid_decision','invalid_text','unsupported_fixture_shape'].includes(code))return {status:422,code:'invalid_input'};
+  }
+  return {status:503,code:'unavailable'};
+};
