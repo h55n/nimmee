@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import {join} from 'node:path';
+import {startPreview} from './preview.mjs';
+const pw=await import(process.env.PLAYWRIGHT_MODULE??'playwright'),preview=await startPreview();let browser;
+try{
+  browser=await pw.chromium.launch({executablePath:process.env.CHROMIUM_PATH??undefined,headless:true,args:['--disable-dev-shm-usage','--disable-gpu','--renderer-process-limit=2']});
+  const context=await browser.newContext({viewport:{width:390,height:844},reducedMotion:'reduce'}),page=await context.newPage();
+  const external=[],errors=[];page.setDefaultTimeout(3500);page.on('pageerror',e=>errors.push(e.message));const origin=new URL(preview.url).origin;
+  await context.route('**/*',route=>{if(new URL(route.request().url()).origin===origin)return route.continue();external.push('Non-preview request');return route.abort();});
+  await page.goto(preview.url);
+  const panel=page.getByRole('region',{name:'Conversation presentation settings',exact:true}),status=panel.getByRole('status');
+  const reload=panel.getByRole('button',{name:'Reload settings'}),save=panel.getByRole('button',{name:'Save preferences'}),cancel=panel.getByRole('button',{name:'Cancel changes'});
+  const pin=panel.getByRole('checkbox',{name:'Pin conversation',exact:true}),mute=panel.getByRole('checkbox',{name:'Mute conversation',exact:true}),hide=panel.getByRole('checkbox',{name:'Hide conversation',exact:true}),archive=panel.getByRole('checkbox',{name:'Archive presentation',exact:true});
+  const mark=panel.getByRole('button',{name:'Mark unread',exact:true}),clear=panel.getByRole('button',{name:'Clear manual unread',exact:true});
+  const wait=async message=>{await panel.getByText(message,{exact:true}).waitFor({state:'visible'});assert.equal(await status.textContent(),message);};
+  await wait('Current conversation presentation settings.');await panel.getByText('No unread activity in the current visible state.',{exact:true}).waitFor();assert.equal(preview.counts().receipts,1);assert.equal(preview.nativeRead().readThrough,'7');
+  assert.ok(await save.isDisabled());assert.ok(await cancel.isDisabled());assert.equal(await mark.isDisabled(),false);
+  await pin.focus();await page.keyboard.press('Space');assert.ok(await pin.isChecked());assert.equal(await save.isDisabled(),false);assert.ok(await mark.isDisabled());
+  await cancel.click();await wait('Unsaved preference changes discarded.');assert.equal(await pin.isChecked(),false);assert.equal(preview.counts().receipts,1);assert.equal(preview.counts().actions,0);
+  await pin.focus();await page.keyboard.press('Space');await mute.check();await hide.check();assert.ok(await mark.isDisabled());
+  await save.click();await wait('Preferences saved.');assert.equal(preview.counts().receipts,2);assert.deepEqual(preview.nativeRead().preferences,{pinned:true,muted:true,hidden:true,archived:false});
+  if(process.env.SCREENSHOT_DIR)await page.screenshot({path:join(process.env.SCREENSHOT_DIR,'presentation-mobile-390.png')});
+  const old=await pin.elementHandle();assert.ok(old);preview.reopen();await reload.click();await wait('Current conversation presentation settings.');assert.ok(await pin.isChecked());assert.ok(await mute.isChecked());assert.ok(await hide.isChecked());
+  await old.evaluate(el=>{el.checked=false;el.dispatchEvent(new Event('change',{bubbles:true}));});assert.ok(await pin.isChecked());assert.ok(await save.isDisabled());assert.equal(preview.counts().receipts,2);
+  await mark.click();await wait('Manual unread setting saved.');await panel.getByText('Manually marked unread.',{exact:true}).waitFor();assert.equal(preview.counts().receipts,3);assert.equal(preview.nativeRead().readThrough,'7');
+  preview.newVisibleActivity();await clear.click();await wait('Manual unread setting saved.');await panel.getByText('Unread activity remains.',{exact:true}).waitFor();assert.equal(preview.counts().receipts,4);assert.equal(preview.nativeRead().readThrough,'7');
+  assert.equal(preview.otherEdit().outcome,'confirmed');assert.equal(preview.counts().receipts,5);await hide.uncheck();await save.click();await wait('Outcome unknown. Reload settings before taking another action.');assert.equal(await panel.getByRole('checkbox').count(),0);assert.equal(preview.counts().receipts,5);
+  await reload.click();await wait('Current conversation presentation settings.');assert.ok(await archive.isChecked());assert.ok(await hide.isChecked());
+  await archive.uncheck();const beforeMissing=preview.counts(),receipt=page.waitForResponse(r=>new URL(r.url()).origin===origin&&new URL(r.url()).pathname==='/action'&&r.request().method()==='POST');
+  preview.omitNextActionBody();await save.click();const response=await receipt;
+  assert.equal(response.status(),200);assert.equal(response.headers()['content-type'],'application/json; charset=utf-8');assert.equal(response.headers()['content-length'],'0');assert.equal((await response.body()).byteLength,0);
+  await wait('Outcome unknown. Reload settings before taking another action.');const missing=preview.counts();assert.equal(missing.receipts,beforeMissing.receipts+1);assert.equal(missing.actions,beforeMissing.actions+1);assert.equal(missing.reads,beforeMissing.reads);
+  assert.equal(await panel.getByRole('checkbox').count(),0);assert.ok(await save.isDisabled());assert.ok(await mark.isDisabled());assert.ok(await cancel.isDisabled());
+  preview.reopen();await reload.click();await wait('Current conversation presentation settings.');assert.equal(await archive.isChecked(),false);assert.ok(await hide.isChecked());assert.equal(preview.counts().receipts,missing.receipts);assert.equal(preview.counts().actions,missing.actions);assert.equal(preview.counts().reads,missing.reads+1);assert.equal(preview.nativeRead().readThrough,'7');
+  for(const width of [320,390,768,1440]){await page.setViewportSize({width,height:820});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));}
+  await page.emulateMedia({colorScheme:'dark'});assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue('--canvas').trim()),'#141B1C');
+  if(process.env.SCREENSHOT_DIR)await page.screenshot({path:join(process.env.SCREENSHOT_DIR,'presentation-desktop-dark.png')});
+  preview.setAccessible(false);await reload.click();await wait('Conversation settings unavailable. Reload settings to continue.');assert.equal(await panel.getByRole('checkbox').count(),0);assert.ok(await save.isDisabled());
+  const bad=preview.counts(),token=await page.locator('meta[name=fixture-token]').getAttribute('content');assert.ok(token);
+  const h=await fetch(preview.url);assert.match(h.headers.get('content-security-policy')??'',/connect-src 'self'/);
+  assert.equal((await fetch(origin+'/state')).status,404);assert.equal((await fetch(origin+'/README.md')).status,404);
+  assert.equal((await fetch(origin+'/action',{method:'POST',headers:{origin,'content-type':'application/json'},body:'{}'})).status,404);
+  assert.equal((await fetch(origin+'/action',{method:'POST',headers:{origin:'http://foreign.invalid','content-type':'application/json','x-fixture-token':token},body:'{}'})).status,404);
+  assert.equal((await fetch(origin+'/action',{method:'POST',headers:{origin,'content-type':'text/plain','x-fixture-token':token},body:'{}'})).status,404);
+  assert.equal((await fetch(origin+'/action',{method:'POST',headers:{origin,'content-type':'application/json','x-fixture-token':token},body:JSON.stringify({padding:'x'.repeat(2048)})})).status,400);
+  assert.deepEqual(preview.counts(),bad);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
+  process.stdout.write('Actual local presentation settings: explicit and cancelled keyboard choices, durable restore, independent manual unread, stale CAS, committed response without receipt body and manual reload. Existing read marker unchanged.\n');
+}finally{try{await browser?.close();}finally{await preview.close();}}
