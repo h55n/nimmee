@@ -14,7 +14,7 @@ const validIdentifier = (value: unknown): value is string =>
   typeof value === "string" && value.length <= LIMITS.id && /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(value);
 const validText = (value: unknown, max: number): value is string =>
   typeof value === "string" && value.length <= max && !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(value);
-const normalize = (value: string) => value.normalize("NFC").toLowerCase();
+const normalize = (value: string) => value.normalize("NFC").toLowerCase().replace(/\u03c2/gu, "\u03c3");
 const sameScope = (a: Scope, b: Scope) =>
   a.viewer === b.viewer && a.workspace === b.workspace && a.revision === b.revision && a.context === b.context;
 const sameCommand = (a: Command, b: Command) =>
