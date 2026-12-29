@@ -135,3 +135,75 @@ test("request shapes/duplicates/bounds fail before broker reads; provider errors
     assert.ok(q.request.selection.kind==="ids"&&Object.isFrozen(q.request.selection.ids));return page(q,c,null,1,[record(1)]);
   }));
 });
+const correctionAttachment=Object.freeze({name:"sample.txt",mediaType:"text/plain",size:7});
+const correctionFormats=["json","text","markdown"] as const;
+async function rejectCorrectionAttachments(attachments:unknown):Promise<void>{
+  const m=record(1,{attachments:attachments as ExportMessage["attachments"]});
+  for(const format of correctionFormats){
+    await assert.rejects(exportTranscript({...request,format},custom(async(q,c)=>page(q,c,null,1,[m]))),fail("inconsistent"));
+  }
+}
+test("sparse attachment holes reject uniformly instead of null or format-dependent errors",async()=>{
+  const hole=new Array<ExportMessage["attachments"][number]>(1);
+  const interior=[correctionAttachment,correctionAttachment,correctionAttachment];
+  Reflect.deleteProperty(interior,"1");
+  await rejectCorrectionAttachments(hole);
+  await rejectCorrectionAttachments(interior);
+});
+test("attachment array requires dense own enumerable data and no extra keys",async()=>{
+  const inherited=new Array<ExportMessage["attachments"][number]>(1);
+  const proto=Object.create(Array.prototype);
+  Object.defineProperty(proto,"0",{value:correctionAttachment});
+  Object.setPrototypeOf(inherited,proto);
+  const hidden=Object.defineProperty([correctionAttachment],"0",{enumerable:false});
+  const extra=Object.defineProperty([correctionAttachment],"extra",{value:true});
+  const symbolic=Object.defineProperty([correctionAttachment],Symbol("extra"),{value:true});
+  for(const value of [inherited,hidden,extra,symbolic])await rejectCorrectionAttachments(value);
+});
+test("attachment index, map and metadata getters are never invoked",async()=>{
+  let accesses=0;
+  const index=new Array<ExportMessage["attachments"][number]>(1);
+  Object.defineProperty(index,"0",{enumerable:true,get(){accesses++;return correctionAttachment;}});
+  const map=Object.defineProperty([correctionAttachment],"map",{get(){accesses++;return Array.prototype.map;}});
+  const metadata=Object.defineProperty({...correctionAttachment},"name",{enumerable:true,get(){accesses++;return "sample.txt";}});
+  for(const value of [index,map,[metadata]])await rejectCorrectionAttachments(value);
+  assert.equal(accesses,0);
+});
+test("attachment array and metadata proxies, including revoked proxies, reject without traps",async()=>{
+  let traps=0;
+  const trap=()=>{traps++;throw Error("synthetic unexpected reflection");};
+  const handler={get:trap,getPrototypeOf:trap,ownKeys:trap,getOwnPropertyDescriptor:trap};
+  const arrayProxy=new Proxy([correctionAttachment],handler);
+  const metadataProxy=new Proxy(correctionAttachment,handler);
+  const revokedArray=Proxy.revocable([correctionAttachment],{});revokedArray.revoke();
+  const revokedMetadata=Proxy.revocable(correctionAttachment,{});revokedMetadata.revoke();
+  for(const value of [arrayProxy,[metadataProxy],revokedArray.proxy,[revokedMetadata.proxy]])await rejectCorrectionAttachments(value);
+  assert.equal(traps,0);
+});
+const correctionUnicode=record(1,{
+  id:"m1\u2028# id\u2029id-tail",author:"Reader\u2029# author\u2028author-tail",
+  text:"first\r\n# body\rbody-tail\nthird\u2028# unicode\u2029end",
+  attachments:[{...correctionAttachment,name:"sample\u2028# attachment\u2029file-tail.txt"}]
+});
+test("text and Markdown indent each untrusted metadata and body line including Unicode separators",async()=>{
+  for(const format of ["text","markdown"] as const){
+    const a=await exportTranscript({...request,format},custom(async(q,c)=>page(q,c,null,1,[correctionUnicode])));
+    const output=a.bytes.toString("utf8"),lines=output.split("\n"),indent=format==="markdown"?"    ":"  ";
+    assert.doesNotMatch(output,/[\u2028\u2029\r]/u);
+    for(const line of ["# id","id-tail","# author","author-tail (member)","# body","body-tail","# unicode","end","# attachment","file-tail.txt [text/plain, 7 bytes]"])assert.ok(lines.includes(indent+line));
+    for(const line of lines)assert.ok(line===""||line.startsWith(indent)||line===(format==="markdown"?"# Transcript":"Transcript")||line===(format==="markdown"?"## Message 1":"Message 1"));
+  }
+});
+test("JSON preserves exact metadata and body; ordinary dense frozen and empty arrays remain valid",async()=>{
+  const frozen=record(1,{...correctionUnicode,attachments:Object.freeze(correctionUnicode.attachments.map(a=>Object.freeze({...a})))});
+  const artifact=await exportTranscript(request,custom(async(q,c)=>page(q,c,null,1,[frozen])));
+  const result=JSON.parse(artifact.bytes.toString("utf8")).messages[0];
+  assert.equal(result.id,frozen.id);assert.equal(result.author,frozen.author);assert.equal(result.text,frozen.text);
+  assert.deepEqual(result.attachments,frozen.attachments);assert.equal(artifact.attachmentCount,1);
+  const empty=record(1,{attachments:Object.freeze([])});
+  for(const format of correctionFormats){
+    const a=await exportTranscript({...request,format,attachments:"omit"},custom(async(q,c)=>page(q,c,null,1,[empty])));
+    assert.equal(a.attachmentCount,0);
+    await assert.rejects(exportTranscript({...request,format,attachments:"omit"},custom(async(q,c)=>page(q,c,null,1,[frozen]))),fail("inconsistent"));
+  }
+});
