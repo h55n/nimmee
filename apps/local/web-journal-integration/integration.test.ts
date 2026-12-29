@@ -99,3 +99,80 @@ test('strict synthetic session, tenant isolation, literal wire shape, origin, me
   assert.equal((await p.request('a','/SECURITY.md')).status,404);assert.equal((await p.request('a','/fixture/append')).status,404);
   assert.deepEqual(await snapshot(p,run.runId),waiting);assert.equal(ledger(f.config).length,0);assert.equal(ledger(f.config,'b').length,0);
 });
+
+function headerFixtureState(config:FixtureConfig){
+  const counts=(tenant:'a'|'b')=>{
+    const db=new DatabaseSync(join(config.directory,`journal-${tenant}.sqlite`),{readOnly:true});
+    try{
+      const row=db.prepare('SELECT (SELECT COUNT(*) FROM run) AS runs,(SELECT COUNT(*) FROM events) AS events,(SELECT COUNT(*) FROM command_receipt) AS receipts').get();
+      assert.ok(row);return {runs:Number(row.runs),events:Number(row.events),receipts:Number(row.receipts)};
+    }finally{db.close();}
+  };
+  return {a:counts('a'),b:counts('b'),notesA:ledger(config,'a').length,notesB:ledger(config,'b').length};
+}
+function orderedHeaders(p:FixtureProcess,config:FixtureConfig,body='',key?:string,extra:readonly string[]=[]):string[]{
+  return ['Host',new URL(p.url).host,'Connection','close','X-Nimmee-Fixture-Session',config.tokens[0],'Content-Length',String(Buffer.byteLength(body)),
+    ...(key===undefined?[]:['Origin',p.url,'Content-Type','application/json','Idempotency-Key',key]),...extra];
+}
+function padHeaders(headers:readonly string[],count:number):string[]{
+  const result=[...headers];assert.ok(result.length%2===0&&result.length<=count*2);
+  while(result.length<count*2)result.push('X-Synthetic-Pad-'+result.length/2,'x');
+  assert.equal(result.length,count*2);return result;
+}
+function orderedRequest(p:FixtureProcess,path:string,method:'GET'|'POST',headers:string[],body=''){
+  return new Promise<{status:number|undefined;body:string}>((resolve,reject)=>{
+    const req=httpRequest({hostname:'127.0.0.1',port:p.port,path,method,headers,agent:false,setHost:false},res=>{
+      const parts:Buffer[]=[];let size=0;
+      res.on('data',(chunk:Buffer)=>{size+=chunk.length;if(size>65_536){res.destroy(new Error('Fixture response exceeds test limit'));return;}parts.push(chunk);});
+      res.on('error',reject);res.on('aborted',()=>reject(new Error('Fixture response interrupted')));
+      res.on('end',()=>resolve({status:res.statusCode,body:Buffer.concat(parts).toString('utf8')}));
+    });
+    req.on('error',reject);req.setTimeout(5000,()=>req.destroy(new Error('Fixture ordered request deadline')));req.end(body.length?body:undefined);
+  });
+}
+function rejectedHeaderOverflow(result:{status:number|undefined;body:string}){
+  assert.equal(result.status,431);assert.equal(result.body,'');
+}
+test('complete synthetic header count rejects overflow before static or scoped reads; exact cap remains usable',{timeout:30000},async t=>{
+  const f=await running(t),p=f.proc,headers=orderedHeaders(p,f.config),before=headerFixtureState(f.config);
+  for(const count of [23,24])assert.equal((await orderedRequest(p,'/fixture/context','GET',padHeaders(headers,count))).status,200);
+  rejectedHeaderOverflow(await orderedRequest(p,'/fixture/context','GET',padHeaders(headers,25)));
+  rejectedHeaderOverflow(await orderedRequest(p,'/','GET',padHeaders(headers,30)));
+  rejectedHeaderOverflow(await orderedRequest(p,'/fixture/context','GET',[...padHeaders(headers,24),'x-nimmee-fixture-session',f.config.tokens[0]]));
+  rejectedHeaderOverflow(await orderedRequest(p,'/fixture/context','GET',[...padHeaders(headers,30),'x-nimmee-fixture-session',f.config.tokens[1]]));
+  assert.deepEqual(headerFixtureState(f.config),before);
+});
+test('late duplicate synthetic session, Origin and idempotency fields after the count cap cannot accept a durable append',{timeout:30000},async t=>{
+  const f=await running(t),p=f.proc,body=append('fixture-header-append'),key='append-header-cap',headers=orderedHeaders(p,f.config,body,key),before=headerFixtureState(f.config);
+  for(const late of [
+    ['x-nimmee-fixture-session',f.config.tokens[1]],['origin','https://example.test'],['idempotency-key','different-fixture-key']
+  ]){
+    rejectedHeaderOverflow(await orderedRequest(p,'/fixture/append','POST',[...padHeaders(headers,24),...late],body));
+    assert.deepEqual(headerFixtureState(f.config),before);
+  }
+  rejectedHeaderOverflow(await orderedRequest(p,'/fixture/append','POST',[...padHeaders(headers,30),'idempotency-key','different-fixture-key'],body));
+  assert.deepEqual(headerFixtureState(f.config),before);
+  const valid=padHeaders(headers,24),accepted=await orderedRequest(p,'/fixture/append','POST',valid,body);assert.equal(accepted.status,202);
+  const run=JSON.parse(accepted.body) as {runId:string;state:string};assert.match(run.runId,/^[-A-Za-z0-9_:.]{1,128}$/);assert.equal(run.state,'queued');
+  const durable=await snapshot(p,run.runId);assert.equal(durable.state,'queued');assert.equal(durable.effect,'none');
+  const after=headerFixtureState(f.config);assert.deepEqual(after,{...before,a:{runs:before.a.runs+1,events:before.a.events+1,receipts:before.a.receipts+1}});
+  const replay=await orderedRequest(p,'/fixture/append','POST',valid,body);assert.equal(replay.status,202);assert.deepEqual(JSON.parse(replay.body),JSON.parse(accepted.body));
+  assert.deepEqual(headerFixtureState(f.config),after);const proof=await p.evidence('a',run.runId);assert.equal(proof.providerCount,0);assert.equal(proof.queued.length,1);
+  assert.equal((await p.request('b',pathFor(run.runId))).status,404);
+});
+test('late duplicate If-Match after the header count cap cannot decide the selected waiting run',{timeout:30000},async t=>{
+  const f=await running(t),p=f.proc,run=await send(p,'fixture-header-decision','append-header-decision');
+  await p.advance('a',run.runId);const waiting=await snapshot(p,run.runId);assert.ok(waiting.approval);
+  const before=headerFixtureState(f.config),body=JSON.stringify({decision:'deny',intentDigest:waiting.approval.effect.intentDigest}),
+    headers=orderedHeaders(p,f.config,body,'deny-header-cap',['If-Match',`"${waiting.version}"`]);
+  rejectedHeaderOverflow(await orderedRequest(p,decisionPath(waiting),'POST',[...padHeaders(headers,24),'if-match','"0"'],body));
+  assert.deepEqual(await snapshot(p,run.runId),waiting);assert.deepEqual(headerFixtureState(f.config),before);
+  rejectedHeaderOverflow(await orderedRequest(p,decisionPath(waiting),'POST',[...padHeaders(headers,30),'if-match','"0"'],body));
+  assert.deepEqual(await snapshot(p,run.runId),waiting);assert.deepEqual(headerFixtureState(f.config),before);
+  const valid=padHeaders(headers,24),accepted=await orderedRequest(p,decisionPath(waiting),'POST',valid,body);assert.equal(accepted.status,200);
+  const denied=await snapshot(p,run.runId);assert.equal(denied.state,'cancelled');assert.equal(denied.effect,'none');assert.equal(denied.approval,undefined);
+  const after=headerFixtureState(f.config);assert.deepEqual(after,{...before,a:{runs:before.a.runs,events:before.a.events+1,receipts:before.a.receipts+1}});
+  const replay=await orderedRequest(p,decisionPath(waiting),'POST',valid,body);assert.equal(replay.status,200);assert.deepEqual(JSON.parse(replay.body),JSON.parse(accepted.body));
+  assert.deepEqual(headerFixtureState(f.config),after);await p.advance('a',run.runId);assert.deepEqual(await snapshot(p,run.runId),denied);assert.deepEqual(headerFixtureState(f.config),after);
+  assert.equal((await p.request('b',pathFor(run.runId))).status,404);
+});
