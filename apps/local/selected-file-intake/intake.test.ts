@@ -45,3 +45,23 @@ test('final disclosure authorization loss after native ready read is unknown; ex
  assert.equal(f.rows().length,1);const original=f.rows()[0];assert.equal(original.state,'ready');
  f.setHook(undefined);f.setAuthority(auth);f.reopen();assert.equal((await f.commit(r,b)).status,'ready');assert.deepEqual(f.rows(),[original]);
 });
+
+test('own buffer descriptor cannot disguise shared selected bytes as detached ordinary backing',async t=>{
+ const f=fixture(t),b=bytesOf('synthetic shared disguise'),r=reviewed('shadowed-shared',b);
+ const shared=new Uint8Array(new SharedArrayBuffer(b.length));shared.set(b);
+ Object.defineProperty(shared,'buffer',{value:new ArrayBuffer(b.length)});
+ assert.deepEqual({result:await f.commit(r,shared),calls:f.counts().calls,initialized:f.tableExists(),rows:f.rows().length},
+  {result:{status:'invalid'},calls:0,initialized:false,rows:0});
+ const good=await f.commit(reviewed('ordinary-after-shared',b),new Uint8Array(b));
+ assert.equal(good.status,'ready');assert.equal(f.rows().length,1);assert.deepEqual(Buffer.from(f.rows()[0].content as Uint8Array),Buffer.from(b));
+});
+test('typed array shadow accessors never run during selected-byte validation',async t=>{
+ const f=fixture(t),b=bytesOf('synthetic accessor probe'),r=reviewed('shadowed-accessors',b),raw=new Uint8Array(b);
+ let bufferReads=0,lengthReads=0;
+ Object.defineProperty(raw,'buffer',{get(){bufferReads++;return new ArrayBuffer(b.length);}});
+ Object.defineProperty(raw,'byteLength',{get(){lengthReads++;return b.length;}});
+ assert.deepEqual({result:await f.commit(r,raw),bufferReads,lengthReads,calls:f.counts().calls,initialized:f.tableExists(),rows:f.rows().length},
+  {result:{status:'invalid'},bufferReads:0,lengthReads:0,calls:0,initialized:false,rows:0});
+ const good=await f.commit(reviewed('ordinary-after-accessors',b),new Uint8Array(b));
+ assert.equal(good.status,'ready');assert.equal(f.rows().length,1);assert.deepEqual(Buffer.from(f.rows()[0].content as Uint8Array),Buffer.from(b));
+});
