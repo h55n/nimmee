@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { types } from 'node:util';
 import { JournalError, journalSchema, openDatabase, transaction } from './database.ts';
 import { digest, FakeNoteProvider, intentDigest } from './fake-provider.ts';
 import type { NoteIntent } from './fake-provider.ts';
@@ -95,6 +96,46 @@ function natural(x: unknown): asserts x is string {
     if (typeof x !== 'string' || !/^(0|[1-9][0-9]{0,15})$/.test(x) || !Number.isSafeInteger(Number(x)))
         throw new JournalError('invalid_integer');
 }
+export type PendingApprovalScope = Readonly<{ workspace: string; owner: string; thread: string; agent: string }>;
+export type PendingApprovalRow = Readonly<{
+    runId: string; approvalId: string; digest: string; thread: string; agent: string;
+    version: string; requestedAt: string; expiresAt: string;
+}>;
+export type PendingApprovalProjection = Readonly<{
+    scope: PendingApprovalScope; revision: string; observedAt: string; rows: readonly PendingApprovalRow[];
+}>;
+const pendingProjectionCap = 100;
+function projectionId(v: unknown): v is string {
+    return typeof v === 'string' && v.length >= 1 && v.length <= 128 && !/[^-A-Za-z0-9_:.]/.test(v);
+}
+function projectionScope(v: unknown): PendingApprovalScope {
+    if (!v || typeof v !== 'object' || Array.isArray(v) || types.isProxy(v))
+        throw new JournalError('invalid_fields');
+    const proto = Object.getPrototypeOf(v), keys = ['workspace', 'owner', 'thread', 'agent'] as const;
+    if ((proto !== Object.prototype && proto !== null) || Reflect.ownKeys(v).length !== keys.length)
+        throw new JournalError('invalid_fields');
+    const out = Object.create(null) as Record<typeof keys[number], string>;
+    for (const key of keys) {
+        const field = Object.getOwnPropertyDescriptor(v, key);
+        if (!field || !field.enumerable || !Object.hasOwn(field, 'value') || !projectionId(field.value))
+            throw new JournalError('invalid_fields');
+        out[key] = field.value;
+    }
+    return Object.freeze(out);
+}
+function projectionVersion(v: unknown, positive = false): v is string {
+    return typeof v === 'string' && /^[0-9]{1,16}$/.test(v) && Number.isSafeInteger(Number(v)) &&
+        String(Number(v)) === v && (!positive || Number(v) > 0);
+}
+function projectionInstant(v: unknown): v is string {
+    if (typeof v !== 'string' || v.length !== 24 || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(v))
+        return false;
+    const ms = Date.parse(v);
+    return Number.isFinite(ms) && ms >= 0 && new Date(ms).toISOString() === v;
+}
+function waitingDetail(v: unknown, approvalId: string): boolean {
+    return typeof v === 'string' && v === JSON.stringify({reason:'approval', approvalId});
+}
 export class LocalJournal {
     readonly #db: DatabaseSync;
     readonly #workspace: string;
@@ -123,6 +164,84 @@ export class LocalJournal {
         }
     }
     close(): void { this.#db.close(); }
+    #projectionScope(value: unknown): PendingApprovalScope {
+        const scope = projectionScope(value);
+        if (scope.workspace !== this.#workspace || scope.owner !== this.#owner)
+            throw new JournalError('not_found');
+        return scope;
+    }
+    assertRunScope(value: unknown, runId: unknown): void {
+        const scope = this.#projectionScope(value);
+        if (!projectionId(runId))
+            throw new JournalError('invalid_id');
+        const row = this.#db.prepare(`
+            SELECT 1 FROM binding b JOIN run r ON r.workspace=b.workspace
+            WHERE b.singleton=1 AND b.workspace=? AND b.owner=?
+              AND r.conversation=? AND r.agent=? AND r.id=?`
+        ).get(scope.workspace, scope.owner, scope.thread, scope.agent, runId);
+        if (!row)
+            throw new JournalError('not_found');
+    }
+    pendingApprovalProjection(value: unknown): PendingApprovalProjection {
+        const scope = this.#projectionScope(value);
+        const now = this.#now();
+        if (!Number.isSafeInteger(now) || Object.is(now, -0) || now < 0 || now > 253402300799999)
+            throw new JournalError('projection_unavailable');
+        const observedAt = new Date(now).toISOString();
+        const selected = this.#db.prepare(`
+            WITH pending AS (
+                SELECT rowid AS position, workspace, id, conversation, agent, version, state, approval, effect,
+                    approval_id, approval_digest, approval_expiry
+                FROM run WHERE workspace=? AND conversation=? AND agent=?
+                    AND (state='waiting' OR approval='pending')
+                ORDER BY rowid LIMIT ?
+            ), high_water AS (
+                SELECT CAST(COALESCE(MAX(e.seq),0) AS TEXT) AS revision
+                FROM events e JOIN run r ON r.workspace=e.workspace AND r.id=e.run_id
+                WHERE r.workspace=? AND r.conversation=? AND r.agent=?
+            )
+            SELECT h.revision, p.id AS run_id, p.conversation, p.agent, CAST(p.version AS TEXT) AS version,
+                p.state, p.approval, p.effect, p.approval_id, p.approval_digest, p.approval_expiry,
+                (SELECT COUNT(*) FROM (SELECT 1 FROM events e WHERE e.workspace=p.workspace AND e.run_id=p.id
+                    AND e.kind='run.waiting' AND e.version=p.version LIMIT 2)) AS waiting_count,
+                (SELECT e.at FROM events e WHERE e.workspace=p.workspace AND e.run_id=p.id
+                    AND e.kind='run.waiting' AND e.version=p.version LIMIT 1) AS requested_at,
+                (SELECT CASE WHEN length(e.detail)<=1024 THEN e.detail ELSE NULL END FROM events e
+                    WHERE e.workspace=p.workspace AND e.run_id=p.id AND e.kind='run.waiting' AND e.version=p.version LIMIT 1) AS waiting_detail
+            FROM binding b CROSS JOIN high_water h LEFT JOIN pending p ON p.workspace=b.workspace
+            WHERE b.singleton=1 AND b.workspace=? AND b.owner=? ORDER BY p.position
+        `).all(scope.workspace, scope.thread, scope.agent, pendingProjectionCap + 1,
+            scope.workspace, scope.thread, scope.agent, scope.workspace, scope.owner);
+        if (selected.length === 0)
+            throw new JournalError('not_found');
+        if (selected.length > pendingProjectionCap || !projectionVersion(selected[0].revision))
+            throw new JournalError('projection_unavailable');
+        const revision = selected[0].revision;
+        const rows: PendingApprovalRow[] = [];
+        const seenRuns = new Set<string>(), seenApprovals = new Set<string>();
+        for (const row of selected) {
+            if (row.revision !== revision)
+                throw new JournalError('projection_unavailable');
+            if (row.run_id === null && selected.length === 1)
+                continue;
+            if (!projectionId(row.run_id) || !projectionId(row.approval_id) ||
+                row.conversation !== scope.thread || row.agent !== scope.agent || row.state !== 'waiting' ||
+                row.approval !== 'pending' || row.effect !== 'none' ||
+                !projectionVersion(row.version, true) || typeof row.approval_digest !== 'string' ||
+                row.approval_digest.length !== 64 || /[^0-9a-f]/.test(row.approval_digest) ||
+                row.waiting_count !== 1 || !projectionInstant(row.requested_at) || !projectionInstant(row.approval_expiry) ||
+                row.requested_at > observedAt || row.approval_expiry <= row.requested_at ||
+                !waitingDetail(row.waiting_detail, row.approval_id) ||
+                seenRuns.has(row.run_id) || seenApprovals.has(row.approval_id))
+                throw new JournalError('projection_unavailable');
+            seenRuns.add(row.run_id); seenApprovals.add(row.approval_id);
+            if (row.approval_expiry > observedAt)
+                rows.push(Object.freeze({ runId: row.run_id, approvalId: row.approval_id, digest: row.approval_digest,
+                    version: row.version, thread: scope.thread, agent: scope.agent,
+                    requestedAt: row.requested_at, expiresAt: row.approval_expiry }));
+        }
+        return Object.freeze({ scope, revision, observedAt, rows: Object.freeze(rows) });
+    }
     #row(id: string): Row {
         ident(id);
         const row = this.#db.prepare('SELECT * FROM run WHERE workspace=? AND id=?').get(this.#workspace, id);
