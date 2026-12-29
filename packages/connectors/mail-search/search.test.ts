@@ -468,3 +468,149 @@ test("empty pages with continually new tokens cannot extend a chain beyond 32 pa
     cursor = batch.cursor;
   }
 });
+test("scope disagreement in another search retires old saved handles, even if current scope remains A", async () => {
+  for (const source of ["authorize", "page"] as const) {
+    for (const badScope of [{ ...origin, actor: "other" }, null]) {
+      const f = fixture(4), svc = new MailSearch(f.broker), q = { ...query, limit: 1 };
+      const first = await svc.search(q);
+      assert.ok(first.cursor);
+      const authorize = f.broker.authorize, page = f.broker.page;
+      if (source === "authorize") f.broker.authorize = (...args) => ({ ...authorize(...args), scope: badScope });
+      else f.broker.page = async (...args) => ({ ...await page(...args), scope: badScope as Scope });
+      await assert.rejects(svc.search(q), err("unavailable"));
+      f.broker.authorize = authorize; f.broker.page = page;
+      const count = f.pages.length;
+      await assert.rejects(svc.search(q, first.cursor), err("invalid-cursor"));
+      assert.equal(f.pages.length, count);
+      const fresh = await svc.search(q);
+      assert.ok(fresh.cursor);
+      assert.equal((await svc.search(q, fresh.cursor)).items[0].message, "m0001");
+    }
+  }
+});
+test("resumed page expires before any new authorization or read dispatch", async () => {
+  const f = fixture(4); let now = 0;
+  const svc = new MailSearch(f.broker, { ttlMs: 10, clock: () => now });
+  const q = { ...query, limit: 1 }, first = await svc.search(q);
+  assert.ok(first.cursor);
+  const count = f.reads.length, page = f.broker.page;
+  let proofs = 0; const authorize = f.broker.authorize;
+  f.broker.authorize = (...args) => { proofs++; return authorize(...args); };
+  f.broker.page = async (...args) => { const p = await page(...args); now = 10; return p; };
+  now = 9;
+  await assert.rejects(svc.search(q, first.cursor), err("invalid-cursor"));
+  assert.equal(f.reads.length, count);
+  assert.equal(proofs, 0);
+});
+test("observed invalid response retires saved handles and in-flight generation without adopting the response scope", async () => {
+  for (const source of ["authorize", "page"] as const) {
+    const f = fixture(4), svc = new MailSearch(f.broker), q = { ...query, limit: 1 };
+    const saved = await svc.search(q), active = await svc.search(q);
+    assert.ok(saved.cursor && active.cursor);
+    const page = f.broker.page, authorize = f.broker.authorize;
+    let release!: () => void, entered!: () => void;
+    const waiting = new Promise<void>(r => { entered = r; });
+    f.broker.page = async (...args) => {
+      const p = await page(...args);
+      entered();
+      await new Promise<void>(r => { release = r; });
+      return p;
+    };
+    const running = svc.search(q, active.cursor);
+    await waiting;
+    f.broker.page = page;
+    if (source === "authorize") f.broker.authorize = (...args) => ({ ...authorize(...args), scope: { ...origin, actor: "foreign" } });
+    else f.broker.page = async (...args) => ({ ...await page(...args), scope: { ...origin, actor: "foreign" } });
+    await assert.rejects(svc.search(q), err("unavailable"));
+    f.broker.authorize = authorize; f.broker.page = page;
+    const count = f.reads.length;
+    release();
+    await assert.rejects(running, err("unavailable"));
+    assert.equal(f.reads.length, count);
+    await assert.rejects(svc.search(q, saved.cursor), err("invalid-cursor"));
+    assert.ok((await svc.search(q)).cursor);
+  }
+});
+test("fresh current is observed after page await and after synchronous proof, before read", async () => {
+  for (const source of ["current-page", "current-proof"] as const) {
+    const f = fixture(4), svc = new MailSearch(f.broker), q = { ...query, limit: 1 };
+    const first = await svc.search(q); assert.ok(first.cursor);
+    const page = f.broker.page, authorize = f.broker.authorize;
+    if (source === "current-page") f.broker.page = async (...args) => { const p = await page(...args); f.setScope({...origin, actor:"foreign"}); return p; };
+    else f.broker.authorize = (...args) => {const p = authorize(...args); f.setScope(null); return p;};
+    const count = f.reads.length;
+    await assert.rejects(svc.search(q), err("unavailable"));
+    assert.equal(f.reads.length, count);
+    f.setScope(origin); f.broker.page = page; f.broker.authorize = authorize;
+    await assert.rejects(svc.search(q, first.cursor), err("invalid-cursor"));
+  }
+});
+test("resumed-page expiry preserves cancellation and deadline precedence with no body read", async () => {
+  for (const abort of [true, false]) {
+    const f = fixture(4); let now = 0;
+    const svc = new MailSearch(f.broker, { ttlMs: 10, timeoutMs: abort ? 100 : 10, clock: () => now });
+    const q = { ...query, limit: 1 }, first = await svc.search(q);
+    assert.ok(first.cursor);
+    const controller = new AbortController(), page = f.broker.page, count = f.reads.length;
+    f.broker.page = async (...args) => {
+      const p = await page(...args);
+      now = abort ? 10 : 19;
+      if (abort) controller.abort();
+      return p;
+    };
+    now = 9;
+    await assert.rejects(svc.search(q, first.cursor, controller.signal), err(abort ? "cancelled" : "timed-out"));
+    assert.equal(f.reads.length, count);
+  }
+});
+test("malformed old page cannot retire a newer generation started between nested await continuations", async () => {
+  const f = fixture(4), svc = new MailSearch(f.broker), q = { ...query, limit: 1 };
+  const current = f.broker.current, page = f.broker.page;
+  let oldReturned = false, scheduled = false;
+  let newer: ReturnType<typeof svc.search> | undefined;
+  f.broker.page = async (...args) => {
+    const p = await page(...args);
+    if (args[0].actor === origin.actor) {
+      oldReturned = true;
+      return { ...p, scope: { ...origin, actor: "malformed-old-echo" } };
+    }
+    return p;
+  };
+  f.broker.current = () => {
+    const value = current();
+    if (oldReturned && !scheduled) {
+      scheduled = true;
+      queueMicrotask(() => {
+        f.setScope({ ...origin, actor: "new-actor" });
+        newer = svc.search(q);
+        void newer.catch(() => {});
+      });
+    }
+    return value;
+  };
+  await assert.rejects(svc.search(q), err("unavailable"));
+  assert.ok(newer);
+  const result = await newer;
+  assert.equal(result.items[0].message, "m0000");
+  assert.ok(result.cursor);
+  assert.equal((await svc.search(q, result.cursor)).items[0].message, "m0001");
+});
+test("synchronous trusted authorization reentry cannot let stale failure retire newer generation", async () => {
+  const f = fixture(4), svc = new MailSearch(f.broker), q = { ...query, limit: 1 };
+  const authorize = f.broker.authorize;
+  let newer: ReturnType<typeof svc.search> | undefined;
+  f.broker.authorize = (s, rs) => {
+    if (!newer && s.actor === origin.actor) {
+      f.setScope({...origin, actor:"new-actor"});
+      newer = svc.search(q);
+      void newer.catch(() => {});
+      return { scope: null, granted: [] };
+    }
+    return authorize(s, rs);
+  };
+  await assert.rejects(svc.search(q), err("unavailable"));
+  assert.ok(newer);
+  const result = await newer;
+  assert.ok(result.cursor);
+  assert.equal((await svc.search(q, result.cursor)).items[0].message, "m0001");
+});
