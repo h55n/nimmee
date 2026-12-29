@@ -56,8 +56,8 @@ CREATE TABLE outbox(
 CREATE INDEX due ON outbox(workspace,epoch,consumed);
 `;
 
-// Owns no file path or external effect. Call only inside the trusted local authority with a dedicated
-// private SQLite database and authoritative clock. Never expose these trusted identity inputs over IPC.
+// Owns no file path or external effect. The trusted host supplies a dedicated connection. https://nodejs.org/api/sqlite.html#class-databasesync
+// Keep the authoritative clock and identity inputs private. SQLite's current time comes from its VFS. https://sqlite.org/lang_datefunc.html
 export class LeaseAuthority {
   readonly #db: DatabaseSync;
   readonly #now: () => number;
@@ -256,7 +256,7 @@ export class LeaseAuthority {
       const state=r.uncertain?"reconcile":now>=r.deadline?"expired":"queued";
       if(state==="queued") {
         need(nextDispatch!==r.dispatch&&r.generation<max,"dispatch_reused");
-        // Permanent outbox identity prevents reusing any old dispatch, including an earlier recovered wake.
+        // Permanent outbox identity prevents reusing an earlier wake through SQLite uniqueness checks. https://sqlite.org/lang_createtable.html#unique_constraints
         this.#db.prepare("UPDATE step SET state='queued',dispatch=?,owner=NULL,capability=NULL,expires=NULL WHERE workspace=? AND epoch=? AND run=? AND step=?")
           .run(nextDispatch,r.workspace,r.epoch,r.run,r.step);
         this.#wake(r,nextDispatch,r.generation,"claim");

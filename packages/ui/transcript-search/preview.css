@@ -1,0 +1,44 @@
+:root {
+  color-scheme: light dark;
+  --canvas: #f6f7f4; --surface: #fff; --ink: #182b2c; --secondary: #526566;
+  --line: #788c8b; --action: #006b60; --accent: #e0f4ef;
+  font-family: system-ui, sans-serif; background: var(--canvas); color: var(--ink);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #141b1c; --surface: #1b2426; --ink: #eff6f5; --secondary: #aec1c0;
+    --line: #829796; --action: #75e1cd; --accent: #173d38;
+  }
+}
+body { margin: 0 auto; max-width: 51rem; padding: clamp(.75rem, 4vw, 2rem); }
+.top p { color: var(--secondary); }
+.top .brand { color: var(--action); font-weight: 700; }
+h1, h2 { line-height: 1.2; }
+nav, form { display: flex; flex-wrap: wrap; gap: .5rem; }
+main { margin-block: 1.5rem; }
+button, input {
+  box-sizing: border-box; min-height: 44px; max-width: 100%; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--surface); color: var(--ink);
+  font: inherit; padding: .55rem .75rem;
+}
+button[aria-pressed="true"], [aria-expanded="true"] { background: var(--accent); }
+button:disabled { color: var(--secondary); }
+:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
+form {
+  margin-top: .75rem; border: 1px solid var(--line); background: var(--surface);
+  border-radius: 12px; padding: .75rem; align-items: end;
+}
+form[hidden], button[hidden] { display: none; }
+label { flex: 1 1 100%; display: grid; gap: .375rem; }
+output { display: block; flex: 1 0 100%; line-height: 1.5; }
+article {
+  background: var(--surface); margin-block: .75rem; padding: .75rem 1rem; border-radius: 12px;
+  overflow-wrap: anywhere; line-height: 1.55; scroll-margin: 1rem;
+}
+article p { white-space: pre-wrap; }
+mark { color: var(--ink); background: var(--accent); }
+mark[aria-current="true"] { outline: 2px solid var(--action); outline-offset: 1px; }
+@media (forced-colors: active) {
+  mark { color: HighlightText; background: Highlight; }
+  mark[aria-current="true"] { outline-color: Highlight; }
+}

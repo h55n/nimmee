@@ -1,0 +1,27 @@
+name: Notification inbox
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/local/notification-inbox/**'
+      - '.github/workflows/notification-inbox.yml'
+permissions:
+  contents: read
+jobs:
+  focused:
+    if: github.event.repository.visibility == 'public' && github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - run: npm ci --ignore-scripts
+      - run: node --test --test-concurrency=1 apps/local/notification-inbox/test/service.test.ts
