@@ -8,6 +8,38 @@ import type {FixtureContext,FixtureSnapshot} from './host.ts';
 import {mountFixtureWorkspace,type HistorySelection} from './workspace.ts';
 
 const byId=<T extends HTMLElement>(id:string)=>document.getElementById(id) as T;
+const roomRail=byId('room-rail'),roomNav=byId('room-nav'),drawer=byId<HTMLDialogElement>('room-drawer'),menu=byId<HTMLButtonElement>('open-room-menu'),closeMenu=byId<HTMLButtonElement>('close-room-menu');
+const compactRoom=window.matchMedia('(max-width: 67.99rem)');
+function layoutRoom(){
+  const focused=document.activeElement,wasOpen=drawer.open;
+  if(wasOpen)drawer.close();
+  (compactRoom.matches?byId('drawer-content'):roomRail).append(roomNav);
+  roomRail.hidden=compactRoom.matches;menu.hidden=!compactRoom.matches;menu.setAttribute('aria-expanded','false');
+  if(wasOpen||focused===menu||roomNav.contains(focused)){
+    if(compactRoom.matches)menu.focus();else if(focused instanceof HTMLElement&&roomNav.contains(focused))focused.focus();else roomNav.querySelector<HTMLButtonElement>('button')?.focus();
+  }
+}
+menu.addEventListener('click',()=>{if(!compactRoom.matches||drawer.open)return;drawer.showModal();menu.setAttribute('aria-expanded','true');closeMenu.focus();});
+closeMenu.addEventListener('click',()=>{drawer.close();menu.focus();});
+drawer.addEventListener('keydown',event=>{
+  if(event.key!=='Tab'||!drawer.open)return;
+  const controls=Array.from(drawer.querySelectorAll<HTMLElement>('button:not(:disabled),summary')).filter(node=>node.getClientRects().length>0);
+  const first=controls[0],last=controls.at(-1);
+  if(first&&last&&((event.shiftKey&&document.activeElement===first)||(!event.shiftKey&&document.activeElement===last))){
+    event.preventDefault();(event.shiftKey?last:first).focus();
+  }
+});
+drawer.addEventListener('cancel',event=>{event.preventDefault();drawer.close();menu.focus();});
+drawer.addEventListener('close',()=>{if(!drawer.open)menu.setAttribute('aria-expanded','false');});
+for(const button of roomNav.querySelectorAll<HTMLButtonElement>('button[data-panel]')){
+  button.addEventListener('click',()=>{
+    if(drawer.open)drawer.close();
+    const target=button.dataset.panel==='compose'?(byId('composer').querySelector<HTMLTextAreaElement>('textarea:not(:disabled)')??byId('room-heading')):
+      button.dataset.panel==='inbox'?byId('inbox-scope'):(byId('history').querySelector<HTMLElement>('h2')??byId('history'));
+    target.focus();target.scrollIntoView({block:'nearest'});
+  });
+}
+compactRoom.addEventListener('change',layoutRoom);layoutRoom();
 const connection=byId<HTMLOutputElement>('connection'),selected=byId('selected'),approval=byId('approval'),runState=byId<HTMLOutputElement>('run-state');
 let approve=byId<HTMLButtonElement>('approve'),deny=byId<HTMLButtonElement>('deny');
 const reconnect=byId<HTMLButtonElement>('reconnect');
@@ -17,11 +49,13 @@ let observation:Observation|null=null,chosen:{observation:Observation;selection:
 const inboxMessage=byId('inbox-message'),back=byId<HTMLButtonElement>('back-to-inbox'),historyBack=byId<HTMLButtonElement>('back-to-history');
 const selection=createRunSelection(()=>sessionStorage,history);
 const readContext=():Context|null=>context?{scope:context.scope,available:!decisionPending&&!checking,reason:decisionPending?'Decision pending.':checking?'Checking the current fixture host.':''}:null;
-function clearView(){selectedRead++;snapshot=null;chosen=null;historyChosen=null;back.hidden=historyBack.hidden=true;approval.hidden=true;selected.hidden=true;approve.disabled=deny.disabled=true;byId('payload').textContent='';byId('facts').replaceChildren();byId('receipt').textContent='';byId('run-id').textContent='';runState.textContent='';byId('decision-status').textContent='';}
-function offline(){generation++;checking=false;retireInbox('offline');workspace.retire('offline');context=null;composer.disconnect();clearView();connection.textContent='Disconnected. Reconnect to the synthetic host.';syncControls();}
+function clearView(){selectedRead++;snapshot=null;chosen=null;historyChosen=null;back.hidden=historyBack.hidden=true;approval.hidden=true;selected.hidden=true;approve.disabled=deny.disabled=true;byId('payload').textContent='';byId('facts').replaceChildren();byId('technical-facts').replaceChildren();byId<HTMLDetailsElement>('run-details').open=false;byId<HTMLDetailsElement>('approval-details').open=false;byId('receipt-summary').hidden=true;byId('receipt').textContent='';byId('run-id').textContent='';runState.textContent='';byId('decision-status').textContent='';}
+function clearRoomScope(){byId('scope-ids').textContent='Not connected.';byId<HTMLDetailsElement>('scope-details').open=false;}
+function offline(){clearRoomScope();generation++;checking=false;retireInbox('offline');workspace.retire('offline');context=null;composer.disconnect();clearView();connection.textContent='Disconnected. Reconnect to the synthetic host.';syncControls();}
 function syncControls(){workspace.sync();const pending=composer.view().state==='pending';reconnect.disabled=checking||decisionPending||pending;approve.disabled=deny.disabled=checking||decisionPending||pending||!snapshot?.approval||(chosen!==null&&!fresh(chosen.observation))||(historyChosen!==null&&!workspace.currentSelection(historyChosen));}
 function render(value:FixtureSnapshot){
   if(snapshot!==value){
+    if(snapshot?.runId!==value.runId){byId<HTMLDetailsElement>('run-details').open=false;byId<HTMLDetailsElement>('approval-details').open=false;}
     const attach=(old:HTMLButtonElement,choice:'approve_once'|'deny')=>{
       const button=old.cloneNode(true) as HTMLButtonElement;old.replaceWith(button);
       button.addEventListener('click',()=>{if(snapshot===value&&button.isConnected&&button===(choice==='approve_once'?approve:deny)&&approval.contains(button))void decision(choice);});
@@ -30,13 +64,13 @@ function render(value:FixtureSnapshot){
     approve=attach(approve,'approve_once');deny=attach(deny,'deny');
   }
   snapshot=value;selected.hidden=false;back.hidden=chosen===null;historyBack.hidden=historyChosen===null;byId('run-id').textContent=value.runId;runState.textContent=`${value.state} · ${value.effect}`;
-  byId('receipt').textContent=value.receipt?`Synthetic receipt: ${value.receipt}`:'';
+  byId('receipt-summary').hidden=!value.receipt;byId('receipt').textContent=value.receipt?`Synthetic receipt: ${value.receipt}`:'';
   approval.hidden=!value.approval;syncControls();if(snapshot!==value)return;
-  byId('facts').replaceChildren();byId('payload').textContent='';
+  byId('facts').replaceChildren();byId('technical-facts').replaceChildren();byId('payload').textContent='';
   if(value.approval){
     const e=value.approval.effect;
     for(const [key,val] of [['Action',e.intent.operation],['Destination',e.intent.destination],['Account',e.intent.accountId],['Expires',value.approval.expiresAt],['Maximum charge (microUSD)',e.intent.maxChargeMicroUsd],['Resource',e.intent.preconditions.resourceId],['Resource revision',e.intent.preconditions.resourceVersion],['Intent digest',e.intentDigest]]){
-      const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=key;dd.textContent=val;byId('facts').append(dt,dd);
+      const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=key;dd.textContent=val;byId(key==='Resource revision'||key==='Intent digest'?'technical-facts':'facts').append(dt,dd);
     }
     byId('payload').textContent=e.intent.payload.text;
   }
@@ -174,13 +208,13 @@ window.addEventListener('pagehide',()=>{retireInbox('unknown');workspace.retire(
 window.addEventListener('offline',offline);
 async function connect(){
   if(checking||decisionPending||composer.view().state==='pending')return;
-  const g=++generation,previous=context;checking=true;retireInbox('unknown');workspace.retire('unknown');clearView();connection.textContent='Checking the current fixture host.';
+  clearRoomScope();const g=++generation,previous=context;checking=true;retireInbox('unknown');workspace.retire('unknown');clearView();connection.textContent='Checking the current fixture host.';
   if(previous)composer.refresh();else composer.disconnect();syncControls();
   try{
     const r=await fetch('/fixture/context');if(!r.ok)throw new Error('Fixture unavailable');const value=await r.json() as FixtureContext;
     if(!value.scope||![value.scope.viewer,value.scope.workspace,value.scope.thread,value.scope.revision,value.agent].every(validId))throw new Error('Bad scope');
     if(g!==generation)return;if(previous&&!same(previous.scope,value.scope))composer.disconnect();
-    context=value;runId=selection.recover(value.scope);await Promise.all([refresh(g,value.scope),refreshInbox(),workspace.refresh()]);if(g===generation)connection.textContent='Connected: '+value.scope.workspace;
+    context=value;runId=selection.recover(value.scope);await Promise.all([refresh(g,value.scope),refreshInbox(),workspace.refresh()]);if(g===generation){connection.textContent='Connected: '+value.scope.workspace;byId('scope-ids').textContent='Room: '+value.scope.thread+' · Agent: '+value.agent;}
   }catch{if(g===generation)offline();}finally{if(g===generation){checking=false;composer.refresh();}syncControls();}
 }
 async function decision(choice:'approve_once'|'deny'){
