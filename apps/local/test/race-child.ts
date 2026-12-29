@@ -1,4 +1,3 @@
-// Wait until both processes have read the same initial state. Then race the command.
 import { join } from 'node:path';
 import { LocalJournal } from '../src/journal.ts';
 import { FakeNoteProvider } from '../src/fake-provider.ts';
