@@ -247,15 +247,18 @@ def run(reviewed=False):
                        VALUES ('invalid','month','overlap','2027-02-01T00:00:01Z','2027-02-20T00:00:00Z',100)""")
                 denied("invalid",reserve("overlap",1,"2027-02-02T00:00:00Z"),"invalid_allowance_windows")
                 # Reopen the same disposable data, not a reconstructed fixture or an application cache.
-                server.send_signal(signal.SIGINT); server.wait(timeout=6)
-                server=subprocess.Popen(cmd,env=env,stderr=log,stdout=log)
-                for _ in range(70):
-                    if server.poll() is not None: raise RuntimeError("Disposable PostgreSQL failed to restart: "+(root/"server.log").read_text()[-3000:])
-                    try:
-                        if query("SELECT 1")=="1": break
-                    except AssertionError: pass
-                    time.sleep(.04)
-                else: raise RuntimeError("Disposable PostgreSQL timed out restarting")
+                def restart_database():
+                    nonlocal server
+                    server.send_signal(signal.SIGINT); server.wait(timeout=6)
+                    server=subprocess.Popen(cmd,env=env,stderr=log,stdout=log)
+                    for _ in range(70):
+                        if server.poll() is not None: raise RuntimeError("Disposable PostgreSQL failed to restart: "+(root/"server.log").read_text()[-3000:])
+                        try:
+                            if query("SELECT 1")=="1": break
+                        except AssertionError: pass
+                        time.sleep(.04)
+                    else: raise RuntimeError("Disposable PostgreSQL timed out restarting")
+                restart_database()
                 assert result("prepaid",settle("ok","paid",112))["replay"]
                 assert query(tx("prepaid","SELECT prepaid_balance||':'||prepaid_held FROM nimmee_billing.wallet"))=="38:0"
                 assert query(tx("prepaid","SELECT count(*) FROM nimmee_billing.dispatch_outbox"))=="1"
@@ -327,11 +330,26 @@ def run(reviewed=False):
                 assert pump() is None
                 assert result("cloud",reserve("work",12,NEXT))["state"]=="unknown"
                 denied("cloud",recover("work"),"reconciliation_pending")
+                restart_database()
+                assert pump() is None
+                scan=f"SELECT nimmee_billing.reconcile_next({literal(NEXT)})"
+                assert result("cloud",scan)=={"recovered":False}
+                result("cloud",reserve("waiting",5,NEXT))
+                assert result("cloud",take("waiting",NEXT))["dispatch"]
                 receipt=json.loads((root/"receipt.json").read_text())
                 assert receipt==dict(workspace="cloud",hold="work",run="run-work",account="acct",
                                      receipt="synthetic-work",actual=4,output=30)
                 trusted(receipt["workspace"],receipt["hold"],receipt["receipt"],receipt["actual"],account=receipt["account"])
-                assert result("cloud",recover("work"))["included"]=="4"
+                restart_database()
+                assert result("other",scan)=={"recovered":False}
+                denied("cloud","SELECT nimmee_billing.reconcile_next(NULL)","invalid_recovery_clock")
+                recovered=race("cloud",scan,scan)
+                assert recovered["recovered"] and recovered["settlement"]["id"]=="work"
+                assert recovered["settlement"]["included"]=="4"
+                assert result("cloud",scan)=={"recovered":False}
+                assert result("cloud",take("waiting",NEXT))=={"dispatch":False,"state":"unknown"}
+                assert query(tx("cloud","SELECT included_held FROM nimmee_billing.allowance WHERE id='w2'"))=="5"
+                print("PASS two database restarts and competing recovery scans skip unverified holds",flush=True)
                 assert result("cloud",recover("work"))["replay"]
                 assert pump() is None
                 assert query(tx("cloud","SELECT included_used FROM nimmee_billing.allowance WHERE id='w2'"))=="6"

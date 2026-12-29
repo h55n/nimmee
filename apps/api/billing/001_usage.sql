@@ -269,6 +269,23 @@ BEGIN
   RETURN settle(p_id,b.provider_id,b.account_id,b.receipt_id,b.reported,p_at);
 END $$;
 
+CREATE INDEX synthetic_recovery_queue ON usage_hold(workspace_id,created_at,id)
+  WHERE provider_id='synthetic' AND state='unknown';
+
+CREATE FUNCTION reconcile_next(p_at timestamptz) RETURNS jsonb
+LANGUAGE plpgsql SET search_path=pg_catalog,nimmee_billing AS $$
+DECLARE w text:=require_context(); pending ident;
+BEGIN
+  IF p_at IS NULL OR NOT isfinite(p_at) THEN RAISE EXCEPTION 'invalid_recovery_clock'; END IF;
+  PERFORM 1 FROM wallet WHERE workspace_id=w FOR UPDATE;
+  SELECT h.id INTO pending FROM usage_hold h
+    JOIN charge_binding c ON (c.workspace_id,c.hold_id)=(h.workspace_id,h.id)
+    WHERE h.workspace_id=w AND h.state='unknown' AND h.provider_id='synthetic'
+      AND h.created_at<=p_at ORDER BY h.created_at,h.id LIMIT 1 FOR UPDATE OF h;
+  IF NOT FOUND THEN RETURN jsonb_build_object('recovered',false); END IF;
+  RETURN jsonb_build_object('recovered',true,'settlement',reconcile_bound(pending,p_at));
+END $$;
+
 -- No callable PUBLIC interfaces. Deployment roles and any RLS/service-proxy decisions need separate review.
 REVOKE ALL ON ALL TABLES IN SCHEMA nimmee_billing FROM PUBLIC;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA nimmee_billing FROM PUBLIC;

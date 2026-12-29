@@ -36,3 +36,4 @@ job after a connection error. Unknown holds wait for the separate receipt verifi
 cancel_pending applies only to synthetic held jobs, never to unknown outcomes.
 The receipt file models independent evidence in the disposable harness only.
 No live scheduler, service credentials, real provider or production grants are configured.
+Use reconcile_next in a fresh serializable transaction per item after restart. It skips unresolved holds without verified evidence. Retry a serialization failure only as a new database transaction. Never perform an external effect during reconciliation.
