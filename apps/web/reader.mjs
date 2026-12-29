@@ -2,7 +2,7 @@ import {createReader, indexMessages, pageSize} from "./reader-model.mjs";
 
 const byId = id => document.getElementById(id);
 const file = byId("file"), choose = byId("choose"), close = byId("close");
-const query = byId("query"), role = byId("role"), files = byId("files");
+const authorFilter = byId("authorFilter"), query = byId("query"), role = byId("role"), files = byId("files");
 const results = byId("results"), list = byId("messages"), notice = byId("notice");
 const reader = createReader();
 const hint = notice.textContent;
@@ -64,7 +64,7 @@ function messageRow(index, filtered) {
 function render() {
   const total = context ? messages.length : matches.length;
   const start = page * pageSize, end = Math.min(total, start + pageSize);
-  const filtered = !context && !!(query.value.trim() || role.value !== "all" || files.checked);
+  const filtered = !context && !!(query.value.trim() || authorFilter.value.trim() || role.value !== "all" || files.checked);
   byId("context").hidden = !context;
   if (context) {
     byId("position").textContent = "Match " + (context.position + 1) + " of " + matches.length;
@@ -86,11 +86,12 @@ function update() {
   if (!find) return;
   context = null;
   page = 0;
-  matches = find(query.value, role.value, files.checked);
+  matches = find(query.value, role.value, files.checked, authorFilter.value);
   render();
 }
 
 function resetFilters() {
+  authorFilter.value = "";
   query.value = "";
   role.value = "all";
   files.checked = false;
@@ -139,7 +140,7 @@ file.onchange = async () => {
 };
 close.onclick = () => { clear(); choose.focus(); };
 byId("reset").onclick = () => { resetFilters(); update(); query.focus(); };
-query.oninput = role.onchange = files.onchange = update;
+authorFilter.oninput = query.oninput = role.onchange = files.onchange = update;
 byId("earlier").onclick = () => { if (context) showMatch(context.position - 1); };
 byId("later").onclick = () => { if (context) showMatch(context.position + 1); };
 byId("back").onclick = () => {

@@ -97,15 +97,18 @@ const fold = value => value.normalize("NFKC").toLowerCase().replaceAll("ς", "σ
 
 export function indexMessages(messages) {
   const entries = messages.map(({author, text}) => [fold(author), fold(text)]);
-  return function find(query, role, withFiles) {
+  return function find(query, role, withFiles, authorQuery = "") {
     requireValid(typeof query === "string" && query.length <= 120);
     requireValid(["all", "member", "assistant"].includes(role));
+    requireValid(typeof authorQuery === "string" && authorQuery.length <= 120);
+    const authorNeedle = fold(authorQuery.trim());
     const needle = fold(query.trim());
     const matches = [];
     messages.forEach((item, i) => {
       if (role !== "all" && item.role !== role) return;
       if (withFiles && !item.attachments?.length) return;
-      if (entries[i].some(value => value.includes(needle))) matches.push(i);
+      const [author, text] = entries[i];
+      if (author.includes(authorNeedle) && (text.includes(needle) || (!authorNeedle && author.includes(needle)))) matches.push(i);
     });
     return matches;
   };

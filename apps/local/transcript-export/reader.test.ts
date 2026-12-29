@@ -20,6 +20,10 @@ test("real exporter round trip preserves literal Unicode, ordinal gaps and metad
     assert.equal(rows[1].ordinal,"15");
     const find = indexMessages(rows);
     assert.deepEqual(find("νικοσ","member",false),[0]);
+    assert.deepEqual(find("[.*]","member",false,"νικοσ"),[0]);
+    assert.deepEqual(find("νικοσ","member",false,"νικοσ"),[]);
+    assert.deepEqual(find("abc","all",false,"νικοσ"),[]);
+    assert.throws(()=>find("","all",false,"x".repeat(121)));
     assert.deepEqual(find("abc","all",false),[1]);
     assert.deepEqual(find("[.*]","all",false),[0]);
     assert.deepEqual(find("","assistant",false),[2]);

@@ -37,6 +37,11 @@ try {
     await query.fill("launch notes");
     await query.press("Enter");
     assert.equal(await rows.count(),1);
+    const authorFilter=page.locator("#authorFilter");
+    await authorFilter.fill("nonmatching author");
+    assert.equal(await rows.count(),0);
+    await authorFilter.fill(sample[44].author);
+    assert.equal(await rows.count(),1);
     await page.locator("#files").check();
     await page.locator("#role").selectOption("assistant");
     assert.equal(await rows.count(),0);
@@ -57,6 +62,7 @@ try {
     assert.ok(await page.evaluate(()=>document.activeElement.closest("li")?.value===45));
     await page.locator("#reset").click();
     assert.equal(await rows.count(),20);
+    assert.equal(await authorFilter.inputValue(),"");
     await query.fill("review");
     await page.locator("#next").click();
     await page.getByRole("button",{name:"Show in conversation"}).first().click();
