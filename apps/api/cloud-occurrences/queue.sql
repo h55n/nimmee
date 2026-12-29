@@ -7,12 +7,27 @@ CREATE TABLE routine (
   workspace uuid NOT NULL, id uuid NOT NULL, owner_id uuid NOT NULL,
   revision bigint NOT NULL CHECK(revision>0), grant_revision bigint NOT NULL CHECK(grant_revision>0),
   enabled boolean NOT NULL, next_due timestamptz CHECK(isfinite(next_due)),
+  authority_epoch bigint NOT NULL DEFAULT 1 CHECK(authority_epoch>0),
   PRIMARY KEY(workspace,id)
 );
+CREATE FUNCTION advance_authority() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+  IF (NEW.workspace,NEW.id,NEW.authority_epoch) IS DISTINCT FROM (OLD.workspace,OLD.id,OLD.authority_epoch)
+    THEN RAISE EXCEPTION 'immutable_authority'; END IF;
+  IF (NEW.enabled,NEW.owner_id,NEW.revision,NEW.grant_revision)
+      IS DISTINCT FROM (OLD.enabled,OLD.owner_id,OLD.revision,OLD.grant_revision)
+    THEN NEW.authority_epoch:=OLD.authority_epoch+1; END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER advance_authority BEFORE UPDATE ON routine
+  FOR EACH ROW EXECUTE FUNCTION advance_authority();
+
 CREATE TABLE occurrence (
   workspace uuid NOT NULL, routine_id uuid NOT NULL, due timestamptz NOT NULL CHECK(isfinite(due)),
   next_slot timestamptz CHECK(next_slot>due AND isfinite(next_slot)), run_id uuid NOT NULL DEFAULT gen_random_uuid(), owner_id uuid NOT NULL,
   revision bigint NOT NULL, grant_revision bigint NOT NULL,
+  authority_epoch bigint NOT NULL CHECK(authority_epoch>0),
   generation integer NOT NULL DEFAULT 0 CHECK(generation BETWEEN 0 AND 5),
   worker uuid, lease_end timestamptz, accepted_at timestamptz,
   PRIMARY KEY(workspace,routine_id,due), UNIQUE(workspace,run_id),
@@ -38,7 +53,7 @@ ALTER TABLE occurrence FORCE ROW LEVEL SECURITY;
 CREATE POLICY routine_scope ON routine USING(workspace=scope_id());
 CREATE POLICY occurrence_scope ON occurrence USING(workspace=scope_id());
 
-CREATE FUNCTION enqueue(r uuid,rev bigint,slot timestamptz,following timestamptz,t timestamptz)
+CREATE FUNCTION enqueue(r uuid,rev bigint,expected_epoch bigint,slot timestamptz,following timestamptz,t timestamptz)
 RETURNS uuid LANGUAGE plpgsql SET search_path=pg_catalog,cloud_queue AS $$
 DECLARE w uuid:=scope_id(); current_row routine%ROWTYPE; prior occurrence%ROWTYPE; result uuid;
 BEGIN
@@ -48,12 +63,12 @@ BEGIN
     IF (prior.revision,prior.next_slot) IS DISTINCT FROM (rev,following) THEN RAISE EXCEPTION 'slot_conflict'; END IF;
     RETURN prior.run_id;
   END IF;
-  IF NOT current_row.enabled OR current_row.revision IS DISTINCT FROM rev OR slot IS NULL
+  IF current_row.authority_epoch IS DISTINCT FROM expected_epoch OR NOT current_row.enabled OR current_row.revision IS DISTINCT FROM rev OR slot IS NULL
      OR current_row.next_due IS DISTINCT FROM slot OR t IS NULL OR NOT isfinite(t) OR slot>t
      OR (following IS NOT NULL AND (NOT isfinite(following) OR following<=slot))
      THEN RAISE EXCEPTION 'not_due'; END IF;
-  INSERT INTO occurrence(workspace,routine_id,due,next_slot,owner_id,revision,grant_revision)
-    VALUES(w,r,slot,following,current_row.owner_id,rev,current_row.grant_revision) RETURNING run_id INTO result;
+  INSERT INTO occurrence(workspace,routine_id,due,next_slot,owner_id,revision,grant_revision,authority_epoch)
+    VALUES(w,r,slot,following,current_row.owner_id,rev,current_row.grant_revision,current_row.authority_epoch) RETURNING run_id INTO result;
   UPDATE routine SET next_due=following WHERE workspace=w AND id=r;
   RETURN result;
 END $$;
@@ -64,14 +79,14 @@ DECLARE w uuid:=scope_id(); item occurrence%ROWTYPE;
 BEGIN
   IF worker_id IS NULL OR t IS NULL OR NOT isfinite(t) THEN RAISE EXCEPTION 'invalid_claim'; END IF;
   SELECT o.* INTO item FROM occurrence o JOIN routine r ON r.workspace=o.workspace AND r.id=o.routine_id
-    WHERE o.workspace=w AND r.enabled AND (r.revision,r.owner_id,r.grant_revision)=(o.revision,o.owner_id,o.grant_revision)
+    WHERE o.workspace=w AND r.enabled AND r.authority_epoch=o.authority_epoch AND (r.revision,r.owner_id,r.grant_revision)=(o.revision,o.owner_id,o.grant_revision)
       AND o.accepted_at IS NULL AND o.generation<5 AND o.due<=t AND (o.lease_end IS NULL OR o.lease_end<=t)
     ORDER BY o.due,o.run_id LIMIT 1 FOR UPDATE OF o SKIP LOCKED;
   IF NOT FOUND THEN RETURN 'null'::jsonb; END IF;
   UPDATE occurrence SET generation=generation+1,worker=worker_id,lease_end=t+interval '30 seconds'
     WHERE workspace=w AND run_id=item.run_id RETURNING * INTO item;
   RETURN jsonb_build_object('run',item.run_id,'generation',item.generation,'routine',item.routine_id,
-    'due',item.due,'revision',item.revision::text,'grantRevision',item.grant_revision::text,'expires',item.lease_end);
+    'due',item.due,'authorityEpoch',item.authority_epoch::text,'revision',item.revision::text,'grantRevision',item.grant_revision::text,'expires',item.lease_end);
 END $$;
 
 CREATE FUNCTION accept_delivery(job uuid,worker_id uuid,gen integer,t timestamptz)
@@ -84,7 +99,7 @@ BEGIN
   IF (item.worker,item.generation) IS DISTINCT FROM (worker_id,gen) OR item.generation=0
     THEN RAISE EXCEPTION 'stale_delivery'; END IF;
   IF item.accepted_at IS NOT NULL THEN RETURN false; END IF;
-  IF NOT source.enabled OR (source.owner_id,source.revision,source.grant_revision)
+  IF NOT source.enabled OR source.authority_epoch<>item.authority_epoch OR (source.owner_id,source.revision,source.grant_revision)
       IS DISTINCT FROM (item.owner_id,item.revision,item.grant_revision)
     OR t IS NULL OR t<item.lease_end-interval '30 seconds' OR t>=item.lease_end
     THEN RAISE EXCEPTION 'stale_delivery'; END IF;

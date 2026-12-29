@@ -36,8 +36,8 @@ def check(root):
                 f"SET LOCAL statement_timeout='6s'; {body}; COMMIT")
     def instant(seconds):
         return f"timestamptz '2027-01-01 00:00Z'+interval '{seconds} seconds'"
-    def enqueue(slot, after, now):
-        return f"SELECT enqueue('{R}',1,{instant(slot)},{instant(after)},{instant(now)})"
+    def enqueue(slot, after, now, epoch=1):
+        return f"SELECT enqueue('{R}',1,{epoch},{instant(slot)},{instant(after)},{instant(now)})"
     def claim(worker, now):
         return f"SELECT claim_delivery('{worker}',{instant(now)})"
     def take(worker, now):
@@ -89,13 +89,23 @@ def check(root):
             item=take(A,60+30*i)
             assert item["run"]==second and item["generation"]==i+1
         assert take(A,210) is None
-        third=sql(tx(enqueue(120,180,210)))
-        assert take(B,210)["run"]==third
-        for change in ("enabled=false","grant_revision=2","revision=2",f"owner_id='{OTHER}'"):
+        for i,change in enumerate(("enabled=false","grant_revision=2","revision=2",f"owner_id='{OTHER}'")):
+            slot=120+60*i
+            now=slot+90
+            job=sql(tx(enqueue(slot,slot+60,now,1+2*i)))
+            offer=take(B,now)
+            assert offer["run"]==job and offer["authorityEpoch"]==str(1+2*i)
             sql(tx("UPDATE routine SET "+change))
-            sql(tx(accept(third,B,1,211)),"stale_delivery")
-            assert take(A,245) is None
+            sql(tx(accept(job,B,1,now+1)),"stale_delivery")
             sql(tx(f"UPDATE routine SET enabled=true,grant_revision=1,revision=1,owner_id='{OWNER}'"))
+            sql(tx(accept(job,B,1,now+2)),"stale_delivery")
+            sql(tx(enqueue(slot+60,slot+120,now,1+2*i)),"not_due")
+            assert take(A,now+31) is None
+            sql(tx("UPDATE routine SET authority_epoch=1"),"immutable_authority")
+        run(*ctl,"restart")
+        assert take(A,500) is None
+        assert sql(tx("SELECT authority_epoch FROM routine"))=="9"
+        print("PASS restored grants, revisions, owners and enablement cannot revive stale offers after restart")
         assert sql(tx("SELECT count(*) FROM occurrence WHERE accepted_at IS NOT NULL"))=="1"
         print("PASS bounded redelivery, no starvation, disabled routine, owner and grant changes")
     finally:
