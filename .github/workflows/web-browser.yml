@@ -19,7 +19,6 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
-          fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.24.0'
@@ -34,12 +33,6 @@ jobs:
           test -x "$CHROMIUM_PATH"
           google-chrome --version
 
-          if [[ "$GITHUB_HEAD_REF" == "ci/307-web-browser" ]]; then
-            git config user.name CI
-            git config user.email ci@example.invalid
-            git merge --no-edit 7cb67748dd0b9a2ef93d2fcfb58fca01a241b5d0
-            git merge --no-edit 4fd75067caf159f0b91cafad45e6ba477a8c6cc7
-          fi
           node --test apps/web/test/message-blocks.test.mjs packages/connectors/catalog/test/catalog-page.test.mjs
           node apps/web/test/message-blocks-browser.mjs
           node apps/web/test/catalog-browser.mjs

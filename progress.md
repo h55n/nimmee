@@ -1,6 +1,8 @@
-# Progress through 7c45677
+# Progress through f67b0b8
 
 ## Verified integration
+
+- Browser CI #308 dfa490b requires the approval and history suites. Chat preview #310 e26039e supports literal lists, quotations and fenced code with explicit copy. Catalog #311 f67b0b8 keeps all 269 entries readable if scripting fails. [Chrome run](https://github.com/h55n/nimmee/actions/runs/52529006635) used an instrumented clipboard and verified blocked script fallback. Live connector access is separate.
 
 - Cloud scheduling and reservation #295 c814a73 includes #267, #271, #273 and #275. History #302 bf361da adds scoped keyset reads. Disposable PostgreSQL [run 52524553411](https://github.com/h55n/nimmee/actions/runs/52524553411) verified continuation after insert and immediate shutdown, foreign routine denial and authority change. No production grants.
 - Transcript selection #303 b329b8e downloads reviewed text locally. The journal fixture now has durable Needs You approvals #304 19774b0 and agent history #309 7c45677, the exact #306 patch. [Chrome evidence](https://github.com/h55n/nimmee/actions/runs/52526379523) covers explicit decisions, restart, offline focus, expiry and 23 runs across pages. The main chat shell still needs host integration.
