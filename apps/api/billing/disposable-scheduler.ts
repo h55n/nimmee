@@ -6,45 +6,77 @@ import {runScheduled,recoverScheduled,SerializationAbort,type Scheduler} from '.
 import {fixture,command,now} from './scheduler-fixture.ts';
 
 if (process.env.NIMMEE_DISPOSABLE!=='scheduled'||!process.env.PGHOST?.startsWith('/')) throw new Error('Private harness only');
+const queued=process.argv[2]==='queue'||process.argv[2]==='queue-recover';
+const workspace=queued?'aaaaaaaa-0000-4000-8000-000000000001':'scheduled';
+const worker='aaaaaaaa-0000-4000-8000-000000000002';
 const at="'"+new Date(now).toISOString()+"'::timestamptz";
 const json=(v:unknown)=>"convert_from(decode('"+Buffer.from(JSON.stringify(v)).toString('hex')+"','hex'),'UTF8')::jsonb";
 function sql(statement:string) {
   const result=spawnSync('psql',['-X','-qAt','-v','ON_ERROR_STOP=1','-v','VERBOSITY=verbose'],{
-    input:"BEGIN ISOLATION LEVEL SERIALIZABLE; SET LOCAL ROLE ledger_worker; SET LOCAL nimmee.workspace_id='scheduled'; "+
+    input:"BEGIN ISOLATION LEVEL SERIALIZABLE; SET LOCAL ROLE ledger_worker; SET LOCAL nimmee.workspace_id='"+workspace+"'; "+
       "SET LOCAL search_path=nimmee_billing,pg_catalog; SET LOCAL statement_timeout='4s'; SELECT "+statement+"; COMMIT;",
     encoding:'utf8',timeout:8000
   });
   if (result.status!==0) {
     if (/ERROR:\s+40001:/.test(result.stderr??'')) throw new SerializationAbort();
-    throw new Error(result.stderr?.match(/scheduler_[a-z_]+/)?.[0]??'transaction failed');
+    throw new Error(result.stderr?.match(/scheduler_[a-z_]+|delivery_scope|stale_delivery|insufficient_funds/)?.[0]??'transaction failed');
   }
   return JSON.parse(result.stdout);
 }
 
+const job=process.argv[3];
+if(queued&&!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(job)) throw new Error('Invalid occurrence');
+const queuedCommand=queued?sql("command FROM delivery_command WHERE job='"+job+"'"):command;
 const ports:Scheduler={
   async lookup(c){return sql('scheduled_status('+json(c)+')');},
   async refresh(){
-    const f=fixture();
+    const f=fixture(workspace);
     const counts=sql("jsonb_build_object('active',(SELECT count(*) FROM usage_hold WHERE state IN ('held','unknown')),"+
       "'week',(SELECT included_used+included_held FROM allowance WHERE id='w2'),"+
       "'month',(SELECT included_used+included_held FROM allowance WHERE id='m2'))");
     return {...f,usage:{...f.usage,activeRuns:counts.active,week:{...f.usage.week,used:counts.week},
       month:{...f.usage.month,used:counts.month}}};
   },
-  async commit(c,p,slots){return sql('schedule_synthetic('+json(c)+','+json(p)+','+slots+','+at+')');},
+  async commit(c,p,slots){
+    if(queued) return sql("admit_delivery('"+job+"','"+worker+"',1,"+json(c)+","+json(p)+","+slots+","+at+")");
+    return sql('schedule_synthetic('+json(c)+','+json(p)+','+slots+','+at+')');},
   async executeSynthetic(ticket){
     const values=[2,4,6];
-    writeFileSync('scheduled.json',JSON.stringify({hold:ticket.hold,account:ticket.account,
-      receipt:'scheduled-receipt',actual:values.length,output:values.reduce((a,b)=>a+b,0)}),{flag:'wx'});
+    writeFileSync(queued?'queued.json':'scheduled.json',JSON.stringify({hold:ticket.hold,account:ticket.account,
+      receipt:queued?'queue-receipt':'scheduled-receipt',actual:values.length,output:values.reduce((a,b)=>a+b,0)}),{flag:'wx'});
   },
   async recoverOne(workspace){
-    assert.equal(workspace,command.workspace);
+    assert.equal(workspace,queued?queuedCommand.workspace:command.workspace);
     return sql('reconcile_next('+at+')').recovered;
   }
 };
 
-if (process.argv[2]==='deliver') {
-  const f=fixture();
+if (queued) {
+  const c=queuedCommand;
+  if(process.argv[2]==='queue'){
+    const f=fixture(workspace);
+    const p=planCloudAttempt(c,f.usage,f.request,f.registry,now);
+    assert.equal(p.kind,'estimate');
+    const admit=(cmd:unknown,estimate:unknown,generation=1,clock=at)=>
+      sql("admit_delivery('"+job+"','"+worker+"',"+generation+","+json(cmd)+","+json(estimate)+",1,"+clock+")");
+    assert.throws(()=>admit({...c,step:'other'},p),/delivery_scope/);
+    assert.throws(()=>admit(c,p,2),/stale_delivery/);
+    assert.throws(()=>admit(c,p,1,at+" + interval '30 seconds'"),/stale_delivery/);
+    assert.throws(()=>admit(c,{...p,includedMicroUsd:1}),/scheduler_funding_changed/);
+    assert.equal(sql("count(*) FROM cloud_queue.occurrence WHERE accepted_at IS NOT NULL"),0);
+    assert.equal(sql("count(*) FROM usage_hold"),0);
+    assert.equal(sql("count(*) FROM dispatch_outbox"),0);
+    assert.equal(sql("included_held FROM allowance WHERE id='w2'"),0);
+    assert.equal(await runScheduled(c,ports),'awaiting_receipt');
+    assert.deepEqual(admit(c,p,1,at+" + interval '1 day'"),{dispatch:false,state:'unknown'});
+    assert.equal(await runScheduled(c,ports),'unknown');
+  } else {
+    assert.equal(await recoverScheduled(workspace,ports),1);
+    assert.equal(await recoverScheduled(workspace,ports),0);
+    assert.equal(await runScheduled(c,ports),'settled');
+  }
+} else if (process.argv[2]==='deliver') {
+  const f=fixture(workspace);
   const estimate=planCloudAttempt(command,f.usage,f.request,f.registry,now);
   assert.equal(estimate.kind,'estimate');
   const submit=(p:unknown,instant:string)=>sql('schedule_synthetic('+json(command)+','+json(p)+',1,'+instant+')');
