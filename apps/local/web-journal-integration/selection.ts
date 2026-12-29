@@ -29,7 +29,11 @@ export function createRunSelection(storage:()=>Pick<Storage,'getItem'|'setItem'>
     let runId:string|null=null;
     try{
       const saved=navigation?.state?.nimmeeStaleRun?null:JSON.parse(storage().getItem(key)??'null');
-      if(saved?.scope&&same(saved.scope,scope)&&validId(saved.runId))runId=saved.runId;
+      if(saved?.scope&&!same(saved.scope,scope)){
+        select(scope,null);
+        return null;
+      }
+      if(saved?.scope&&validId(saved.runId))runId=saved.runId;
     }catch{}
     current={scope:{...scope},runId};
     return runId;

@@ -54,3 +54,9 @@ test('cold reload ignores a previous saved hint after write failure until a new 
   assert.equal(open().recover(scope),'latest');
   assert.deepEqual(navigation.state,{other:'keep',nimmeeStaleRun:false});
 });
+test('a cold workspace switch invalidates the former hint across cold reloads',()=>{
+  let value=saved;
+  const storage=()=>({getItem:()=>value,setItem(_key:string,data:string){value=data;}});
+  assert.equal(createRunSelection(storage).recover({...scope,workspace:'other'}),null);
+  assert.equal(createRunSelection(storage).recover(scope),null);
+});
