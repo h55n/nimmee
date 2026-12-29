@@ -9,6 +9,7 @@ const assets=new Map<string,{body:string;type:string}>();
 const moduleType='text/javascript; charset=utf-8';
 for(const [route,file,type] of [
   ['/','./index.html','text/html; charset=utf-8'],['/fixture.css','./fixture.css','text/css; charset=utf-8'],['/client.ts','./client.ts',moduleType],
+  ['/selection.ts','./selection.ts',moduleType],
   ['/packages/ui/composer/model.ts','../../../packages/ui/composer/model.ts',moduleType],
   ['/packages/ui/composer/view.ts','../../../packages/ui/composer/view.ts',moduleType],
   ['/packages/ui/composer/preview.css','../../../packages/ui/composer/preview.css','text/css; charset=utf-8'],
