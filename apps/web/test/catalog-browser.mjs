@@ -170,7 +170,13 @@ try{
   assert.ok(await search.evaluate(node=>node===document.activeElement));
   assert.equal(await page.locator("#catalog-detail-test").textContent(),lastId);
   await search.fill("airtable");
-  assert.equal(new URL(page.url()).hash,"");
+  await page.waitForFunction(()=>document.getElementById("catalog-search").value==="airtable"&&
+    location.hash===""&&document.getElementById("catalog-detail").hidden&&
+    !document.querySelector("#catalog-entries a[aria-current]")&&
+    document.getElementById("catalog-detail-test").textContent==="");
+  assert.deepEqual(await records(),expectedRows("airtable").slice(0,pageSize));
+  assert.ok(await search.evaluate(node=>node===document.activeElement));
+  assert.equal(await page.evaluate(()=>location.hash),"");
   assert.ok(!(await detail.isVisible()));
   for(const hash of ["#I-002-000","#i-002-001","#I-002-001-extra","#%49-002-001","#does-not-exist"]){
     await page.goto(route+hash);
