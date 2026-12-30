@@ -11,7 +11,9 @@ on:
       - 'apps/local/routine-editor-integration/**'
       - 'apps/local/routine-scheduler/**'
       - 'docs/catalog.md'
+      - 'packages/core/**'
       - 'packages/ui/**'
+      - 'package.json'
       - 'packages/connectors/catalog/**'
       - 'package-lock.json'
 permissions:
