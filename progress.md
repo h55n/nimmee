@@ -1,4 +1,12 @@
-# Progress through 998873d
+# Progress through 568183c
+
+## Integration since 998873d
+
+- #324 and #350 bind disposable room switches and reject delayed approvals after switching away and back. #326 and #327 cover marker verification and read-only display proof. Automatic read updates remain disabled.
+- #334 highlights literal transcript matches and #337 supports catalog deep links. #345, #347 and #356 preserve user choices during routine, mail and notification conflicts. #354 exercises reader and editor journeys in Linux Chrome.
+- #114 inspects historical routine revisions. #288 covers synthetic draft teardown. #357 reviews MCP configuration and #358 displays a selected pinned skill without installation or execution.
+- #363 exercises signed loopback ingress, SQLite replay and scoped pending readback. #283 normalizes a limited Telegram text subset, #292 prepares approved request bytes and #296 validates inert egress observations. No live dispatch or production authority is enabled.
+- #365 adds API Node tests to shared discovery. The combined tree passed 70 API and 58 root tests. The [integration ledger](changes/372.md) records the remaining gates.
 
 ## Verified integration
 
