@@ -39,6 +39,32 @@ export async function runStatusBrowser({url:rawUrl,session},{start="2027-02-01",
   await page.route("**/fixture/status?*",empty);try{await read.click();await waitStatus(ready);assert.ok(await page.getByText("No matching usage records for this selection.",{exact:true}).isVisible());assert.ok(await page.locator("#table-wrap").isHidden());assert.equal(await select.locator("option").count(),1);assert.equal(await page.locator(".metric.settled .amount").textContent(),usd(0n))}finally{await page.unroute("**/fixture/status?*",empty)}
   const single=async route=>{const response=await route.fetch({timeout:14000});assert.equal(response.status(),200);const data=await response.json();data.realized=data.realized.filter(row=>row.provider==="Synthetic");data.reservations=data.reservations.filter(row=>row.provider==="Synthetic");for(const [group,list] of [["realizedTotal",data.realized],["heldTotal",data.reservations.filter(row=>row.state==="held")],["unknownTotal",data.reservations.filter(row=>row.state==="unknown")]])for(const k of Object.keys(data[group]))data[group][k]=list.reduce((n,row)=>n+BigInt(row[k]),0n).toString();const body=JSON.stringify(data);await route.fulfill({response,headers:{...response.headers(),"content-length":String(Buffer.byteLength(body))},body})};
   await page.route("**/fixture/status?*",single);try{await read.click();await waitStatus(ready);assert.equal(await select.locator("option").count(),2);assert.equal(await select.locator('option[value="Synthetic secondary"]').count(),0);assert.equal(await page.locator(".metric.settled .amount").textContent(),usd(expectedAmount))}finally{await page.unroute("**/fixture/status?*",single)}
+  const offline="Offline. Reconnect, then read usage status again.",reconnected="Connection restored. Read usage status again.";
+  const flush=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const cleared=async()=>{assert.ok(await result.isHidden());assert.equal(await page.locator("#metrics").locator("article").count(),0);assert.equal(await page.locator("tbody tr").count(),0);assert.equal(await select.inputValue(),"all");assert.equal(await select.locator("option").count(),1)};
+  await read.click();await waitStatus(ready);await select.selectOption("Synthetic secondary");
+  let before= requests.length;
+  await context.setOffline(true);await page.waitForFunction(()=>navigator.onLine===false&&document.getElementById("results").hidden);assert.ok(await read.isDisabled());await waitStatus(offline);await cleared();
+  await page.locator("#range").evaluate(form=>form.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true})));await flush();assert.equal(requests.length,before);assert.equal(await page.getByRole("status").textContent(),offline);
+  await context.setOffline(false);await waitStatus(reconnected);assert.equal(await page.evaluate(()=>navigator.onLine),true);assert.ok(await read.isEnabled());await cleared();await flush();assert.equal(requests.length,before);assert.equal(await startInput.inputValue(),start);assert.equal(await endInput.inputValue(),end);
+  await read.click();await waitStatus(ready);assert.equal(requests.length,before+1);
+  let offlineReached,offlineRelease,offlineFinish;
+  const offlineReady=new Promise(r=>offlineReached=r),offlineWait=new Promise(r=>offlineRelease=r),offlineDone=new Promise(r=>offlineFinish=r);
+  const offlineHeld=async route=>{try{const response=await route.fetch({timeout:14000});assert.equal(response.status(),200);await response.body();offlineReached();await offlineWait;try{await route.fulfill({response})}catch{}}catch(e){offlineReached(e)}finally{offlineFinish()}};
+  await page.route("**/fixture/status?*",offlineHeld);let offlineTimer;
+  before=requests.length;
+  try{await read.click();const observed=await Promise.race([offlineReady,new Promise((_,reject)=>{offlineTimer=setTimeout(()=>reject(Error("Offline held response missing")),15000)})]);if(observed instanceof Error)throw observed;assert.equal(requests.length,before+1);
+   await context.setOffline(true);await waitStatus(offline);assert.ok(await read.isDisabled());await cleared();
+   await context.setOffline(false);await waitStatus(reconnected);assert.ok(await read.isEnabled());await cleared();offlineRelease();await offlineDone;await flush();await cleared();assert.equal(await page.getByRole("status").textContent(),reconnected);assert.equal(requests.length,before+1)
+  }finally{clearTimeout(offlineTimer);offlineRelease();await page.unroute("**/fixture/status?*",offlineHeld)}
+  await read.click();await waitStatus(ready);assert.equal(requests.length,before+2);assert.equal(await page.locator(".metric.settled .amount").textContent(),usd(BigInt(expectedAmount)+42n));
+  before=requests.length;
+  await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent("pagehide",{persisted:true})));await cleared();assert.ok(await read.isDisabled());await flush();assert.equal(requests.length,before);
+  await context.setOffline(true);await waitStatus(offline);await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent("pageshow",{persisted:true})));await waitStatus(offline);assert.ok(await read.isDisabled());await cleared();
+  await context.setOffline(false);await waitStatus(reconnected);assert.ok(await read.isEnabled());await cleared();await flush();assert.equal(requests.length,before);
+  await read.click();await waitStatus(ready);assert.equal(requests.length,before+1);
+  await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent("pagehide",{persisted:true})));await cleared();assert.ok(await read.isDisabled());
+  await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent("pageshow",{persisted:true})));await waitStatus(reconnected);await cleared();assert.ok(await read.isEnabled());await flush();assert.equal(requests.length,before+1);
   await read.click();await waitStatus(ready);await context.clearCookies();await read.click();await waitStatus(failure);assert.ok(await result.isHidden());assert.equal(await page.locator("tbody tr").count(),0);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
   console.log("PASS: actual status browser explicit read, exact integer, provider filter, distinct totals, keyboard, 200% responsive, held invalidation and access loss.");
  }finally{await browser.close()}

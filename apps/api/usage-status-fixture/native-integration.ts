@@ -55,13 +55,16 @@ test('native usage status: exact scoped realized, held and unknown groups, curre
     assert.ok(results.every(result=>result.status==='fulfilled'),'Status host cleanup failed');
   });
   let admitted=true,generation='native-status';
-  async function compose(suffix:Source,primary=false,token:Source=suffix){
+  async function compose(suffix:Source,primary=false,token:Source=suffix,onObserve:()=>void=()=>{}){
     const host=await startUsageStatus({usage:{url:required('USAGE_URL_'+suffix),token:required('USAGE_TOKEN_'+token)},
-      authority:()=>({generation:primary?generation:'native-status',canReadUsage:!primary||admitted})});
+      authority:()=>{onObserve();return {generation:primary?generation:'native-status',canReadUsage:!primary||admitted};}});
     hosts.add(host);
     return host;
   }
-  const one=await compose('A',true),other=await compose('B'),sibling=await compose('C');
+  let closeSibling:(()=>void)|undefined,siblingObservations=0;
+  const one=await compose('A',true),other=await compose('B'),sibling=await compose('C',false,'C',()=>{
+    if(closeSibling&&++siblingObservations===2)closeSibling();
+  });
   const upstreamDenied=await compose('DENIED'),wrongUpstream=await compose('A',false,'B');
   async function request(host:Host,urlPath:string,cookie=host.session,success=true){
     const response=await fetch(host.url+urlPath,{headers:{cookie:'fixture_session='+cookie},redirect:'error',signal:AbortSignal.timeout(15_000)});
@@ -107,4 +110,15 @@ test('native usage status: exact scoped realized, held and unknown groups, curre
   if(process.env.FIXTURE_BROWSER==='1')await browser(replacement);
   await verify(replacement,true);
   await verify(other,false);await verify(sibling,true);
+  const oldSiblingSession=sibling.session;
+  closeSibling=()=>{void sibling.close();};
+  await assert.rejects(request(sibling,path),{name:'TypeError'});
+  assert.equal(siblingObservations,2);
+  await sibling.close();closeSibling=undefined;
+  await assert.rejects(request(sibling,path),{name:'TypeError'});
+  await verify(replacement,true);await verify(other,false);
+  const freshSibling=await compose('C');
+  assert.notEqual(freshSibling.session,oldSiblingSession);
+  await request(freshSibling,path,oldSiblingSession,false);
+  await verify(freshSibling,true);await verify(replacement,true);await verify(other,false);
 });
