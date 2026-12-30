@@ -17,7 +17,7 @@
 <form id="range">
 <label for="start">Start date (UTC, inclusive)<input id="start" name="start" type="date" required value="2027-01-25"></label>
 <label for="end">End date (UTC, exclusive)<input id="end" name="end" type="date" required value="2027-02-03"></label>
-<button type="submit" class="primary">View usage</button>
+<button type="submit" class="primary" disabled>View usage</button>
 </form>
 <p class="context">Select up to 93 days. This range applies only to usage; funding is the current snapshot.</p>
 <section id="results" aria-label="Report results" hidden>
@@ -35,9 +35,11 @@
 <section id="history-panel" aria-labelledby="history-heading" hidden>
 <h2 id="history-heading">Occurrence history</h2>
 <p>Bounded recent history for the selected routine only. Usage dates do not filter this view. No costs or outcome assumptions are derived from these statuses.</p>
-<button class="primary" type="button" id="read-history">View history</button>
+<button class="primary" type="button" id="read-history" disabled>View history</button>
 <section id="history-results" aria-label="History results" hidden>
-<div id="history-rows"></div><p id="history-note"></p>
+<label for="history-filter">Filter loaded recent occurrences by status</label>
+<select id="history-filter" disabled><option value="all">All statuses</option><option value="unavailable">Unavailable</option><option value="leased">Leased</option><option value="review">Needs review</option><option value="queued">Queued</option><option value="settled">Settled</option><option value="reconciling">Reconciling</option></select>
+<div id="history-rows"></div><p id="history-note" aria-live="polite"></p>
 </section>
 </section>
 <p id="status" role="status" aria-live="polite" aria-atomic="true">Select a date range and view usage.</p>

@@ -12,7 +12,7 @@ h3{font-size:1rem;margin:1.25rem 0 .25rem;font-weight:650}
 p{margin:.5rem 0;color:var(--secondary)}
 .lead{max-inline-size:65ch}
 .views{display:flex;flex-wrap:wrap;gap:.5rem;margin-block:1.25rem}
-button,input{font:inherit;min-block-size:44px;border:1px solid var(--boundary);border-radius:.5rem;padding:.5rem .75rem;max-inline-size:100%;background:var(--surface);color:var(--ink)}
+button,input,select{font:inherit;min-block-size:44px;border:1px solid var(--boundary);border-radius:.5rem;padding:.5rem .75rem;max-inline-size:100%;background:var(--surface);color:var(--ink)}
 button{cursor:pointer;text-align:start;font-weight:600}
 button[aria-pressed=true]{background:var(--wash);border-color:var(--action);color:var(--action)}
 button.primary{background:var(--action);color:var(--on-action);border-color:var(--action)}
@@ -32,3 +32,7 @@ tbody th{font-weight:600}
 [hidden]{display:none!important}
 @media(max-width:480px){.views{display:grid}form{display:grid;grid-template-columns:minmax(0,1fr)}.primary{width:100%}}
 @media(forced-colors:active){button[aria-pressed=true]{border:2px solid SelectedItem}}
+
+#history-results label{display:block;margin-block:.75rem .25rem;font-weight:600}
+#history-filter{max-inline-size:100%;inline-size:min(100%,24rem)}
+button:disabled,button.primary:disabled{cursor:not-allowed;background:var(--surface);color:var(--secondary);border-color:var(--boundary)}

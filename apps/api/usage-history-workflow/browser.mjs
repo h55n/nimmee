@@ -61,6 +61,55 @@ try{
     release();await finished;await noUsage();assert.equal(await status.textContent(),"Occurrence history loaded.");
     assert.ok(await historyTable.getByRole("row",{name:expectedDue+" "+expectedStatus,exact:true}).isVisible());
   }finally{clearTimeout(timer);release();await page.unroute("**/fixture/usage?*",held)}
+  const filter=page.getByLabel("Filter loaded recent occurrences by status");
+  const offlineMessage="Offline. Reconnect, then view current evidence again.",reconnectMessage="Connection restored. View current evidence again.";
+  const settlePage=()=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  const initialHistoryCount=requests.length;
+  const expectedCode=({Unavailable:"unavailable",Leased:"leased","Needs review":"review",Queued:"queued",Settled:"settled",Reconciling:"reconciling"})[expectedStatus];
+  await filter.selectOption(expectedCode);assert.ok(await historyTable.getByRole("row",{name:expectedDue+" "+expectedStatus,exact:true}).isVisible());assert.equal(requests.length,initialHistoryCount);
+  await filter.selectOption("all");assert.equal(requests.length,initialHistoryCount);
+  const sample=async route=>{
+    const original=await route.fetch({timeout:14000});assert.equal(original.status(),200);await original.body();
+    const rows=Array.from({length:20},(_,i)=>({due:"2027-02-01T00:00:00."+String(20-i).padStart(6,"0")+"Z",status:i%2?"queued":"settled"}));
+    await route.fulfill({status:200,contentType:"application/json; charset=utf-8",body:JSON.stringify({rows,more:true})});
+  };
+  await page.route("**/fixture/history",sample);
+  try{
+    await viewHistory.click();await waitStatus("Occurrence history loaded.");assert.equal(await historyTable.locator("tbody tr").count(),20);
+    const beforeFilter=requests.length;await filter.selectOption("queued");assert.equal(await historyTable.locator("tbody tr").count(),10);assert.ok((await page.locator("#history-note").textContent()).includes("Showing 10 of 20 loaded occurrences. Additional occurrences exist."));
+    await filter.selectOption("unavailable");assert.equal(await historyTable.count(),0);assert.ok((await page.locator("#history-rows").textContent()).includes("No matching status in the loaded recent history."));assert.ok((await page.locator("#history-note").textContent()).includes("Additional occurrences exist."));
+    await filter.selectOption("all");assert.equal(await historyTable.locator("tbody tr").count(),20);assert.equal(requests.length,beforeFilter);
+  }finally{await page.unroute("**/fixture/history",sample)}
+  await filter.focus();const offlineAt=requests.length;
+  await context.setOffline(true);await waitStatus(offlineMessage);await noUsage();await noHistory();
+  assert.ok(await viewHistory.isDisabled());assert.ok(await page.locator("#range button[type=submit]").isDisabled());assert.ok(await historyView.evaluate(e=>e===document.activeElement));
+  await viewHistory.evaluate(e=>e.dispatchEvent(new MouseEvent("click",{bubbles:true})));await settlePage();assert.equal(requests.length,offlineAt);
+  await usageView.click();await waitStatus(offlineMessage);await start.focus();
+  await page.locator("#range").evaluate(e=>e.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true})));await settlePage();assert.equal(requests.length,offlineAt);
+  await context.setOffline(false);await waitStatus(reconnectMessage);await noUsage();await noHistory();assert.ok(await view.isEnabled());assert.ok(await start.evaluate(e=>e===document.activeElement));await settlePage();assert.equal(requests.length,offlineAt);
+  for(const kind of ["usage","history"]){
+    const isUsage=kind==="usage",nav=isUsage?usageView:historyView,read=isUsage?view:viewHistory;
+    await nav.click();const pattern=isUsage?"**/fixture/usage?*":"**/fixture/history";
+    let arrive,unhold,done,timer2;const arrived=new Promise(r=>{arrive=r}),holdAgain=new Promise(r=>{unhold=r}),doneAgain=new Promise(r=>{done=r});
+    const delayed=async route=>{try{const original=await route.fetch({timeout:14000});assert.equal(original.status(),200);await original.body();arrive();await holdAgain;try{await route.fulfill({response:original})}catch{}}catch(err){arrive(err)}finally{done()}};
+    await page.route(pattern,delayed);
+    try{
+      await read.focus();await read.click();const result=await Promise.race([arrived,new Promise((_,reject)=>{timer2=setTimeout(()=>reject(Error("Held response missing")),15000)})]);if(result instanceof Error)throw result;
+      const heldAt=requests.length;await context.setOffline(true);await waitStatus(offlineMessage);assert.ok(await read.isDisabled());assert.ok(await nav.evaluate(e=>e===document.activeElement));
+      await context.setOffline(false);await waitStatus(reconnectMessage);unhold();await doneAgain;await settlePage();await noUsage();await noHistory();assert.equal(await status.textContent(),reconnectMessage);assert.equal(requests.length,heldAt);
+    }finally{clearTimeout(timer2);unhold();await page.unroute(pattern,delayed)}
+    await read.click();await waitStatus(isUsage?"Usage report loaded.":"Occurrence history loaded.");
+    const region=isUsage?page.getByRole("region",{name:"Realized usage (USD)",exact:true}):page.getByRole("region",{name:"Recent occurrences (UTC)",exact:true});await region.focus();
+    const lifeAt=requests.length;await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent("pagehide",{persisted:true})));assert.ok(await read.isDisabled());assert.ok(await nav.evaluate(e=>e===document.activeElement));await noUsage();await noHistory();
+    await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent("pageshow",{persisted:true})));await waitStatus(reconnectMessage);assert.ok(await read.isEnabled());await settlePage();assert.equal(requests.length,lifeAt);await read.click();await waitStatus(isUsage?"Usage report loaded.":"Occurrence history loaded.");
+  }
+  await usageView.click();await view.click();await waitStatus("Usage report loaded.");
+  await end.evaluate(e=>{e.value="2027-02-04";e.dispatchEvent(new Event("change",{bubbles:true}))});await waitStatus("Date range changed. View usage again.");await noUsage();await end.fill("2027-02-03");
+  const badWindow=async route=>{const original=await route.fetch({timeout:14000});assert.equal(original.status(),200);const data=await original.json();const week=data.allowances.find(r=>r.kind==="week");week.starts="2027-02-01 00:00:00.000001+00";week.ends="2027-02-08 00:00:00.000001+00";await route.fulfill({status:200,contentType:"application/json; charset=utf-8",body:JSON.stringify(data)})};
+  await page.route("**/fixture/usage?*",badWindow);try{await view.click();await waitStatus("Usage report unavailable. Check current access or connection and view again.");await noUsage()}finally{await page.unroute("**/fixture/usage?*",badWindow)}
+  await historyView.click();await viewHistory.click();await waitStatus("Occurrence history loaded.");
+  for(const colorScheme of ["light","dark"])for(const width of [320,390,1440]){await page.emulateMedia({colorScheme});await page.setViewportSize({width,height:844});await page.locator("html").evaluate(e=>e.style.fontSize="32px");assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await filter.focus();assert.ok(await filter.evaluate(e=>e===document.activeElement))}
+  await page.locator("html").evaluate(e=>e.style.removeProperty("font-size"));await page.setViewportSize({width:390,height:844});
   const invalidHistory=[
     d=>JSON.stringify({...d,private:"unexpected"}),
     ()=>'{"rows":[],"more":false,"more":false}',
@@ -86,5 +135,5 @@ try{
   assert.ok(requests.every(r=>r.method==="GET"&&(r.path==="/fixture/history"&&r.query===""||r.path==="/fixture/usage"&&/^\?start=\d{4}-\d{2}-\d{2}&end=\d{4}-\d{2}-\d{2}$/.test(r.query))));
   await context.clearCookies();await viewHistory.click();await waitStatus("Occurrence history unavailable. Check current access or connection and view again.");await noHistory();await noUsage();
   assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
-  console.log("PASS: actual facade browser read-only evidence, explicit views, exact usage and history, keyboard/200% responsive, stale response, malformed data and access loss.");
+  console.log("PASS: actual facade browser read-only evidence, explicit views, exact usage and history, keyboard/200% responsive, local bounded filter, actual offline/reconnect, focus, held stale response, synthetic page lifecycle, malformed data and access loss.");
 }finally{await browser.close()}
