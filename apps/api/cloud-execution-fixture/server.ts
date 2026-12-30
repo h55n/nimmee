@@ -85,7 +85,7 @@ export async function startCloudExecutionFixture(input:FixtureOptions) {
   let closing:Promise<void>|undefined;
   const cursors=new Map<string,{anchor:string;limit:number;expires:number}>();
   const authorize=(op:Operation)=>{
-    if(!opened||(op!=='history'&&!guard))throw deny();
+    if(!opened||!guard)throw deny();
     const t=now();
     if(!opened)throw deny();
     const g=grant(),expires=g?.expiresAtMs;
@@ -111,7 +111,7 @@ export async function startCloudExecutionFixture(input:FixtureOptions) {
   type Check=ReturnType<typeof requestAuthority>;
   const transaction=async(current:Check,op:Operation,expression:string)=>{
     current();
-    const result=await query(`BEGIN ISOLATION LEVEL SERIALIZABLE${op==='history'?' READ ONLY':''}; SET LOCAL statement_timeout='4s'; ${op==='history'?'':guard} SET LOCAL ROLE ${roles[op]}; SET LOCAL nimmee.workspace_id=${q(scope.workspace)}; SET LOCAL nimmee.owner_id=${q(scope.owner)}; SELECT ${expression}; COMMIT;`);
+    const result=await query(`BEGIN ISOLATION LEVEL SERIALIZABLE${op==='history'?' READ ONLY':''}; SET LOCAL statement_timeout='4s'; ${guard} SET LOCAL ROLE ${roles[op]}; SET LOCAL nimmee.workspace_id=${q(scope.workspace)}; SET LOCAL nimmee.owner_id=${q(scope.owner)}; SELECT ${expression}; COMMIT;`);
     current();return result;
   };
   async function command(current:Check,op:'admit'|'reconcile',run:string,generation?:number):Promise<CloudAttempt> {

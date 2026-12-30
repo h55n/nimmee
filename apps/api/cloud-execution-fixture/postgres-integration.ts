@@ -105,6 +105,7 @@ test('actual private loopback service: due, leases, lost committed response, hel
   assert.deepEqual(data(B),foreignInitial);
   const unenrolled=await start({...opts,enrollment:undefined});
   await post(unenrolled,'wake',{},403);
+  await page(unenrolled,null,1,403);
   assert.deepEqual(data(A),initial);
   await unenrolled.close();hosts.delete(unenrolled);
   const firstWake=await post(host,'wake',{});assert.deepEqual(Object.keys(firstWake),['run']);assert.ok(isRun(firstWake.run));const run=firstWake.run;
@@ -283,6 +284,13 @@ test('actual private loopback service: due, leases, lost committed response, hel
   schedule={...schedule,slotMs:base+60000,followingMs:null,hold:'fixture-hold-a-second'};const second=(await post(host,'wake',{})).run;assert.ok(isRun(second));assert.notEqual(second,run);
   const newer=await page(host,null,1);assert.deepEqual(newer.rows,[{run:second,status:'queued',due:'2027-02-01T00:01:00.000000Z'}]);assert.equal(typeof newer.next,'string');assert.notEqual(newer.next,second);
   const cursor=newer.next;assert.deepEqual(await page(host,cursor,1),{rows:[row('settled')],next:null});
+  query(`UPDATE fixture_access.device SET revision=4 WHERE workspace='${A}' AND subject='${ownerA}' AND device=1`);
+  await page(host,cursor,1,403);
+  await page(host,null,1,403);
+  await host.close();hosts.delete(host);
+  opts.enrollment={device:1,memberRevision:3,deviceRevision:4};
+  host=await start(opts);
+  assert.deepEqual((await page(host,null,1)).rows,newer.rows);
   const otherRun=(await post(other,'wake',{})).run,siblingRun=(await post(sibling,'wake',{})).run;assert.ok(isRun(otherRun)&&isRun(siblingRun));
   await page(other,cursor,1,409);await page(sibling,cursor,1,409);assert.equal((await page(other)).rows[0].run,otherRun);assert.equal((await page(sibling)).rows[0].run,siblingRun);
   await post(host,'claim',{},409);assert.equal(query(`SELECT generation FROM cloud_queue.occurrence WHERE run_id='${siblingRun}'`),'0');
@@ -359,11 +367,33 @@ test('actual private loopback service: due, leases, lost committed response, hel
   await assert.rejects(recoverPending(readOnly));
   assert.deepEqual(data(B),{...reserved,receipts:1});
   await recovered.close();hosts.delete(recovered);
-  const afterRestart=await start(paidOptions);
+  const subject=`workspace='${B}' AND subject='${ownerB}'`;
+  async function checkDenied(enrollment:typeof paidOptions.enrollment){
+    const stale=await start({...paidOptions,enrollment});
+    await page(stale,null,1,403);
+    await assert.rejects(recoverPending(stale));
+    assert.deepEqual(data(B),{...reserved,receipts:1});
+    assert.deepEqual(data(A),beforeRevoke);
+    assert.equal(arrivals,2);
+    await stale.close();hosts.delete(stale);
+  }
+  query(`UPDATE fixture_access.member SET enabled=false,revision=2 WHERE ${subject}`);
+  await checkDenied({...paidOptions.enrollment,memberRevision:2});
+  query(`UPDATE fixture_access.member SET enabled=true,revision=3 WHERE ${subject}`);
+  await checkDenied(paidOptions.enrollment);
+  const renewedMember={device:1,memberRevision:3,deviceRevision:1};
+  query(`UPDATE fixture_access.device SET active=false,revision=2 WHERE ${subject} AND device=1`);
+  await checkDenied({...renewedMember,deviceRevision:2});
+  query(`UPDATE fixture_access.device SET active=true,revision=3 WHERE ${subject} AND device=1`);
+  await checkDenied(renewedMember);
+  const refreshedOptions={...paidOptions,enrollment:{...renewedMember,deviceRevision:3}};
+  const afterRestart=await start(refreshedOptions);
   assert.deepEqual(await recoverPending(afterRestart),{settled:1,replayed:0,pending:0,more:false});
   assert.deepEqual(await recoverPending(afterRestart),{settled:0,replayed:0,pending:0,more:false});
   assert.equal(arrivals,2);
-  assert.deepEqual(await post(other,'reconcile',{run:otherRun}),{state:'settled',replay:true});
+  const replayHost=await start(refreshedOptions);
+  assert.deepEqual(await post(replayHost,'reconcile',{run:otherRun}),{state:'settled',replay:true});
+  assert.equal(arrivals,2);
   assert.deepEqual(data(B),{...reserved,unknown:0,receipts:1,settlements:1,weekHeld:0,monthHeld:0,weekUsed:5,monthUsed:5,prepaid:7,prepaidHeld:0});
   assert.equal(query(`SELECT prepaid_used,prepaid_held FROM nimmee_billing.allowance WHERE workspace_id='${B}' AND kind='month'`),'3|0');
   assert.deepEqual(data(A),beforeRevoke);
