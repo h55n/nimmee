@@ -10,11 +10,15 @@
     "apps/*"
   ],
   "scripts": {
-    "test": "node scripts/source-check.mjs && tsc --noEmit && node --test scripts/source-check.test.mjs \"packages/core/test/*.test.ts\" && node scripts/catalog.mjs",
-    "demo": "node apps/local/demo.ts"
+    "test": "node scripts/source-check.mjs && tsc --noEmit && node --test scripts/source-check.test.mjs \"packages/core/test/*.test.ts\" && node scripts/catalog.mjs && npm run test:oidc",
+    "demo": "node apps/local/demo.ts",
+    "test:oidc": "node --test \"apps/api/managed-oidc/*.test.ts\""
   },
   "devDependencies": {
     "@types/node": "24",
     "typescript": "~5.9.3"
+  },
+  "dependencies": {
+    "openid-client": "6.9.1"
   }
 }
