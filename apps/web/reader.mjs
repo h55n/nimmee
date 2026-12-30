@@ -1,4 +1,4 @@
-import {createReader, indexMessages, pageSize, createExcerptSelection, maxExcerptRecords, maxExcerptBytes} from "./reader-model.mjs";
+import {createReader, indexMessages, pageSize, createExcerptSelection, maxExcerptRecords, maxExcerptBytes, highlightResult} from "./reader-model.mjs";
 
 const byId = id => document.getElementById(id);
 const file = byId("file"), choose = byId("choose"), close = byId("close");
@@ -17,6 +17,21 @@ function node(tag, text, className) {
   const element = document.createElement(tag);
   if (text !== undefined) element.textContent = text;
   if (className) element.className = className;
+  return element;
+}
+const maxHighlightWork = 98304;
+let remainingHighlightWork = maxHighlightWork, partialHighlight = false;
+function marked(element, value, needle) {
+  let offset = 0;
+  const result = highlightResult(value,needle,remainingHighlightWork);
+  remainingHighlightWork -= result.work;
+  partialHighlight ||= result.partial;
+  for (const [start,end] of result.ranges) {
+    if (start > offset) element.append(document.createTextNode(value.slice(offset,start)));
+    element.append(node("mark",value.slice(start,end)));
+    offset = end;
+  }
+  if (offset < value.length) element.append(document.createTextNode(value.slice(offset)));
   return element;
 }
 function button(id, label, style = "outline") {
@@ -113,11 +128,12 @@ function messageRow(index, filtered, selected) {
   const byline = node("div", undefined, "byline");
   byline.id = "reader-byline-" + epoch + "-" + (index+1);
   const author = node("strong");
-  author.append(node("bdi", item.author));
+  const matching = matches.includes(index);
+  author.append(marked(node("bdi"),item.author,matching ? authorFilter.value.trim() || query.value : ""));
   const at = node("time", item.at.slice(0, 10) + " · " + item.at.slice(11, 19) + " UTC");
   at.dateTime = item.at;
   byline.append(author, node("span", item.role === "member" ? "Member" : "Assistant"), at);
-  row.append(byline, node("div", item.text, "message"));
+  row.append(byline, marked(node("div",undefined,"message"),item.text,matching ? query.value : ""));
   if (item.attachments?.length) {
     const details = node("details");
     details.append(node("summary", "Attachment metadata (" + item.attachments.length + ")"));
@@ -186,6 +202,8 @@ function render() {
   const count = total === 1 ? "1" : (start + 1) + "–" + end + " of " + total;
   results.textContent = total ? (context ? "Conversation · " : "") + count +
     (filtered ? " matching" : "") + (total === 1 ? " message" : " messages") : messages.length ? "No matches. Try a different filter." : "This transcript is empty.";
+  remainingHighlightWork = maxHighlightWork;
+  partialHighlight = false;
   const fragment = document.createDocumentFragment();
   const stats = excerpt.summary(visibleIndices(),matches);
   const selected = new Set(stats?.indices ?? []);
@@ -195,6 +213,7 @@ function render() {
     fragment.append(row);
   }
   list.replaceChildren(fragment);
+  if (partialHighlight) results.textContent += " · Some matches are not highlighted; filters are unchanged.";
   byId("prev").disabled = page === 0;
   byId("next").disabled = end >= total;
   byId("page").textContent = total ? (page + 1) + " / " + Math.ceil(total / pageSize) : "";

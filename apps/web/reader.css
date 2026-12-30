@@ -67,3 +67,6 @@ li .button + .excerpt-choice,li .excerpt-choice + .button {margin-inline-start:.
 .download-status {font-size:.875rem;overflow-wrap:anywhere;min-inline-size:0}
 .download-status:empty {display:none}
 @media(max-width:32rem){.selection-controls button,.review-header button,.review-actions button{flex:1 1 8rem}.review-header h2{width:100%}.review-actions .download-status{width:100%}}
+
+#messages mark {color:#211600;background:#ffdc7d;text-decoration:underline;text-decoration-thickness:.08em;text-underline-offset:.12em}
+@media (forced-colors:active) {#messages mark {color:HighlightText;background:Highlight;forced-color-adjust:none}}
