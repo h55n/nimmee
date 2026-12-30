@@ -86,7 +86,36 @@ def check_delegation_locks(cli, env, query):
             ROLLBACK;""")
 
 
-def check():
+def wait_for_server(server, query):
+    for _ in range(70):
+        if server.poll() is not None:
+            raise RuntimeError('Disposable PostgreSQL failed to start.')
+        try:
+            if query('SELECT 1') == '1':
+                break
+        except AssertionError:
+            pass
+        time.sleep(.04)
+    else:
+        raise RuntimeError('Disposable PostgreSQL startup timed out.')
+    assert query('SHOW listen_addresses') == ''
+    assert query('SHOW unix_socket_permissions') == '0700'
+
+
+def durable_rows(query):
+    tables = query("""
+        SELECT format('%I.%I', schemaname, tablename)
+        FROM pg_tables
+        WHERE schemaname IN ('fixture_access', 'cloud_queue', 'nimmee_billing')
+        ORDER BY schemaname COLLATE "C", tablename COLLATE "C"
+    """).splitlines()
+    return {
+        table: query(f'SELECT row_to_json(r)::text FROM {table} AS r ORDER BY (row_to_json(r)::text) COLLATE "C"')
+        for table in tables
+    }
+
+
+def check(restart=False):
     variant = os.environ.get('NIMMEE_HOLD_VARIANT', 'baseline')
     if variant not in ('baseline', 'guarded'):
         raise ValueError('Unknown hold variant')
@@ -120,19 +149,7 @@ def check():
                 assert p.returncode == 0
                 return p.stdout.strip()
             try:
-                for _ in range(70):
-                    if server.poll() is not None:
-                        raise RuntimeError('Disposable PostgreSQL failed to start.')
-                    try:
-                        if query('SELECT 1') == '1':
-                            break
-                    except AssertionError:
-                        pass
-                    time.sleep(.04)
-                else:
-                    raise RuntimeError('Disposable PostgreSQL startup timed out.')
-                assert query('SHOW listen_addresses') == ''
-                assert query('SHOW unix_socket_permissions') == '0700'
+                wait_for_server(server, query)
                 print('PostgreSQL', query('SHOW server_version'), 'private AF_UNIX socket; TCP disabled', flush=True)
                 for path in (BILLING / '001_usage.sql', BILLING / '002_scheduler.sql', HERE.parent / 'cloud-occurrences' / 'queue.sql',
                              BILLING / '003_delivery.sql', BILLING / '004_history.sql'):
@@ -193,9 +210,29 @@ def check():
                       ('{A}','{OWNER_A}',2,1,true),('{B}','{OWNER_B}',1,1,true),('{A}','{OWNER_C}',1,1,true);""")
                 subprocess.run(cli + ['-f', str(HERE / 'authority.sql')], env=env, check=True, timeout=12)
                 subprocess.run(cli + ['-f', str(HERE / 'delegation.sql')], env=env, check=True, timeout=12)
-                subprocess.run([node, '--test', '--test-concurrency=1', str(HERE / 'postgres-integration.ts')], cwd=root,
-                               env={**env, 'NIMMEE_HOLD_VARIANT': variant, 'NIMMEE_DISPOSABLE': 'cloud-execution-fixture', 'PG_BINDIR': str(BIN)}, check=True, timeout=160)
-                check_delegation_locks(cli, env, query)
+                test_env = {**env, 'NIMMEE_HOLD_VARIANT': variant, 'NIMMEE_DISPOSABLE': 'cloud-execution-fixture',
+                            'PG_BINDIR': str(BIN)}
+                if restart:
+                    test_env['NIMMEE_PENDING_RESTART'] = '1'
+                test_cmd = [node, '--test', '--test-concurrency=1']
+                subprocess.run(test_cmd + [str(HERE / 'postgres-integration.ts')], cwd=root, env=test_env,
+                               check=True, timeout=160)
+                if restart:
+                    before = durable_rows(query)
+                    server.send_signal(signal.SIGTERM)
+                    if server.wait(timeout=12) != 0:
+                        raise RuntimeError('Disposable PostgreSQL did not shut down cleanly.')
+                    server = subprocess.Popen(cmd, env=env, stderr=log, stdout=log)
+                    wait_for_server(server, query)
+                    after = durable_rows(query)
+                    assert before.keys() == after.keys(), 'Durable PostgreSQL table inventory changed across restart.'
+                    for table in before:
+                        assert before[table] == after[table], f'Durable rows changed across restart in {table}.'
+                    print('Durable authority, queue, and billing rows matched across PostgreSQL restart', flush=True)
+                    subprocess.run(test_cmd + [str(HERE / 'restart-integration.ts')], cwd=root, env=test_env,
+                                   check=True, timeout=160)
+                else:
+                    check_delegation_locks(cli, env, query)
             finally:
                 if server.poll() is None:
                     server.send_signal(signal.SIGINT)
@@ -208,3 +245,4 @@ def check():
 
 if __name__ == '__main__':
     check()
+    check(restart=True)
