@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Review MCP configuration · Nimmee fixture</title>
+  <link rel="stylesheet" href="/preview.css">
+  <script type="module" src="/panel.mjs"></script>
+</head>
+<body>
+  <main>
+    <p class="eyebrow">Nimmee / Integration lab</p>
+    <h1>Review MCP configuration</h1>
+    <p id="boundary">Synthetic fixture only. Use example text, not real configuration or credentials. Nothing is installed, connected or saved.</p>
+    <button id="open" type="button" hidden>Open review panel</button>
+    <section id="editor" aria-labelledby="editor-heading" hidden>
+      <h2 id="editor-heading">Configuration to review</h2>
+      <label for="example">Input example</label>
+      <div class="group">
+        <select id="example">
+          <option value="custom">Synthetic text</option>
+          <option value="url">Endpoint URL</option>
+          <option value="stdio">Executable and arguments</option>
+          <option value="json">JSON configuration</option>
+        </select>
+        <button id="load" type="button" disabled>Load example</button>
+      </div>
+      <label for="config">Synthetic configuration</label>
+      <textarea id="config" rows="6" maxlength="65536" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="boundary"></textarea>
+      <div class="group">
+        <button id="review" type="button" class="primary">Review configuration</button>
+        <button id="close" type="button">Close panel</button>
+      </div>
+    </section>
+    <p id="status" role="status">Review panel unavailable.</p>
+    <section id="result" aria-labelledby="result-heading" hidden>
+      <h2 id="result-heading" tabindex="-1">Review result</h2>
+      <p id="counts"></p>
+      <ul id="diagnostics" aria-label="Review guidance"></ul>
+    </section>
+  </main>
+</body>
+</html>
