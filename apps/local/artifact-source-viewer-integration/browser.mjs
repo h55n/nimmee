@@ -21,31 +21,32 @@ try{
   const left=until=>Math.max(1,Math.ceil(until-performance.now()));
   const holds=[],failedRequests=new Map();
   const onFailed=request=>{if(request.url()===endpoint)failedRequests.set(request,request.failure()?.errorText??'unknown request failure');};page.on('requestfailed',onFailed);
+  const phase=(slot,name)=>process.stdout.write(JSON.stringify({browser:browser.version(),slot:slot.label,phase:name,remainingMs:left(slot.deadline),terminal:slot.terminal})+'\n');
   function queue(label,type){
     const gate=host.armNextSourceResponse(),deadline=performance.now()+5000;
     const request=page.waitForRequest(r=>r.url()===endpoint&&r.method()==='GET',{timeout:left(deadline)}).then(value=>({value}),error=>({error}));
     const slot={label,type,gate,deadline,requestPromise:request,request:null,bodyBytes:0,released:false,terminal:null};
-    gate.finished.then(value=>{slot.terminal=value;});holds.push(slot);return slot;
+    gate.finished.then(value=>{slot.terminal=value;});holds.push(slot);phase(slot,'armed');return slot;
   }
   function noFailure(slot){assert.equal(failedRequests.get(slot.request),undefined,'Real HTTP request failed: '+slot.label);}
   async function ready(slot,until=slot.deadline){
-    const request=await within(slot.label+' actual request',slot.requestPromise,until);if(request.error)throw request.error;slot.request=request.value;
+    const request=await within(slot.label+' actual request',slot.requestPromise,until);if(request.error)throw request.error;slot.request=request.value;phase(slot,'requested');
     const entered=await within(slot.label+' actual prepared native response',slot.gate.entered,until);assert.equal(entered.status,200);assert.equal(typeof entered.body,'string');
     const body=JSON.parse(entered.body);slot.bodyBytes=Buffer.byteLength(entered.body);
     assert.equal(body.kind,'inert-text-source');assert.equal(body.contentType,slot.type);assert.ok(body.text.includes(slot.type==='text/plain'?'window.syntheticSourceRan':'<script>synthetic()</script>'));
-    assert.equal(slot.terminal,null);noFailure(slot);
+    assert.equal(slot.terminal,null);phase(slot,'prepared');noFailure(slot);
   }
   async function hold(button,label,type){const slot=queue(label,type);await within(label+' click',button.click({timeout:left(slot.deadline)}),slot.deadline);await ready(slot);return slot;}
   async function deliver(slot){
     const response=page.waitForResponse(r=>r.request()===slot.request&&r.status()===200,{timeout:left(slot.deadline)}).then(value=>({value}),error=>({error}));
-    slot.released=true;slot.gate.release();assert.equal(await within(slot.label+' actual server response finish',slot.gate.finished,slot.deadline),'sent');
+    phase(slot,'release');slot.released=true;slot.gate.release();assert.equal(await within(slot.label+' actual server response finish',slot.gate.finished,slot.deadline),'sent');
     const received=await within(slot.label+' browser response status',response,slot.deadline);if(received.error)throw received.error;
-    assert.equal(received.value.status(),200);assert.equal(await within(slot.label+' exact response length',received.value.headerValue('content-length'),slot.deadline),String(slot.bodyBytes));noFailure(slot);
+    phase(slot,'headers');assert.equal(received.value.status(),200);assert.equal(await within(slot.label+' exact response length',received.value.headerValue('content-length'),slot.deadline),String(slot.bodyBytes));noFailure(slot);
   }
   function stillHeld(slot){assert.equal(slot.released,false);assert.equal(slot.terminal,null);noFailure(slot);}
   async function capCleared(id,...slots){const until=Math.min(...slots.map(s=>s.deadline));await within('application pending cap cleared',page.waitForFunction(id=>document.getElementById(id)?.disabled===false,id,{timeout:left(until)}),until);assert.ok(performance.now()<until);for(const slot of slots)noFailure(slot);}
   const state=()=>page.evaluate(()=>({status:document.getElementById('status').textContent,type:document.getElementById('type').textContent,text:document.getElementById('source').textContent,hidden:document.getElementById('source').hidden}));
-  async function loaded(slot){await within(slot.label+' rendered source',status('Selected source loaded.'),slot.deadline);noFailure(slot);}
+  async function loaded(slot){await within(slot.label+' rendered source',status('Selected source loaded.'),slot.deadline);phase(slot,'rendered');noFailure(slot);}
   try{
     const a=await hold(refresh,'A old refresh','text/plain');assert.ok(!await source.isVisible());assert.equal(await source.textContent(),'');
     await within('close first pending',close.click(),a.deadline);assert.ok(!await panel.isVisible());assert.ok(await open.evaluate(node=>node===document.activeElement));
@@ -132,7 +133,7 @@ try{
       assert.equal(holds.length,8);assert.ok(holds.every(slot=>slot.terminal==='sent'));assert.equal(failedRequests.size,0);
       process.stdout.write('Actual G/H stale response: matched requestfinished, exact body, application parse and settled finally before next click; newer JSON unchanged.\n');
     }finally{await page.evaluate(()=>globalThis.__sourceWitness.restore());}
-  }finally{page.off('requestfailed',onFailed);}
+  }finally{for(const slot of holds)phase(slot,failedRequests.has(slot.request)?'failed':'end');page.off('requestfailed',onFailed);}
   fixture.setPreview(false);await refresh.click();await status('Source unavailable. Refresh to check access.');assert.ok(!await source.isVisible());assert.equal(await source.textContent(),'');fixture.setPreview(true);await refresh.click();await status('Selected source loaded.');fixture.select(fixture.ids.empty.id);await refresh.click();await status('Selected source loaded.');assert.equal(await page.locator('#empty').textContent(),'Empty source (0 UTF-8 bytes).');assert.ok(await page.locator('#empty').isVisible());assert.ok(!await source.isVisible());fixture.select(fixture.ids.reserved.id);await refresh.click();await status('Source unavailable. Refresh to check access.');assert.ok(!await source.isVisible());
   fixture.select(fixture.ids.text.id);await refresh.click();await status('Selected source loaded.');for(const width of [320,390,1440]){await page.setViewportSize({width,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));if(process.env.SCREENSHOT_DIR&&width!==320)await page.screenshot({path:join(process.env.SCREENSHOT_DIR,`source-${width}.png`),fullPage:true});}
   await page.route(endpoint,r=>r.fulfill({status:200,contentType:'application/json',body:JSON.stringify({kind:'inert-text-source',contentType:'text/plain',sourceByteLength:1,previewByteLength:1,truncated:false,text:'x',artifactId:'private-response-canary'})}));await refresh.click();await status('Source unavailable. Refresh to check access.');assert.equal(await source.textContent(),'');assert.ok(!(await page.locator('body').textContent()).includes('private-response-canary'));await page.unroute(endpoint);await refresh.click();await status('Selected source loaded.');

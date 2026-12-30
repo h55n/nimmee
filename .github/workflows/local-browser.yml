@@ -38,3 +38,29 @@ jobs:
           node apps/local/mcp-install-preview-integration/browser.mjs
           node apps/local/skill-pin-inspection-integration/browser.mjs
           node apps/local/artifact-source-viewer-integration/browser.mjs
+  pinned-source:
+    if: github.event.repository.visibility == 'public' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm ci --prefix tools/journal-browser --ignore-scripts --no-audit --no-fund
+      - name: Exercise pinned private browser driver
+        run: |
+          set -euo pipefail
+          export PLAYWRIGHT_MODULE="file://$PWD/tools/journal-browser/node_modules/playwright-core/index.mjs"
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/driver"
+          node tools/journal-browser/node_modules/playwright-core/cli.js install chromium --only-shell
+          export CHROMIUM_PATH="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name headless_shell -print -quit)"
+          test -x "$CHROMIUM_PATH"
+          "$CHROMIUM_PATH" --version
+          for attempt in 1 2 3; do
+            echo "Required source journey $attempt"
+            node apps/local/artifact-source-viewer-integration/browser.mjs
+          done
