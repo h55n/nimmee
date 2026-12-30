@@ -56,6 +56,7 @@ const isRun=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]
 test('actual private loopback service: due, leases, lost committed response, held unknown, independently verified receipt and scoped reconnect',async t=>{
   assert.equal(query('SHOW listen_addresses'),'');assert.equal(query('SHOW unix_socket_permissions'),'0700');
   let now=base-1,schedule=first('a');let grantPatch:Partial<Grant>={};let holdRefresh=false,advanceOnRead=0;
+  let reviseAllowance:(()=>void)|undefined;
   let advanceDuringRefresh=false;
   let pause:Promise<void>|undefined;
   let entered:(()=>void)|undefined;
@@ -64,6 +65,7 @@ test('actual private loopback service: due, leases, lost committed response, hel
     const observed=refresh(command,at);
     entered?.();
     await pause;
+    reviseAllowance?.();
     if(advanceDuringRefresh)now+=10000;
     if(drift){grantPatch=drift;drift=undefined;}
     return observed;
@@ -146,7 +148,26 @@ test('actual private loopback service: due, leases, lost committed response, hel
     assert.deepEqual(data(B),foreignInitial);
     assert.deepEqual((await page()).rows,[row('leased')]);
   }
-  assert.deepEqual(data(A),{...initial,occurrences:1,commands:1});holdRefresh=true;await post(host,'admit',offer,503);holdRefresh=false;assert.deepEqual(data(A),{...initial,occurrences:1,commands:1});host.loseNextAdmissionResponse();await assert.rejects(post(host,'admit',offer),error=>error instanceof TypeError);
+  assert.deepEqual(data(A),{...initial,occurrences:1,commands:1});holdRefresh=true;await post(host,'admit',offer,503);holdRefresh=false;assert.deepEqual(data(A),{...initial,occurrences:1,commands:1});
+  function limits(week:number,month:number){
+    const rows=query(`UPDATE nimmee_billing.allowance SET included_limit=CASE WHEN kind='week' THEN ${week} ELSE ${month} END
+      WHERE workspace_id='${A}' RETURNING kind;`);
+    assert.deepEqual(rows.split('\n').sort(),['month','week']);
+  }
+  for(const [week,month] of [[11,100],[100,11],[0,0]] as const){
+    let changes=0;
+    reviseAllowance=()=>{limits(week,month);changes++;};
+    await post(host,'admit',offer,409);
+    reviseAllowance=undefined;
+    assert.equal(changes,1);
+    assert.deepEqual(data(A),leased);
+    assert.deepEqual(data(B),foreignInitial);
+    assert.deepEqual((await page()).rows,[row('leased')]);
+    assert.equal(query(`SELECT string_agg(included_limit::text,',' ORDER BY kind) FROM nimmee_billing.allowance WHERE workspace_id='${A}'`),month+','+week);
+    limits(100,100);
+  }
+  limits(12,12);
+  host.loseNextAdmissionResponse();await assert.rejects(post(host,'admit',offer),error=>error instanceof TypeError);
   const held={...initial,occurrences:1,commands:1,accepted:1,holds:1,unknown:1,outbox:1,weekHeld:12,monthHeld:12};
   assert.deepEqual(data(A),held);assert.deepEqual(data(B),foreignInitial);assert.equal(query(`SELECT max_cost,state,account_id FROM nimmee_billing.usage_hold WHERE workspace_id='${A}'`),'12|unknown|account0');
   query(tx(A,`SELECT nimmee_billing.cancel_pending('${schedule.hold}')`),'cancel_unavailable');assert.deepEqual(data(A),held);
