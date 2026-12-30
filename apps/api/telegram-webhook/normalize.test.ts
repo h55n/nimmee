@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { normalizeTelegramWebhook } from './normalize.ts';
+import { normalizeTelegramWebhook, normalizeTelegramHistoryIngress } from './normalize.ts';
 
 const name = 'X-Telegram-Bot-Api-Secret-Token';
 const synthetic = 'fixture-only';
@@ -101,4 +101,24 @@ test('strict detached UTF8 bytes, lexical duplicate fields, bounds, Unicode and 
   let called = false;
   const bytes = body(update()); Object.defineProperty(bytes, 'byteLength', {get() {called = true; return 0;}});
   assert.deepEqual(parseRaw(bytes), expectedPrivate); assert.equal(called, false);
+});
+
+test('private history projection preserves exact original date while public observation stays unchanged', () => {
+  const headers = [[name, synthetic]];
+  const parse = (v: string) => normalizeTelegramHistoryIngress(scope, synthetic, headers, Buffer.from(v));
+  const original = JSON.stringify(update());
+  for (const [date, ms] of [['1', 1000], ['1700000000', 1700000000000], ['253402300799', 253402300799000]] as const) {
+    const raw = original.replace('"date":1700000000', '"date":' + date);
+    const projected = parse(raw);
+    assert.deepEqual(projected, {kind: 'normalized', event: {...expectedPrivate.event, sentAtMs: ms}});
+    const ordinary = parseRaw(raw);
+    assert.deepEqual(ordinary, expectedPrivate);
+    assert.ok(ordinary.kind === 'normalized' && !Object.hasOwn(ordinary.event, 'sentAtMs'));
+    assert.ok(projected.kind === 'normalized' && Object.isFrozen(projected.event));
+  }
+  for (const date of ['0', '-1', '1.0', '1e0', '"1"', '253402300800', '9007199254740993', '1,"date":2']) {
+    const raw = original.replace('"date":1700000000', '"date":' + date);
+    assert.notEqual(parse(raw).kind, 'normalized');
+    assert.notEqual(parseRaw(raw).kind, 'normalized');
+  }
 });
