@@ -1,26 +1,36 @@
 import assert from 'node:assert/strict';
 import {test,type TestContext} from 'node:test';
 import {createHash} from 'node:crypto';
-import {copyFileSync,constants,mkdtempSync} from 'node:fs';
+import {copyFileSync,constants,existsSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {authorityFixture,connect,scope} from '../fixture.ts';
+import {authorityFixture,scope} from '../fixture.ts';
+import {DraftCache} from '../cache.ts';
 
 function scenario(t:TestContext){
   const authority=authorityFixture();
   t.after(()=>{authority.raw.fill(0);});
-  const dir=mkdtempSync(join(tmpdir(),'nimmee-draft-stage-'));
-  let anchor=join(mkdtempSync(join(tmpdir(),'nimmee-draft-anchor-')),'receipt.sqlite');
+  const directories:string[]=[];
+  function fixtureDirectory(prefix:string){
+    const owned=mkdtempSync(join(tmpdir(),prefix));
+    t.after(()=>{
+      try{rmSync(owned,{recursive:true,force:true});}catch{throw Error('Fixture directory cleanup failed');}
+    });
+    directories.push(owned);
+    return owned;
+  }
+  const dir=fixtureDirectory('nimmee-draft-stage-');
+  let anchor=join(fixtureDirectory('nimmee-draft-anchor-'),'receipt.sqlite');
   const live=join(dir,'live.sqlite');
   function anchored<T>(action:(db:DatabaseSync)=>T){
     const db=new DatabaseSync(anchor);
     try{return action(db);}finally{db.close();}
   }
   anchored(db=>db.exec("CREATE TABLE head(slot INTEGER PRIMARY KEY CHECK(slot=1), revision INTEGER NOT NULL, digest TEXT NOT NULL) STRICT; INSERT INTO head VALUES(1,0,'')"));
-  function local<T>(path:string,action:(store:ReturnType<typeof connect>)=>T){
-    const store=connect(path,authority.broker);
-    try{return action(store);}finally{store.db.close();}
+  function local<T>(path:string,action:(store:{db:DatabaseSync,cache:DraftCache})=>T){
+    const db=new DatabaseSync(path,{timeout:3000,enableDoubleQuotedStringLiterals:false,enableForeignKeyConstraints:true});
+    try{return action({db,cache:new DraftCache(db,authority.broker)});}finally{db.close();}
   }
   function copy(name:string){
     const path=join(dir,name);
@@ -57,10 +67,10 @@ function scenario(t:TestContext){
   assert.equal(commit(live,0,''),true);
   const prior=inspect(live).digest;
   function missingHead(){
-    anchor=join(mkdtempSync(join(tmpdir(),'nimmee-empty-anchor-')),'empty.sqlite');
+    anchor=join(fixtureDirectory('nimmee-empty-anchor-'),'empty.sqlite');
     anchored(db=>db.exec("CREATE TABLE head(slot INTEGER PRIMARY KEY, revision INTEGER NOT NULL, digest TEXT NOT NULL) STRICT"));
   }
-  return {authority,live,local,copy,commit,recover,prior,missingHead};
+  return {authority,live,local,copy,commit,recover,prior,missingHead,directories};
 }
 
 test('only the anchored encrypted stage survives reopen and conflicting writers',t=>{
@@ -118,4 +128,21 @@ test('loss or replacement of current key before disclosure withholds the draft',
   assert.throws(()=>recover(live,()=>authority.setKey(null)),/Recovery unavailable/);
   authority.setKey(authority.original);
   assert.throws(()=>recover(live,()=>authority.setKey(authority.replacement('fixture-key-v2'))),/Recovery unavailable/);
+});
+
+test('fixture teardown removes every owned directory, including replaced anchor',async t=>{
+  let paths:string[]=[];
+  await t.test('allocate separate stores and unwind a synthetic operation failure',child=>{
+    const {live,local,missingHead,directories}=scenario(child);
+    paths=directories;
+    missingHead();
+    assert.equal(paths.length,3);
+    assert.equal(new Set(paths).size,3);
+    assert.ok(paths.every(path=>existsSync(path)));
+    let opened:DatabaseSync|undefined;
+    assert.throws(()=>local(live,({db})=>{opened=db;throw Error('Synthetic fixture operation failed');}),/Synthetic fixture operation failed/);
+    assert.equal(opened?.isOpen,false);
+  });
+  assert.equal(paths.length,3);
+  assert.ok(paths.every(path=>!existsSync(path)));
 });

@@ -17,3 +17,13 @@ Tests use a fresh temporary database. They include independent worker processes 
 node --test apps/local/routine-scheduler/scheduler.test.ts
 node apps/local/routine-scheduler/benchmark.mjs
 ```
+
+## Historical occurrence inspection
+
+Pass the exact positive, safe-integer cursor returned by `history(ownerScope, routineId)` to `inspectOccurrence(ownerScope, routineId, cursor)`. The result contains `occurrence` (the existing queued, late or skipped history metadata) and `schedule` (the normalized rule, zone and missed-run policy of that occurrence's actual stored revision). It is not the current schedule returned by `get`. Late/queued classification uses the same persisted due and recorded timestamps as history.
+
+The private read transaction joins the occurrence to its exact composite revision and current routine owner in the supplied workspace and routine. The current owner grant is checked again before releasing data; the historical revision's stored execution grant is not used or returned. Cross-scope, unknown or foreign cursors return the same absence error. A revoked or stale owner grant is denied, including a change during the read. A current owner may inspect its prior revisions after authorization renewal without re-enabling or re-saving a routine. Only the existing normalized rule and missed-policy fields are projected from bounded stored values. Invalid records fail closed rather than exposing extra stored fields or raw parser messages.
+
+Inspection does not read the trusted clock, normalize a historical zone against installed timezone data, calculate a new due date or change the revision, occurrence, due pointer, clock floor or outbox. The returned values are disposable copies. There is no new migration, public API, live calendar export, queued work, executor action or complete A-077/A-066/D-153 acceptance claim. Rollback omits the new method and preserves the stored history.
+
+The scheduler tests can retain newly made synthetic directories for review by setting `NIMMEE_ROUTINE_RETAIN_FIXTURES=1` and optionally selecting a dedicated test parent with `NIMMEE_ROUTINE_TEST_ROOT`. The existing default cleanup of disposable fixtures is unchanged.

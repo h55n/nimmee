@@ -182,3 +182,54 @@ test('a send paused after authorization cannot land after a concurrent room swit
   const after=host.directory(session);
   for(const room of after.rooms)assert.deepEqual(host.directoryMessages(session,room.handle).messages,[]);
 });
+test('an approval paused after authorization cannot survive a room round trip',async t=>{
+  const config=createFixture();
+  const host=createFixtureHost(config.directory,config.tokens,{rooms:{a:[{...other,writable:true}]}});
+  let started!:()=>void;
+  const authorized=new Promise<void>(resolve=>{started=resolve;});
+  const server=await startFixtureServer({...host,authorized(token){host.authorized(token);started();}});
+  t.after(async()=>{await server.close();host.close();});
+  const origin='http://127.0.0.1:'+server.port;
+  const session=config.tokens[0],binding=host.context(session).binding!;
+  const directory=host.directory(session);
+  const {request}=await import('node:http');
+  const {runId}=host.append(session,'approval-run',Buffer.from(JSON.stringify(messageInput('pending-member',fixtureAgent,'Pending'))));
+  host.advance('a',runId);
+  const waiting=await host.read(session,runId);
+  assert.ok(waiting.approval);
+  const before=host.evidence('a',runId);
+  const url=origin+'/fixture/run/'+runId+'/approval/'+waiting.approval.id;
+  const headers={origin,'x-nimmee-fixture-session':session,'x-nimmee-room-binding':binding,'content-type':'application/json','idempotency-key':'delayed-approval','if-match':'"'+waiting.version+'"'};
+  const payload=JSON.stringify({decision:'approve_once',intentDigest:waiting.approval.effect.intentDigest});
+  const delayed=request(url,{method:'POST',headers:{...headers,'content-length':Buffer.byteLength(payload)}});
+  const status=new Promise<number|undefined>((resolve,reject)=>{
+    delayed.once('response',response=>{response.resume();resolve(response.statusCode);});
+    delayed.once('error',reject);
+  });
+  delayed.write(payload.slice(0,1));
+  try{
+    await Promise.race([authorized,status.then(()=>{throw Error('Early response');})]);
+    host.activate(session,binding,directory.rooms[1].handle);
+    assert.equal(host.context(session).scope.thread,otherThread);
+    host.activate(session,host.context(session).binding,host.directory(session).rooms[1].handle);
+    host.directory(session);
+  }finally{delayed.end(payload.slice(1));}
+  assert.equal(await status,412);
+  assert.equal(host.context(session).scope.thread,fixtureThread);
+  assert.deepEqual(await host.read(session,runId),waiting);
+  assert.deepEqual(host.evidence('a',runId),before);
+  const fresh=host.context(session).binding!;
+  assert.notEqual(fresh,binding);
+  const decide=async()=>{
+    const response=await fetch(url,{method:'POST',headers:{...headers,'x-nimmee-room-binding':fresh},body:payload});
+    assert.equal(response.status,200);
+    return response.json();
+  };
+  const accepted=await decide();
+  const evidence=host.evidence('a',runId);
+  assert.deepEqual(await decide(),accepted);
+  assert.deepEqual(host.evidence('a',runId),evidence);
+  assert.equal(evidence.providerCount,0);
+  host.advance('a',runId);
+  assert.equal(host.evidence('a',runId).providerCount,1);
+});
