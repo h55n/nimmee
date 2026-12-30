@@ -73,7 +73,8 @@ def run(browser):
             tables = ("nimmee_billing.wallet", "nimmee_billing.allowance", "nimmee_billing.rate",
                       "nimmee_billing.usage_hold", "nimmee_billing.dispatch_outbox", "nimmee_billing.charge_binding",
                       "nimmee_billing.settlement", "nimmee_billing.quarantined_route", "nimmee_billing.scheduled_step",
-                      "nimmee_billing.delivery_command", "cloud_queue.routine", "cloud_queue.occurrence")
+                      "nimmee_billing.delivery_command", "cloud_queue.routine", "cloud_queue.occurrence",
+                      "fixture_access.member", "fixture_access.device")
             return tuple(query(f"SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text),'[]') FROM {table} t;")
                          for table in tables)
 
@@ -114,6 +115,15 @@ def run(browser):
                 for file in (billing/"001_usage.sql", billing/"002_scheduler.sql", HERE.parent/"cloud-occurrences"/"queue.sql",
                              billing/"003_delivery.sql", billing/"004_history.sql"):
                     query(file.read_text())
+                cloud = HERE.parent / "cloud-execution-fixture"
+                query((cloud / "enrollment.sql").read_text())
+                query(f"""INSERT INTO fixture_access.member (workspace, subject, revision, enabled) VALUES
+                    ('{A}', '{OWNER_A}', 1, true),
+                    ('{B}', '{OWNER_B}', 1, true),
+                    ('{A}', '{OWNER_C}', 1, true);
+                  INSERT INTO fixture_access.device (workspace, subject, device, revision, active)
+                    SELECT workspace, subject, 1, 1, true FROM fixture_access.member;""")
+                query((cloud / "authority.sql").read_text())
                 # Identical read-only grants from each existing disposable harness. No new product grants.
                 query("""CREATE ROLE usage_reader NOLOGIN NOSUPERUSER NOBYPASSRLS;
                   GRANT USAGE ON SCHEMA nimmee_billing TO usage_reader;

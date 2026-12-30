@@ -11,6 +11,18 @@ BEGIN
     RAISE EXCEPTION 'fixture_authority_denied';
   END IF;
 
+  IF current_setting('transaction_read_only') = 'on' THEN
+    PERFORM 1 FROM fixture_access.member m
+      JOIN fixture_access.device d USING (workspace, subject)
+      WHERE m.workspace = expected_workspace AND m.subject = expected_subject
+        AND m.enabled AND m.revision = member_revision
+        AND d.device = expected_device AND d.active AND d.revision = device_revision;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'fixture_authority_denied';
+    END IF;
+    RETURN;
+  END IF;
+
   PERFORM 1 FROM fixture_access.member
     WHERE workspace = expected_workspace AND subject = expected_subject
       AND enabled AND revision = member_revision

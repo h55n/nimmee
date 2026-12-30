@@ -50,6 +50,7 @@ test('composed usage and routine history: native PostgreSQL snapshots, independe
   async function start(s:Scope,primary=false){
     const grant=():Grant=>({...s,expiresAtMs:now+60_000,canRead:!primary||nativeRead,canWake:false,canAdmit:false,canReconcile:false});
     const host=await startCloudExecutionFixture({psql,socketDirectory,scope:s,now:()=>now,grant,
+      enrollment:{device:1,memberRevision:1,deviceRevision:1},
       schedule:()=>{throw new Error('Read-only native fixture');},
       refresh:()=>{throw new Error('Read-only native fixture');}});
     hosts.add(host);
