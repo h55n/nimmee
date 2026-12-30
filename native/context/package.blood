@@ -1,0 +1,4 @@
+Package {
+    name: "nimmee_context"
+    entry: "nimmee_context.main"
+}

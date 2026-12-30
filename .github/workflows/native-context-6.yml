@@ -1,0 +1,159 @@
+name: Native context v1 (issue 6)
+on:
+  pull_request:
+    paths:
+      - native/context/**
+      - .github/workflows/native-context-6.yml
+permissions:
+  contents: read
+jobs:
+  native-context:
+    if: github.event.repository.visibility == 'public' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/6-blood-context' && github.event.pull_request.number == 9
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.24.0'
+      - name: TypeScript reference and adapter fixtures
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+          ./node_modules/.bin/tsc -p native/context/tsconfig.json
+          node --test native/context/test/selector.test.ts
+      - name: Verify official Blood 0.0.24 archive and runner Clang 18.1.3
+        run: |
+          set -euo pipefail
+          clang=/usr/bin/clang-18
+          "$clang" --version | tee "$RUNNER_TEMP/nimmee-clang-version.txt"
+          grep -Eq 'clang version 18\.1\.3([^0-9.]|$)' "$RUNNER_TEMP/nimmee-clang-version.txt"
+          sha256sum "$(readlink -f "$clang")"
+          dir="$RUNNER_TEMP/nimmee-native-6"
+          mkdir -m 700 "$dir"
+          mkdir -m 700 "$dir/blood" "$dir/home" "$dir/cache"
+          archive="$dir/blood-0.0.24-linux-x86_64.tar.gz"
+          curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-redirs 5 --max-time 120 --max-filesize 157286400 -o "$archive" https://github.com/anomalyco/blood/releases/download/v0.0.24/blood-0.0.24-linux-x86_64.tar.gz
+          test "$(stat -c %s "$archive")" -le 157286400
+          echo "e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94  $archive" | sha256sum --check
+          python3 -B - "$archive" "$dir/blood" <<'PY'
+          import pathlib
+          import sys
+          import tarfile
+          archive, destination = sys.argv[1:]
+          count = 0
+          total = 0
+          seen = set()
+          with tarfile.open(archive, 'r:gz') as source:
+              for member in source:
+                  count += 1
+                  name = pathlib.PurePosixPath(member.name)
+                  if count > 100000 or name.is_absolute() or '..' in name.parts or '\\' in member.name or ':' in member.name:
+                      raise SystemExit('unsafe archive member')
+                  if not member.isreg() and not member.isdir():
+                      raise SystemExit('only regular files and directories permitted')
+                  if str(name) == '.' and member.isdir():
+                      continue
+                  if str(name) in seen:
+                      raise SystemExit('duplicate archive path')
+                  seen.add(str(name))
+                  total += member.size
+                  if member.size > 536870912 or total > 1610612736:
+                      raise SystemExit('archive extraction limit exceeded')
+                  source.extract(member, path=destination, filter='data')
+          print(f'Verified archive members={count} extracted-bytes={total}')
+          PY
+          test -f "$dir/blood/blood"
+          test -x "$dir/blood/blood"
+          sha256sum "$dir/blood/blood"
+      - name: Compile and test the pinned Blood implementation
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/nimmee-native-6"
+          cd native/context
+          run_blood() {
+            timeout --kill-after=5s 90s env -i HOME="$dir/home" XDG_CACHE_HOME="$dir/cache" PATH=/usr/bin:/bin LANG=C BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off BLOOD_CC=/usr/bin/clang-18 "$dir/blood/blood" "$@"
+          }
+          run_blood --version | tee "$dir/version.txt"
+          grep -Eq '^blood 0\.0\.24([^0-9.]|$)' "$dir/version.txt"
+          run_blood check .
+          run_blood lint .
+          run_blood test .
+          run_blood build nimmee_context.main --target linux-x64 -o "$dir/selector"
+          test -x "$dir/selector"
+          sha256sum "$dir/selector"
+      - name: Resolve and install the exact signed Ubuntu Bubblewrap package
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/nimmee-native-6"
+          apt_dir="$dir/apt"
+          mkdir -m 700 "$apt_dir"
+          mkdir -p "$apt_dir/lists/partial" "$apt_dir/download" "$apt_dir/expected"
+          test -f /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          printf '%s\n' 'deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble-updates main' > "$apt_dir/noble.list"
+          apt_opts=(
+            -o "Dir::Etc::sourcelist=$apt_dir/noble.list"
+            -o Dir::Etc::sourceparts=-
+            -o "Dir::State::lists=$apt_dir/lists"
+            -o Acquire::AllowInsecureRepositories=false
+            -o APT::Get::AllowUnauthenticated=false
+            -o Acquire::Check-Valid-Until=true
+            -o APT::Update::Error-Mode=any
+            -o Acquire::Retries=0
+          )
+          version=0.9.0-1ubuntu0.3
+          digest=2461f1beee9cb04c8942739fe1a2b37e7b7c2a3d518f0779dc75f9245baa3094
+          timeout --kill-after=5s 100s apt-get "${apt_opts[@]}" update
+          apt-cache "${apt_opts[@]}" show "bubblewrap=$version" > "$apt_dir/metadata"
+          python3 -B - "$apt_dir/metadata" "$version" "$digest" <<'PYMETA'
+          import pathlib
+          import sys
+          path, version, digest = sys.argv[1:]
+          records = pathlib.Path(path).read_text().strip().split('\n\n')
+          assert records
+          for record in records:
+              fields = dict(line.split(': ', 1) for line in record.splitlines() if ': ' in line and not line.startswith(' '))
+              assert fields.get('Package') == 'bubblewrap'
+              assert fields.get('Version') == version
+              assert fields.get('Architecture') == 'amd64'
+              assert fields.get('SHA256') == digest
+              assert fields.get('Size') == '50436'
+          print(f'Verified signed Ubuntu package metadata: bubblewrap {version} amd64 {digest}')
+          PYMETA
+          (
+            cd "$apt_dir/download"
+            timeout --kill-after=5s 30s apt-get "${apt_opts[@]}" download "bubblewrap=$version"
+          )
+          deb="$apt_dir/download/bubblewrap_${version}_amd64.deb"
+          test "$(stat -c %s "$deb")" -eq 50436
+          echo "$digest  $deb" | sha256sum --check
+          dpkg-deb --extract "$deb" "$apt_dir/expected"
+          test -f "$apt_dir/expected/usr/bin/bwrap"
+          if test ! -x /usr/bin/bwrap; then
+            timeout --kill-after=5s 45s sudo -n /usr/bin/dpkg --install "$deb"
+          fi
+          test "$(dpkg-query -W -f='${Version}' bubblewrap)" = "$version"
+          cmp "$apt_dir/expected/usr/bin/bwrap" /usr/bin/bwrap
+          test ! -u /usr/bin/bwrap
+          test ! -g /usr/bin/bwrap
+          /usr/bin/bwrap --version
+          sha256sum /usr/bin/bwrap
+      - name: Exercise real sandbox and fail-closed digest behavior
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/nimmee-native-6"
+          test -x /usr/bin/bwrap || { echo 'Native runtime gate: Bubblewrap is unavailable; no direct launch allowed.'; exit 1; }
+          test -x /usr/bin/prlimit
+          /usr/bin/bwrap --version
+          /usr/bin/clang-18 -std=c11 -Wall -Wextra -Werror -O2 native/context/test/sandbox_probe.c -o "$dir/sandbox-probe"
+          digest="$(sha256sum "$dir/sandbox-probe" | cut -d' ' -f1)"
+          node native/context/verify-sandbox.ts "$dir/sandbox-probe" "$digest"
+      - name: Verify actual native parity and benchmark cold launches
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/nimmee-native-6"
+          digest="$(sha256sum "$dir/selector" | cut -d' ' -f1)"
+          node native/context/verify-native.ts "$dir/selector" "$digest" --bench
