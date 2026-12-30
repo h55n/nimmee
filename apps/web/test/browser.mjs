@@ -111,6 +111,7 @@ try {
   await draft.press("Enter");
   await draft.fill("Local-only old draft");
   await page.getByRole("button", { name: "Return to setup" }).click();
+  await page.getByRole("dialog", { name: "Discard preview and return to setup?", exact: true }).getByRole("button", { name: "Discard and return", exact: true }).click();
   await page.getByRole("button", { name: /Managed cloud/ }).click();
   await page.getByRole("button", { name: "Open workspace preview" }).click();
   assert.equal(await draft.inputValue(), "");
@@ -122,6 +123,7 @@ try {
   await draft.fill("Cloud-only old draft");
   await page.getByRole("button", { name: "Deny", exact: true }).click();
   await page.getByRole("button", { name: "Return to setup" }).click();
+  await page.getByRole("dialog", { name: "Discard preview and return to setup?", exact: true }).getByRole("button", { name: "Discard and return", exact: true }).click();
   await page.getByRole("button", { name: /Existing server/ }).click();
   await page.getByRole("button", { name: "Open workspace preview" }).click();
   assert.equal(await draft.inputValue(), "");
