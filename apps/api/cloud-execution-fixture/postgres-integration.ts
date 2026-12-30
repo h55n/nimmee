@@ -5,7 +5,7 @@ import {isAbsolute,join} from 'node:path';
 import {test} from 'node:test';
 import {fixture as nativeFixture,now as base} from '../billing/scheduler-fixture.ts';
 import type {CloudAttempt} from '../cloud-admission/plan.ts';
-import {startCloudExecutionFixture,type Scope,type Grant,type Schedule} from './server.ts';
+import {startCloudExecutionFixture,type Scope,type Grant,type Schedule,type FixtureOptions} from './server.ts';
 
 const A='aaaaaaaa-0000-4000-8000-000000000101',B='aaaaaaaa-0000-4000-8000-000000000102';
 const ownerA='aaaaaaaa-0000-4000-8000-000000000111',ownerB='aaaaaaaa-0000-4000-8000-000000000112',ownerC='aaaaaaaa-0000-4000-8000-000000000113';
@@ -74,7 +74,7 @@ test('actual private loopback service: due, leases, lost committed response, hel
   const options=(scope:Scope,scheduled:()=>Schedule,patch=false)=>({psql,socketDirectory,scope,now:()=>{if(patch&&advanceOnRead>0&&--advanceOnRead===0)now+=9999;return now;},grant:()=>({...grantFor(scope),...(patch?grantPatch:{})}),schedule:scheduled,refresh:(command:CloudAttempt,at:number)=>holdRefresh&&patch?new Promise<never>(()=>{}):patch?refreshWithDrift(command,at):refresh(command,at)});
   type Host=Awaited<ReturnType<typeof startCloudExecutionFixture>>;
   const hosts=new Set<Host>();t.after(async()=>{for(const item of hosts)await item.close();});
-  async function start(opts:ReturnType<typeof options>){const host=await startCloudExecutionFixture(opts);hosts.add(host);return host;}
+  async function start(opts:FixtureOptions){const host=await startCloudExecutionFixture(opts);hosts.add(host);return host;}
   const opts=options(scopeA,()=>schedule,true);let host=await start(opts);
   let siblingSchedule=first('c');
   const other=await start(options(scopeB,()=>first('b'))),sibling=await start(options(scopeC,()=>siblingSchedule));
@@ -121,6 +121,50 @@ test('actual private loopback service: due, leases, lost committed response, hel
   const offer={run,generation:2};await post(host,'admit',{...offer,generation:1},409);await post(host,'admit',{...offer,hold:'arbitrary'},400);
   grantPatch={canAdmit:false};await post(host,'admit',offer,403);grantPatch={grantRevision:'2'};await post(host,'admit',offer,403);grantPatch={};
   const leased={...initial,occurrences:1,commands:1};
+  function enrolled(device:1|2,memberRevision:1|2,deviceRevision:1|2,duringRefresh?:()=>void){
+    const check=`BEGIN READ ONLY; SET LOCAL ROLE fixture_access_reader;
+      SELECT EXISTS(SELECT FROM fixture_access.member m JOIN fixture_access.device d USING(workspace,subject)
+        WHERE m.workspace='${A}' AND m.subject='${ownerA}' AND d.device=${device} AND m.enabled AND d.active
+        AND m.revision=${memberRevision} AND d.revision=${deviceRevision}); COMMIT;`;
+    return start({...opts,
+      grant:()=>query(check)==='t'?{...grantFor(scopeA),canWake:false,canReconcile:false}:undefined,
+      refresh:(command,at)=>{
+        const result=refresh(command,at);
+        duringRefresh?.();
+        return result;
+      }
+    });
+  }
+  const revokeDevice=()=>query(`UPDATE fixture_access.device SET active=false,revision=2
+    WHERE workspace='${A}' AND subject='${ownerA}' AND device=1`);
+  const revokeMembership=()=>query(`UPDATE fixture_access.member SET enabled=false,revision=2
+    WHERE workspace='${A}' AND subject='${ownerA}'`);
+  const firstDevice=await enrolled(1,1,1,revokeDevice);
+  const secondDevice=await enrolled(2,1,1,revokeMembership);
+  assert.deepEqual((await page(firstDevice)).rows,[row('leased')]);
+  await post(firstDevice,'wake',{},403);
+  await page(secondDevice,null,1,200);
+  await post(secondDevice,'admit',offer,403,{[sessionHeader]:firstDevice.session});
+  await post(firstDevice,'admit',offer,403);
+  await page(firstDevice,null,1,403);
+  assert.deepEqual(data(A),leased);
+  assert.deepEqual((await page(secondDevice)).rows,[row('leased')]);
+  query(`UPDATE fixture_access.device SET active=true WHERE workspace='${A}' AND device=1`);
+  await page(firstDevice,null,1,403);
+  const replacementDevice=await enrolled(1,1,2);
+  assert.deepEqual((await page(replacementDevice)).rows,[row('leased')]);
+  await post(secondDevice,'admit',offer,403);
+  await page(replacementDevice,null,1,403);
+  await page(secondDevice,null,1,403);
+  query(`UPDATE fixture_access.member SET enabled=true WHERE workspace='${A}' AND subject='${ownerA}'`);
+  await page(secondDevice,null,1,403);
+  const replacementMember=await enrolled(2,2,1);
+  assert.deepEqual((await page(replacementMember)).rows,[row('leased')]);
+  assert.deepEqual(data(A),leased);
+  assert.deepEqual(data(B),foreignInitial);
+  for(const item of [firstDevice,secondDevice,replacementDevice,replacementMember]){
+    await item.close();hosts.delete(item);
+  }
   advanceDuringRefresh=true;
   await post(host,'admit',offer,403);
   advanceDuringRefresh=false;
@@ -221,4 +265,63 @@ test('actual private loopback service: due, leases, lost committed response, hel
   await page(host,null,1,409);await page(host,revokingCursor,1,409);await post(host,'wake',{},409);await post(host,'admit',offer,409);await post(host,'reconcile',{run},409);
   assert.deepEqual(data(A),beforeRevoke);assert.deepEqual(data(B),otherBeforeRevoke);assert.deepEqual(beforeRevoke,{...settled,occurrences:3,commands:3});assert.deepEqual(otherBeforeRevoke,{...foreignInitial,occurrences:1,commands:1});
   assert.deepEqual((await page(sibling)).rows.map((r:{run:string})=>r.run),[siblingRun]);
+  const candidate=(await post(other,'claim',{})).offer;
+  assert.equal(candidate.run,otherRun);
+  const lease={run:otherRun,generation:candidate.generation};
+  function configure(consent:boolean,cap:number,balance:number,included=5){
+    query(`BEGIN;
+      UPDATE nimmee_billing.wallet SET allow_prepaid=${consent},prepaid_balance=${balance} WHERE workspace_id='${B}';
+      UPDATE nimmee_billing.allowance SET included_limit=${included},prepaid_limit=CASE WHEN kind='month' THEN ${cap} ELSE 0 END WHERE workspace_id='${B}';
+      COMMIT;`);
+  }
+  let change:(()=>void)|undefined,arrivals=0;
+  let release!:()=>void;
+  const barrier=new Promise<void>(resolve=>{release=resolve;});
+  const paidOptions={...options(scopeB,()=>first('b')),refresh:async(command:CloudAttempt,at:number)=>{
+    const snapshot=refresh(command,at),usage=snapshot.usage;
+    if(change)change();
+    else{
+      if(++arrivals===2)release();
+      await barrier;
+    }
+    return {...snapshot,usage:{...usage,week:{...usage.week,limit:5},month:{...usage.month,limit:5},
+      wallet:{...usage.wallet,consent:true,balance:10,monthCap:7}}};
+  }};
+  const left=await start(paidOptions),right=await start(paidOptions);
+  for(const [consent,cap,balance,included] of [[false,7,10,5],[true,6,10,5],[true,7,6,5],[true,7,10,6]] as const){
+    configure(true,7,10);
+    let changed=false;
+    change=()=>{configure(consent,cap,balance,included);changed=true;};
+    await post(left,'admit',lease,409);
+    assert.ok(changed);
+    assert.deepEqual(data(B),{...otherBeforeRevoke,prepaid:balance});
+    assert.equal((await page(right)).rows[0].status,'leased');
+    assert.deepEqual(data(A),beforeRevoke);
+  }
+  change=undefined;
+  configure(true,7,10);
+  const race=async(h:Host)=>{
+    const response=await fetch(h.url+'/fixture/admit',{method:'POST',headers:{[sessionHeader]:h.session,origin:h.url,'content-type':'application/json; charset=utf-8'},body:JSON.stringify(lease),redirect:'error',signal:AbortSignal.timeout(15000)});
+    if(response.status===409){assert.deepEqual(await response.json(),{code:'conflict'});return false;}
+    assert.equal(response.status,200);
+    assert.deepEqual(await response.json(),{state:'unknown',dispatch:false});
+    return true;
+  };
+  const results=await Promise.all([race(left),race(right)]);
+  assert.equal(arrivals,2);
+  assert.ok(results.some(Boolean));
+  const reserved={...otherBeforeRevoke,accepted:1,holds:1,unknown:1,outbox:1,weekHeld:5,monthHeld:5,prepaid:10,prepaidHeld:7};
+  assert.deepEqual(data(B),reserved);
+  await Promise.all([left.close(),right.close()]);
+  hosts.delete(left);hosts.delete(right);
+  const recovered=await start(paidOptions);
+  assert.deepEqual(await post(recovered,'admit',lease),{state:'unknown',dispatch:false});
+  assert.equal(arrivals,2);
+  assert.deepEqual(data(B),reserved);
+  query(tx(B,`SELECT nimmee_billing.bind_charge('fixture-hold-b','synthetic','account0','synthetic-split-receipt',8)`,'receipt_verifier'));
+  assert.deepEqual(await post(recovered,'reconcile',{run:otherRun}),{state:'settled',replay:false});
+  assert.deepEqual(await post(other,'reconcile',{run:otherRun}),{state:'settled',replay:true});
+  assert.deepEqual(data(B),{...reserved,unknown:0,receipts:1,settlements:1,weekHeld:0,monthHeld:0,weekUsed:5,monthUsed:5,prepaid:7,prepaidHeld:0});
+  assert.equal(query(`SELECT prepaid_used,prepaid_held FROM nimmee_billing.allowance WHERE workspace_id='${B}' AND kind='month'`),'3|0');
+  assert.deepEqual(data(A),beforeRevoke);
 });

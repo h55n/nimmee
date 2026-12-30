@@ -121,6 +121,20 @@ def check():
                       ('{A}','{ROUTINE_A}','{OWNER_A}',1,1,true,'2027-02-01T00:00:00Z'),
                       ('{B}','{ROUTINE_B}','{OWNER_B}',1,1,true,'2027-02-01T00:00:00Z'),
                       ('{A}','{ROUTINE_C}','{OWNER_C}',1,1,true,'2027-02-01T00:00:00Z');""")
+                query(f"""CREATE SCHEMA fixture_access;
+                    CREATE TABLE fixture_access.member(
+                      workspace uuid, subject uuid, revision bigint NOT NULL, enabled boolean NOT NULL,
+                      PRIMARY KEY(workspace,subject));
+                    CREATE TABLE fixture_access.device(
+                      workspace uuid, subject uuid, device integer, revision bigint NOT NULL, active boolean NOT NULL,
+                      PRIMARY KEY(workspace,subject,device),
+                      FOREIGN KEY(workspace,subject) REFERENCES fixture_access.member);
+                    INSERT INTO fixture_access.member VALUES ('{A}','{OWNER_A}',1,true),('{B}','{OWNER_B}',1,true);
+                    INSERT INTO fixture_access.device VALUES ('{A}','{OWNER_A}',1,1,true),
+                      ('{A}','{OWNER_A}',2,1,true),('{B}','{OWNER_B}',1,1,true);
+                    CREATE ROLE fixture_access_reader NOLOGIN NOSUPERUSER NOBYPASSRLS;
+                    GRANT USAGE ON SCHEMA fixture_access TO fixture_access_reader;
+                    GRANT SELECT ON fixture_access.member,fixture_access.device TO fixture_access_reader;""")
                 subprocess.run([node, '--test', '--test-concurrency=1', str(HERE / 'postgres-integration.ts')], cwd=root,
                                env={**env, 'NIMMEE_HOLD_VARIANT': variant, 'NIMMEE_DISPOSABLE': 'cloud-execution-fixture', 'PG_BINDIR': str(BIN)}, check=True, timeout=160)
             finally:
