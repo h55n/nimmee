@@ -21,20 +21,40 @@ function validate(raw,selected){
 function usd(value){const n=BigInt(value),whole=(n/1000000n).toString().replace(/\B(?=(\d{3})+(?!\d))/g,","),fraction=(n%1000000n).toString().padStart(6,"0");return "$"+whole+"."+fraction}
 function sum(list,key){return list.reduce((n,r)=>n+BigInt(r[key]),0n)}
 function make(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e}
-function clear(){report=null;results.hidden=true;provider.replaceChildren(make("option","All providers"));provider.options[0].value="all";metrics.replaceChildren();rows.replaceChildren();document.getElementById("report-range").textContent="";document.getElementById("as-of").textContent=""}
+function focusRange(){form.elements.start.focus()}
+function hide(node){const focused=node.contains(document.activeElement);node.hidden=true;if(focused)focusRange()}
+function clear(){report=null;hide(results);provider.replaceChildren(make("option","All providers"));provider.options[0].value="all";metrics.replaceChildren();rows.replaceChildren();document.getElementById("report-range").textContent="";document.getElementById("as-of").textContent=""}
 function invalidate(){revision++;controller?.abort();controller=null;clear()}
-function syncRead(){read.disabled=closed||!online||!navigator.onLine}
+function syncRead(){const focused=document.activeElement===read;read.disabled=closed||!online||!navigator.onLine;if(read.disabled&&focused)focusRange()}
 function connectionChanged(){online=navigator.onLine;invalidate();syncRead();status.textContent=online?onlineMessage:offlineMessage}
+function providerChart(title,list,key){
+ const figure=make("figure",undefined,"provider-chart");figure.append(make("figcaption",title+" by provider"));
+ if(list.length===0){figure.append(make("p","No records for this status.","provider-chart-empty"));return figure}
+ const total=sum(list,key),items=make("ul",undefined,"provider-chart-list");
+ for(const label of labels){
+  const row=list.find(r=>r.provider===label);if(!row)continue;
+  const part=BigInt(row[key]),item=make("li",undefined,"provider-share");
+  item.append(make("span",label,"provider-share-name"),make("span",usd(part),"provider-share-value"));
+  if(total===0n){item.append(make("span","No proportion","provider-share-percent"))}
+  else{
+   const basis=part*10000n/total,percent=basis===0n&&part>0n?"<0.01%":(basis/100n).toString()+"."+(basis%100n).toString().padStart(2,"0")+"%";
+   const meter=make("meter",undefined,"provider-share-meter");meter.min=0;meter.max=10000;meter.value=Number(basis);meter.setAttribute("aria-hidden","true");
+   item.append(make("span",percent,"provider-share-percent"),meter);
+  }
+  items.append(item);
+ }
+ figure.append(items);return figure;
+}
 function render(){
  if(!report)return;
  const chosen=provider.value,select=list=>list.filter(r=>chosen==="all"||r.provider===chosen);
  const realized=select(report.realized),held=select(report.reservations.filter(r=>r.state==="held")),unknown=select(report.reservations.filter(r=>r.state==="unknown"));
  metrics.replaceChildren();rows.replaceChildren();
  const groups=[["settled","Settled reported",realized,"reported"],["held","Pending held maximum",held,"maximum"],["unknown","Reconciling unknown maximum",unknown,"maximum"]];
- for(const [cls,title,list,key] of groups){const article=make("article",undefined,"metric "+cls);article.append(make("h3",title),make("strong",usd(sum(list,key)),"amount"),make("p",sum(list,"count").toString()+" records"));metrics.append(article);
+ for(const [cls,title,list,key] of groups){const article=make("article",undefined,"metric "+cls);article.append(make("h3",title),make("strong",usd(sum(list,key)),"amount"),make("p",sum(list,"count").toString()+" records"),providerChart(title,list,key));metrics.append(article);
   for(const row of list){const tr=make("tr"),th=make("th",row.provider);th.scope="row";tr.append(th,make("td",title,"status-label "+cls),make("td",row.count),make("td",usd(row.included)),make("td",usd(row.prepaid)),make("td",cls==="settled"?usd(row.risk):"Not applicable"),make("td",usd(row[key])));rows.append(tr)}
  }
- const empty=rows.children.length===0;document.getElementById("empty").hidden=!empty;document.getElementById("table-wrap").hidden=empty;
+ const empty=rows.children.length===0;document.getElementById("empty").hidden=!empty;const table=document.getElementById("table-wrap");if(empty)hide(table);else table.hidden=false;
 }
 async function readBounded(response,signal){check(response.status===200&&response.headers.get("content-type")==="application/json; charset=utf-8"&&response.headers.get("content-encoding")===null&&response.headers.get("trailer")===null&&response.headers.get("transfer-encoding")===null&&response.body);const length=response.headers.get("content-length");check(length!==null&&/^(0|[1-9]\d{0,5})(?![\s\S])/u.test(length)&&Number(length)<=100000);const reader=response.body.getReader(),decoder=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});let total=0,text="",complete=false;try{for(;;){signal.throwIfAborted();const {done,value}=await reader.read();if(done){complete=true;break}total+=value.byteLength;check(total<=100000);text+=decoder.decode(value,{stream:true})}signal.throwIfAborted();text+=decoder.decode();check(total===Number(length));return text}finally{if(!complete)void reader.cancel().catch(()=>{});reader.releaseLock()}}
 async function load(){
