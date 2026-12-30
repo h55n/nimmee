@@ -89,6 +89,17 @@ test('actual private loopback service: due, leases, lost committed response, hel
   now=base;grantPatch={expiresAtMs:now};await post(host,'wake',{},403);grantPatch={workspace:B};await post(host,'wake',{},403);
   grantPatch={canWake:false};await post(host,'wake',{},403);grantPatch={owner:ownerC};await post(host,'wake',{},403);grantPatch={};
   assert.deepEqual(data(A),initial);
+  let grantCalls=0;
+  const retiring:Host=await start({...opts,grant:()=>{
+    if(++grantCalls===4)void retiring.close();
+    return grantFor(scopeA);
+  }});
+  await assert.rejects(post(retiring,'wake',{}),error=>error instanceof TypeError);
+  await retiring.close();
+  hosts.delete(retiring);
+  assert.equal(grantCalls,4);
+  assert.deepEqual(data(A),initial);
+  assert.deepEqual(data(B),foreignInitial);
   const firstWake=await post(host,'wake',{});assert.deepEqual(Object.keys(firstWake),['run']);assert.ok(isRun(firstWake.run));const run=firstWake.run;
   assert.deepEqual(await post(host,'wake',{}),{run});assert.deepEqual(data(A),{...initial,occurrences:1,commands:1});
   if(process.env.NIMMEE_HOLD_VARIANT==='guarded'){
