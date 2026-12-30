@@ -70,7 +70,54 @@ async function privatePsql(psql:string,socketDirectory:string) {
   return query;
 }
 
-export async function startCloudExecutionFixture(input:FixtureOptions) {
+type LoginAttempt = Readonly<{
+  login:ReturnType<typeof import('../managed-oidc/login.ts').createLogin>;
+  binding:string;
+  callback:URL;
+}>;
+type Delegation = Readonly<{
+  issuer:string;externalSubject:string;linkRevision:number;delegationRevision:number;
+  device:number;memberRevision:number;deviceRevision:number;expires:number;
+}>;
+
+export async function startDelegatedFixture(options:Omit<FixtureOptions,'enrollment'|'grant'>,device:number,attempt:LoginAttempt) {
+  const input={...options,scope:Object.freeze({...options.scope})};
+  const {scope}=input;
+  if(!scopeValid(scope)||!Number.isSafeInteger(device)||device<1||device>2147483647)throw invalid();
+  const {issuer,subject}=await attempt.login.finish(attempt.binding,attempt.callback);
+  const query=await privatePsql(input.psql,input.socketDirectory);
+  const now=input.now();
+  if(!validTime(now))throw deny();
+  const rows=await query(`BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY; SET LOCAL statement_timeout='4s';
+    SELECT coalesce(jsonb_agg(mapped),'[]'::jsonb) FROM (
+      SELECT l.revision AS "linkRevision",m.revision AS "memberRevision",d.revision AS "deviceRevision",
+        g.revision AS "delegationRevision",g.expires_ms AS expires
+      FROM fixture_access.identity_link l
+      JOIN fixture_access.member m USING (subject)
+      JOIN fixture_access.device d USING (workspace,subject)
+      JOIN fixture_access.delegation g USING (workspace,subject,device)
+      WHERE l.issuer=${q(issuer)} AND l.external_subject=${q(subject)} AND l.enabled
+        AND m.workspace=${q(scope.workspace)} AND m.subject=${q(scope.owner)} AND m.enabled
+        AND d.device=${device} AND d.active AND g.enabled AND g.issuer=l.issuer AND g.external_subject=l.external_subject AND g.link_revision=l.revision
+        AND g.member_revision=m.revision AND g.device_revision=d.revision
+        AND g.routine=${q(scope.routine)} AND g.worker=${q(scope.worker)}
+        AND g.epoch=${scope.epoch} AND g.grant_revision=${scope.grantRevision} AND g.expires_ms>${now}
+      LIMIT 2
+    ) AS mapped; COMMIT;`);
+  if(!Array.isArray(rows)||rows.length!==1)throw deny();
+  const record=exact(rows[0],['linkRevision','memberRevision','deviceRevision','delegationRevision','expires']);
+  if(!record||!Object.values(record).every(v=>validTime(v)&&v>0))throw deny();
+  const {memberRevision,deviceRevision,linkRevision,delegationRevision,expires}=record as Record<string,number>;
+  const enrollment={device,memberRevision,deviceRevision};
+  const grant=()=>({...scope,expiresAtMs:expires,canWake:true,canAdmit:true,canRead:false,canReconcile:false});
+  return openFixture({...input,enrollment,grant},{...enrollment,issuer,externalSubject:subject,linkRevision,delegationRevision,expires});
+}
+
+export function startCloudExecutionFixture(input:FixtureOptions) {
+  return openFixture(input);
+}
+
+async function openFixture(input:FixtureOptions,delegation?:Delegation) {
   const scope=Object.freeze({...input.scope});if(!scopeValid(scope))throw invalid();
   const {now,grant,schedule,refresh}=input;
   const enrollment=input.enrollment;
@@ -109,9 +156,13 @@ export async function startCloudExecutionFixture(input:FixtureOptions) {
     };
   }
   type Check=ReturnType<typeof requestAuthority>;
-  const transaction=async(current:Check,op:Operation,expression:string)=>{
-    current();
-    const result=await query(`BEGIN ISOLATION LEVEL SERIALIZABLE${op==='history'?' READ ONLY':''}; SET LOCAL statement_timeout='4s'; ${guard} SET LOCAL ROLE ${roles[op]}; SET LOCAL nimmee.workspace_id=${q(scope.workspace)}; SET LOCAL nimmee.owner_id=${q(scope.owner)}; SELECT ${expression}; COMMIT;`);
+  const transaction=async(current:Check,op:Operation,expression:string,maximum=0)=>{
+    const {t}=current();
+    const delegated=delegation?`SELECT fixture_access.require_delegation(${js({
+      ...delegation,subject:scope.owner,workspace:scope.workspace,routine:scope.routine,worker:scope.worker,
+      epoch:scope.epoch,grantRevision:scope.grantRevision,nowMs:t,maximum
+    })});`:'';
+    const result=await query(`BEGIN ISOLATION LEVEL SERIALIZABLE${op==='history'?' READ ONLY':''}; SET LOCAL statement_timeout='4s'; ${guard} ${delegated} SET LOCAL ROLE ${roles[op]}; SET LOCAL nimmee.workspace_id=${q(scope.workspace)}; SET LOCAL nimmee.owner_id=${q(scope.owner)}; SELECT ${expression}; COMMIT;`);
     current();return result;
   };
   async function command(current:Check,op:'admit'|'reconcile',run:string,generation?:number):Promise<CloudAttempt> {
@@ -147,7 +198,7 @@ export async function startCloudExecutionFixture(input:FixtureOptions) {
       const at=current().t;
       const plan=planCloudAttempt(c,observations.usage,observations.request,observations.registry,at);
       if(plan.kind!=='estimate'||plan.binding.provider!=='synthetic')throw conflict();
-      const result=await transaction(current,op,scoped(`nimmee_billing.admit_delivery(${q(run)}::uuid,${q(scope.worker)}::uuid,${generation},${js(c)},${js(plan)},${PLANS[observations.usage.plan].concurrentRuns},${ts(at)})`));
+      const result=await transaction(current,op,scoped(`nimmee_billing.admit_delivery(${q(run)}::uuid,${q(scope.worker)}::uuid,${generation},${js(c)},${js(plan)},${PLANS[observations.usage.plan].concurrentRuns},${ts(at)})`),plan.maximumMicroUsd);
       const row=object(result),state=stateOf(result);
       if(row?.dispatch===true){
         if(row.state!=='unknown'||row.workspace!==scope.workspace||row.model!==plan.binding.model||row.bindingRevision!==plan.binding.revision||

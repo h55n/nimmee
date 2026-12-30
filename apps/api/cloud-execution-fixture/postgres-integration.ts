@@ -1,3 +1,4 @@
+import {signedAttempt} from './issuer-peer.ts';
 import {recoverPending} from './recover.ts';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
@@ -6,7 +7,7 @@ import {isAbsolute,join} from 'node:path';
 import {test} from 'node:test';
 import {fixture as nativeFixture,now as base} from '../billing/scheduler-fixture.ts';
 import type {CloudAttempt} from '../cloud-admission/plan.ts';
-import {startCloudExecutionFixture,type Scope,type Grant,type Schedule,type FixtureOptions} from './server.ts';
+import {startDelegatedFixture,startCloudExecutionFixture,type Scope,type Grant,type Schedule,type FixtureOptions} from './server.ts';
 
 const A='aaaaaaaa-0000-4000-8000-000000000101',B='aaaaaaaa-0000-4000-8000-000000000102';
 const ownerA='aaaaaaaa-0000-4000-8000-000000000111',ownerB='aaaaaaaa-0000-4000-8000-000000000112',ownerC='aaaaaaaa-0000-4000-8000-000000000113';
@@ -291,7 +292,28 @@ test('actual private loopback service: due, leases, lost committed response, hel
   opts.enrollment={device:1,memberRevision:3,deviceRevision:4};
   host=await start(opts);
   assert.deepEqual((await page(host,null,1)).rows,newer.rows);
-  const otherRun=(await post(other,'wake',{})).run,siblingRun=(await post(sibling,'wake',{})).run;assert.ok(isRun(otherRun)&&isRun(siblingRun));
+  const job=options(scopeB,()=>first('b'));
+  const delegate=async(subject='Agent-B',issuer='https://issuer.example',device=1,settings:FixtureOptions=job)=>{
+    const h=await startDelegatedFixture(settings,device,await signedAttempt(subject,issuer));
+    hosts.add(h);
+    return h;
+  };
+  query(`INSERT INTO fixture_access.identity_link VALUES
+    ('https://issuer.example','Agent-B','${ownerB}',1,true),
+    ('https://issuer.example','Alias','${ownerB}',1,true)`);
+  await assert.rejects(delegate(),{status:403});
+  query(`INSERT INTO fixture_access.delegation
+    (issuer,external_subject,workspace,subject,device,routine,worker,link_revision,member_revision,device_revision,epoch,grant_revision,revision,expires_ms,maximum,enabled)
+    VALUES ('https://issuer.example','Agent-B','${B}','${ownerB}',1,'${routineB}','${worker}',1,1,1,1,1,1,${now+600000},12,true)`);
+  await assert.rejects(delegate('Alias'),{status:403});
+  await assert.rejects(delegate('agent-b'),{status:403});
+  await assert.rejects(delegate('Agent-B','https://foreign.example'),{status:403});
+  await assert.rejects(delegate(undefined,undefined,2),{status:403});
+  await assert.rejects(delegate(undefined,undefined,1,{...job,scope:scopeA}),{status:403});
+  const workerHost=await delegate();
+  await page(workerHost,null,1,403);
+  await post(workerHost,'reconcile',{run},403);
+  const otherRun=(await post(workerHost,'wake',{})).run,siblingRun=(await post(sibling,'wake',{})).run;assert.ok(isRun(otherRun)&&isRun(siblingRun));
   await page(other,cursor,1,409);await page(sibling,cursor,1,409);assert.equal((await page(other)).rows[0].run,otherRun);assert.equal((await page(sibling)).rows[0].run,siblingRun);
   await post(host,'claim',{},409);assert.equal(query(`SELECT generation FROM cloud_queue.occurrence WHERE run_id='${siblingRun}'`),'0');
   const siblingOffer=await post(sibling,'claim',{});assert.equal(siblingOffer.offer.run,siblingRun);assert.equal(query(`SELECT generation FROM cloud_queue.occurrence WHERE run_id='${second}'`),'0');
@@ -307,7 +329,7 @@ test('actual private loopback service: due, leases, lost committed response, hel
   await page(host,null,1,409);await page(host,revokingCursor,1,409);await post(host,'wake',{},409);await post(host,'admit',offer,409);await post(host,'reconcile',{run},409);
   assert.deepEqual(data(A),beforeRevoke);assert.deepEqual(data(B),otherBeforeRevoke);assert.deepEqual(beforeRevoke,{...settled,occurrences:3,commands:3});assert.deepEqual(otherBeforeRevoke,{...foreignInitial,occurrences:1,commands:1});
   assert.deepEqual((await page(sibling)).rows.map((r:{run:string})=>r.run),[siblingRun]);
-  const candidate=(await post(other,'claim',{})).offer;
+  const candidate=(await post(workerHost,'claim',{})).offer;
   assert.equal(candidate.run,otherRun);
   const lease={run:otherRun,generation:candidate.generation};
   function configure(consent:boolean,cap:number,balance:number,included=5){
@@ -329,7 +351,29 @@ test('actual private loopback service: due, leases, lost committed response, hel
     return {...snapshot,usage:{...usage,week:{...usage.week,limit:5},month:{...usage.month,limit:5},
       wallet:{...usage.wallet,consent:true,balance:10,monthCap:7}}};
   }};
-  const left=await start(paidOptions),right=await start(paidOptions);
+  const startPaid=()=>delegate(undefined,undefined,1,paidOptions);
+  configure(true,7,10);
+  const unchanged={...otherBeforeRevoke,prepaid:10};
+  const staleWorker=await startPaid();
+  for(const mutation of [
+    "UPDATE fixture_access.delegation SET maximum=11",
+    "UPDATE fixture_access.delegation SET enabled=false",
+    "UPDATE fixture_access.identity_link SET enabled=false WHERE external_subject='Agent-B'",
+    `UPDATE fixture_access.delegation SET expires_ms=${now}`,
+    "UPDATE fixture_access.delegation SET revision=2"
+  ]){
+    let observed=false;
+    change=()=>{query(mutation);observed=true;};
+    await post(staleWorker,'admit',lease,403);
+    assert.equal(observed,true);
+    assert.deepEqual(data(B),unchanged);
+    assert.deepEqual(data(A),beforeRevoke);
+    query(`UPDATE fixture_access.delegation SET enabled=true,maximum=12,expires_ms=${now+600000};
+      UPDATE fixture_access.identity_link SET enabled=true WHERE external_subject='Agent-B'`);
+  }
+  await post(staleWorker,'claim',{},403);
+  await post(workerHost,'wake',{},403);
+  const left=await startPaid(),right=await startPaid();
   for(const [consent,cap,balance,included] of [[false,7,10,5],[true,6,10,5],[true,7,6,5],[true,7,10,6]] as const){
     configure(true,7,10);
     let changed=false;
@@ -337,7 +381,7 @@ test('actual private loopback service: due, leases, lost committed response, hel
     await post(left,'admit',lease,409);
     assert.ok(changed);
     assert.deepEqual(data(B),{...otherBeforeRevoke,prepaid:balance});
-    assert.equal((await page(right)).rows[0].status,'leased');
+    assert.equal((await page(other)).rows[0].status,'leased');
     assert.deepEqual(data(A),beforeRevoke);
   }
   change=undefined;

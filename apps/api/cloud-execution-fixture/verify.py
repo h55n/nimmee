@@ -162,6 +162,7 @@ def check():
                     INSERT INTO fixture_access.device VALUES ('{A}','{OWNER_A}',1,1,true),
                       ('{A}','{OWNER_A}',2,1,true),('{B}','{OWNER_B}',1,1,true),('{A}','{OWNER_C}',1,1,true);""")
                 subprocess.run(cli + ['-f', str(HERE / 'authority.sql')], env=env, check=True, timeout=12)
+                subprocess.run(cli + ['-f', str(HERE / 'delegation.sql')], env=env, check=True, timeout=12)
                 check_enrollment_locks(cli, env, query)
                 subprocess.run([node, '--test', '--test-concurrency=1', str(HERE / 'postgres-integration.ts')], cwd=root,
                                env={**env, 'NIMMEE_HOLD_VARIANT': variant, 'NIMMEE_DISPOSABLE': 'cloud-execution-fixture', 'PG_BINDIR': str(BIN)}, check=True, timeout=160)

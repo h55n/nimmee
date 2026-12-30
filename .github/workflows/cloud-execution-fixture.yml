@@ -5,6 +5,8 @@ on:
       - apps/api/cloud-execution-fixture/**
       - apps/api/usage-history-workflow/shape.ts
       - package.json
+      - package-lock.json
+      - apps/api/managed-oidc/**
       - apps/api/hold-identity-fixture/prototype.sql
       - apps/api/billing/**
       - apps/api/cloud-occurrences/**
@@ -39,5 +41,6 @@ jobs:
           set -eu
           "$PG_BINDIR/postgres" --version
           python3 --version
+          npm ci --ignore-scripts --no-audit --no-fund
           node --test apps/api/cloud-execution-fixture/recover.test.ts
           python3 -I -B apps/api/cloud-execution-fixture/verify.py
