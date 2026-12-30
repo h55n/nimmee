@@ -310,6 +310,13 @@ test('actual private loopback service: due, leases, lost committed response, hel
   await assert.rejects(delegate('Agent-B','https://foreign.example'),{status:403});
   await assert.rejects(delegate(undefined,undefined,2),{status:403});
   await assert.rejects(delegate(undefined,undefined,1,{...job,scope:scopeA}),{status:403});
+  for(const scope of [
+    {...scopeB,worker:'aaaaaaaa-0000-4000-8000-000000000132'},
+    {...scopeB,epoch:'2'},
+    {...scopeB,grantRevision:'2'}
+  ]){
+    await assert.rejects(delegate(undefined,undefined,1,{...job,scope}),{status:403});
+  }
   const workerHost=await delegate();
   await page(workerHost,null,1,403);
   await post(workerHost,'reconcile',{run},403);
@@ -332,6 +339,9 @@ test('actual private loopback service: due, leases, lost committed response, hel
   const candidate=(await post(workerHost,'claim',{})).offer;
   assert.equal(candidate.run,otherRun);
   const lease={run:otherRun,generation:candidate.generation};
+  const leaseState=()=>query(`SELECT row_to_json(o) FROM cloud_queue.occurrence o WHERE workspace='${B}' AND run_id='${otherRun}'`);
+  const originalLease=leaseState();
+  assert.ok(originalLease);
   function configure(consent:boolean,cap:number,balance:number,included=5){
     query(`BEGIN;
       UPDATE nimmee_billing.wallet SET allow_prepaid=${consent},prepaid_balance=${balance} WHERE workspace_id='${B}';
@@ -373,6 +383,45 @@ test('actual private loopback service: due, leases, lost committed response, hel
   }
   await post(staleWorker,'claim',{},403);
   await post(workerHost,'wake',{},403);
+  const identityWorker=await startPaid();
+  let identityChanged=false;
+  change=()=>{
+    query("UPDATE fixture_access.identity_link SET revision=2 WHERE issuer='https://issuer.example' AND external_subject='Agent-B'");
+    identityChanged=true;
+  };
+  await post(identityWorker,'admit',lease,403);
+  assert.ok(identityChanged);
+  await post(identityWorker,'wake',{},403);
+  await post(identityWorker,'claim',{},403);
+  await assert.rejects(startPaid(),{status:403});
+  assert.equal(leaseState(),originalLease);
+  assert.deepEqual(data(B),unchanged);
+  assert.deepEqual(data(A),beforeRevoke);
+  query(`UPDATE fixture_access.delegation SET link_revision=2,revision=3
+    WHERE workspace='${B}' AND subject='${ownerB}' AND device=1 AND routine='${routineB}' AND worker='${worker}'`);
+  await post(identityWorker,'claim',{},403);
+  assert.equal(leaseState(),originalLease);
+  await identityWorker.close();hosts.delete(identityWorker);
+  const deviceWorker=await startPaid();
+  let deviceChanged=false;
+  change=()=>{
+    query(`UPDATE fixture_access.device SET revision=2 WHERE workspace='${B}' AND subject='${ownerB}' AND device=1`);
+    deviceChanged=true;
+  };
+  await post(deviceWorker,'admit',lease,403);
+  assert.ok(deviceChanged);
+  await post(deviceWorker,'claim',{},403);
+  await page(other,null,1,403);
+  await assert.rejects(startPaid(),{status:403});
+  assert.equal(leaseState(),originalLease);
+  assert.deepEqual(data(B),unchanged);
+  assert.deepEqual(data(A),beforeRevoke);
+  query(`UPDATE fixture_access.delegation SET device_revision=2,revision=4
+    WHERE workspace='${B}' AND subject='${ownerB}' AND device=1 AND routine='${routineB}' AND worker='${worker}'`);
+  await post(deviceWorker,'wake',{},403);
+  await deviceWorker.close();hosts.delete(deviceWorker);
+  paidOptions.enrollment={...paidOptions.enrollment,deviceRevision:2};
+  const observer=await start({...paidOptions,grant:()=>({...grantFor(scopeB),canWake:false,canAdmit:false,canReconcile:false})});
   const left=await startPaid(),right=await startPaid();
   for(const [consent,cap,balance,included] of [[false,7,10,5],[true,6,10,5],[true,7,6,5],[true,7,10,6]] as const){
     configure(true,7,10);
@@ -381,7 +430,7 @@ test('actual private loopback service: due, leases, lost committed response, hel
     await post(left,'admit',lease,409);
     assert.ok(changed);
     assert.deepEqual(data(B),{...otherBeforeRevoke,prepaid:balance});
-    assert.equal((await page(other)).rows[0].status,'leased');
+    assert.equal((await page(observer)).rows[0].status,'leased');
     assert.deepEqual(data(A),beforeRevoke);
   }
   change=undefined;
@@ -398,15 +447,27 @@ test('actual private loopback service: due, leases, lost committed response, hel
   assert.ok(results.some(Boolean));
   const reserved={...otherBeforeRevoke,accepted:1,holds:1,unknown:1,outbox:1,weekHeld:5,monthHeld:5,prepaid:10,prepaidHeld:7};
   assert.deepEqual(data(B),reserved);
-  query('UPDATE fixture_access.delegation SET enabled=false,revision=3');
-  await post(left,'admit',lease,403);
+  const acceptedLease=leaseState();
+  assert.notEqual(acceptedLease,originalLease);
+  await left.close();hosts.delete(left);
+  const restartedWorker=await startPaid();
+  assert.deepEqual(await post(restartedWorker,'admit',lease),{state:'unknown',dispatch:false});
+  await post(restartedWorker,'admit',{run:siblingRun,generation:siblingOffer.offer.generation},409);
+  await page(restartedWorker,null,1,403);
+  await post(restartedWorker,'reconcile',{run:otherRun},403);
+  assert.equal(leaseState(),acceptedLease);
+  assert.deepEqual(data(B),reserved);
+  assert.deepEqual(data(A),beforeRevoke);
+  query('UPDATE fixture_access.delegation SET enabled=false,revision=revision+1');
+  await post(restartedWorker,'admit',lease,403);
   await post(right,'reconcile',{run:otherRun},403);
   await assert.rejects(startPaid(),{status:403});
   assert.equal(arrivals,2);
+  assert.equal(leaseState(),acceptedLease);
   assert.deepEqual(data(B),reserved);
   assert.deepEqual(data(A),beforeRevoke);
-  await Promise.all([left.close(),right.close()]);
-  hosts.delete(left);hosts.delete(right);
+  await Promise.all([restartedWorker.close(),right.close()]);
+  hosts.delete(restartedWorker);hosts.delete(right);
   const recovered=await start(paidOptions);
   assert.deepEqual(await post(recovered,'admit',lease),{state:'unknown',dispatch:false});
   assert.equal(arrivals,2);
@@ -433,12 +494,12 @@ test('actual private loopback service: due, leases, lost committed response, hel
   await checkDenied({...paidOptions.enrollment,memberRevision:2});
   query(`UPDATE fixture_access.member SET enabled=true,revision=3 WHERE ${subject}`);
   await checkDenied(paidOptions.enrollment);
-  const renewedMember={device:1,memberRevision:3,deviceRevision:1};
-  query(`UPDATE fixture_access.device SET active=false,revision=2 WHERE ${subject} AND device=1`);
-  await checkDenied({...renewedMember,deviceRevision:2});
-  query(`UPDATE fixture_access.device SET active=true,revision=3 WHERE ${subject} AND device=1`);
+  const renewedMember={device:1,memberRevision:3,deviceRevision:2};
+  query(`UPDATE fixture_access.device SET active=false,revision=3 WHERE ${subject} AND device=1`);
+  await checkDenied({...renewedMember,deviceRevision:3});
+  query(`UPDATE fixture_access.device SET active=true,revision=4 WHERE ${subject} AND device=1`);
   await checkDenied(renewedMember);
-  const refreshedOptions={...paidOptions,enrollment:{...renewedMember,deviceRevision:3}};
+  const refreshedOptions={...paidOptions,enrollment:{...renewedMember,deviceRevision:4}};
   const afterRestart=await start(refreshedOptions);
   const simultaneous=await start(refreshedOptions);
   const realFetch=globalThis.fetch;
