@@ -35,3 +35,5 @@ jobs:
           suite=apps/local/web-journal-integration
           node "$suite/browser.mjs"
           node "$suite/workspace.browser.mjs"
+          node --test apps/local/conversation-read-marker/read-marker.test.ts packages/ui/conversation-read-marker/model.test.ts
+          node apps/local/conversation-read-marker/browser.mjs
