@@ -5,7 +5,7 @@ import {isAbsolute,join} from 'node:path';
 import {test} from 'node:test';
 import {fixture as nativeFixture,now as base} from '../billing/scheduler-fixture.ts';
 import type {CloudAttempt} from '../cloud-admission/plan.ts';
-import {startCloudExecutionFixture,type Scope,type Grant,type Schedule} from './server.ts';
+import {startCloudExecutionFixture,type Scope,type Grant,type Schedule,type FixtureOptions} from './server.ts';
 
 const A='aaaaaaaa-0000-4000-8000-000000000101',B='aaaaaaaa-0000-4000-8000-000000000102';
 const ownerA='aaaaaaaa-0000-4000-8000-000000000111',ownerB='aaaaaaaa-0000-4000-8000-000000000112',ownerC='aaaaaaaa-0000-4000-8000-000000000113';
@@ -74,7 +74,7 @@ test('actual private loopback service: due, leases, lost committed response, hel
   const options=(scope:Scope,scheduled:()=>Schedule,patch=false)=>({psql,socketDirectory,scope,now:()=>{if(patch&&advanceOnRead>0&&--advanceOnRead===0)now+=9999;return now;},grant:()=>({...grantFor(scope),...(patch?grantPatch:{})}),schedule:scheduled,refresh:(command:CloudAttempt,at:number)=>holdRefresh&&patch?new Promise<never>(()=>{}):patch?refreshWithDrift(command,at):refresh(command,at)});
   type Host=Awaited<ReturnType<typeof startCloudExecutionFixture>>;
   const hosts=new Set<Host>();t.after(async()=>{for(const item of hosts)await item.close();});
-  async function start(opts:ReturnType<typeof options>){const host=await startCloudExecutionFixture(opts);hosts.add(host);return host;}
+  async function start(opts:FixtureOptions){const host=await startCloudExecutionFixture(opts);hosts.add(host);return host;}
   const opts=options(scopeA,()=>schedule,true);let host=await start(opts);
   let siblingSchedule=first('c');
   const other=await start(options(scopeB,()=>first('b'))),sibling=await start(options(scopeC,()=>siblingSchedule));
@@ -121,6 +121,50 @@ test('actual private loopback service: due, leases, lost committed response, hel
   const offer={run,generation:2};await post(host,'admit',{...offer,generation:1},409);await post(host,'admit',{...offer,hold:'arbitrary'},400);
   grantPatch={canAdmit:false};await post(host,'admit',offer,403);grantPatch={grantRevision:'2'};await post(host,'admit',offer,403);grantPatch={};
   const leased={...initial,occurrences:1,commands:1};
+  function enrolled(device:1|2,memberRevision:1|2,deviceRevision:1|2,duringRefresh?:()=>void){
+    const check=`BEGIN READ ONLY; SET LOCAL ROLE fixture_access_reader;
+      SELECT EXISTS(SELECT FROM fixture_access.member m JOIN fixture_access.device d USING(workspace,subject)
+        WHERE m.workspace='${A}' AND m.subject='${ownerA}' AND d.device=${device} AND m.enabled AND d.active
+        AND m.revision=${memberRevision} AND d.revision=${deviceRevision}); COMMIT;`;
+    return start({...opts,
+      grant:()=>query(check)==='t'?{...grantFor(scopeA),canWake:false,canReconcile:false}:undefined,
+      refresh:(command,at)=>{
+        const result=refresh(command,at);
+        duringRefresh?.();
+        return result;
+      }
+    });
+  }
+  const revokeDevice=()=>query(`UPDATE fixture_access.device SET active=false,revision=2
+    WHERE workspace='${A}' AND subject='${ownerA}' AND device=1`);
+  const revokeMembership=()=>query(`UPDATE fixture_access.member SET enabled=false,revision=2
+    WHERE workspace='${A}' AND subject='${ownerA}'`);
+  const firstDevice=await enrolled(1,1,1,revokeDevice);
+  const secondDevice=await enrolled(2,1,1,revokeMembership);
+  assert.deepEqual((await page(firstDevice)).rows,[row('leased')]);
+  await post(firstDevice,'wake',{},403);
+  await page(secondDevice,null,1,200);
+  await post(secondDevice,'admit',offer,403,{[sessionHeader]:firstDevice.session});
+  await post(firstDevice,'admit',offer,403);
+  await page(firstDevice,null,1,403);
+  assert.deepEqual(data(A),leased);
+  assert.deepEqual((await page(secondDevice)).rows,[row('leased')]);
+  query(`UPDATE fixture_access.device SET active=true WHERE workspace='${A}' AND device=1`);
+  await page(firstDevice,null,1,403);
+  const replacementDevice=await enrolled(1,1,2);
+  assert.deepEqual((await page(replacementDevice)).rows,[row('leased')]);
+  await post(secondDevice,'admit',offer,403);
+  await page(replacementDevice,null,1,403);
+  await page(secondDevice,null,1,403);
+  query(`UPDATE fixture_access.member SET enabled=true WHERE workspace='${A}' AND subject='${ownerA}'`);
+  await page(secondDevice,null,1,403);
+  const replacementMember=await enrolled(2,2,1);
+  assert.deepEqual((await page(replacementMember)).rows,[row('leased')]);
+  assert.deepEqual(data(A),leased);
+  assert.deepEqual(data(B),foreignInitial);
+  for(const item of [firstDevice,secondDevice,replacementDevice,replacementMember]){
+    await item.close();hosts.delete(item);
+  }
   advanceDuringRefresh=true;
   await post(host,'admit',offer,403);
   advanceDuringRefresh=false;
