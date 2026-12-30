@@ -12,6 +12,7 @@ const report=()=>({start,end,asOf:start,realized:[{provider:'Synthetic',count:'1
   {kind:'month',starts:'2027-02-01 00:00:00+00',ends:'2027-03-01 00:00:00+00',included_limit:'100',included_used:'1',included_held:'3',prepaid_limit:'10',prepaid_used:'0',prepaid_held:'7'}],
   realizedTotal:{count:'1',included:'9007199254740993',prepaid:'1',risk:'2',reported:'9007199254740996'},heldTotal:{count:'0',included:'0',prepaid:'0',maximum:'0'},unknownTotal:{count:'1',included:'3',prepaid:'7',maximum:'10'}});
 const originalRun='12345678-1234-1234-1234-123456789abc';
+const historyAllowedHeaders=new Set(['host','origin','x-nimmee-fixture-session','content-type','content-length','transfer-encoding','connection','accept','accept-language','accept-encoding','user-agent','sec-fetch-mode']);
 const history=()=>({rows:[{run:originalRun,status:'reconciling',due:'2027-02-01T00:00:00.000000Z'}],next:null});
 function deferred(){let resolve!:()=>void;const promise=new Promise<void>(r=>{resolve=r});return {promise,resolve};}
 async function peer(action:(req:IncomingMessage,res:ServerResponse)=>void|Promise<void>){
@@ -23,15 +24,13 @@ async function peer(action:(req:IncomingMessage,res:ServerResponse)=>void|Promis
 function write(res:ServerResponse,value:unknown){const body=JSON.stringify(value);res.writeHead(200,{'content-type':'application/json; charset=utf-8','content-length':Buffer.byteLength(body)});res.end(body);}
 async function raw(url:string,path:string,headers:string,body=''){const u=new URL(url);return new Promise<string>((resolve,reject)=>{const socket=connect(Number(u.port),'127.0.0.1');let out='';socket.setTimeout(4000);socket.on('connect',()=>socket.write('GET '+path+' HTTP/1.1\r\nHost: '+u.host+'\r\nConnection: close\r\n'+headers+'\r\n'+body));socket.on('data',chunk=>{out+=chunk.toString();});socket.on('end',()=>resolve(out));socket.on('error',reject);socket.on('timeout',()=>{socket.destroy();reject(Error('raw request deadline'));});});}
 async function setup(){
-  const uToken=token(),hToken=token();let usageReads=0,historyReads=0;let usageValue:unknown=report(),historyValue:unknown=history();
+  const uToken=token(),hToken=token();let usageReads=0,historyReads=0,historyRejected=0;let usageValue:unknown=report(),historyValue:unknown=history();
   let grant={generation:'one',canReadUsage:true,canReadHistory:true};
   let gate:undefined|{entered:ReturnType<typeof deferred>,release:ReturnType<typeof deferred>};
   const u=await peer(async(req,res)=>{assert.equal(req.method,'GET');assert.equal(req.url,'/report?start='+start+'&end='+end);assert.equal(req.headers.cookie,'fixture_session='+uToken);usageReads++;if(gate){const held=gate;gate=undefined;held.entered.resolve();await held.release.promise;}write(res,usageValue);});
-  const h=await peer(async(req,res)=>{assert.equal(req.method,'POST');assert.equal(req.url,'/fixture/history');
-    if(req.headers.pragma!==undefined||req.headers['cache-control']!==undefined){res.writeHead(400).end();return;}
-    assert.equal(req.headers['x-nimmee-fixture-session'],hToken);const parts=[];for await(const chunk of req)parts.push(chunk);assert.deepEqual(JSON.parse(Buffer.concat(parts).toString()),{cursor:null,limit:20});historyReads++;write(res,historyValue);});
+  const h=await peer(async(req,res)=>{assert.equal(req.method,'POST');assert.equal(req.url,'/fixture/history');assert.equal(req.headers['x-nimmee-fixture-session'],hToken);if(req.rawHeaders.length>48||Object.keys(req.headersDistinct).some(h=>!historyAllowedHeaders.has(h))||req.headers['content-type']!=='application/json; charset=utf-8'){historyRejected++;req.resume();res.writeHead(400);res.end();return;}const parts=[];for await(const chunk of req)parts.push(chunk);assert.deepEqual(JSON.parse(Buffer.concat(parts).toString()),{cursor:null,limit:20});historyReads++;write(res,historyValue);});
   const host=await startUsageHistoryWorkflow({usage:{url:u.url,token:uToken},history:{url:h.url,session:hToken},authority:()=>grant});
-  return {host,counts:()=>[usageReads,historyReads],setUsage(v:unknown){usageValue=v;},setHistory(v:unknown){historyValue=v;},setGrant(v:typeof grant){grant=v;},hold(){return gate={entered:deferred(),release:deferred()};},async close(){await host.close();await Promise.all([u.close(),h.close()]);}};
+  return {host,counts:()=>[usageReads,historyReads],historyRejected:()=>historyRejected,setUsage(v:unknown){usageValue=v;},setHistory(v:unknown){historyValue=v;},setGrant(v:typeof grant){grant=v;},hold(){return gate={entered:deferred(),release:deferred()};},async close(){await host.close();await Promise.all([u.close(),h.close()]);}};
 }
 function read(host:{url:string,session:string},path:string,opts:RequestInit={}){return fetch(host.url+path,{...opts,headers:{cookie:'fixture_session='+host.session,...opts.headers}});}
 test('native loopback facade keeps usage and history separate, strips identity and cursor, does not issue other routes',async t=>{
@@ -80,4 +79,14 @@ test('history rejects duplicate or ascending native occurrence times before proj
   f.setHistory({rows:[first,second],next:null});assert.equal((await read(f.host,'/fixture/history')).status,403);
   f.setHistory({rows:[first,{...second,due:'2027-02-01T00:00:00.000001Z'}],next:null});assert.equal((await read(f.host,'/fixture/history')).status,403);
   f.setHistory({rows:[{...second,due:'2027-02-01T00:00:00.000001Z'},first],next:null});const good=await read(f.host,'/fixture/history');assert.equal(good.status,200);assert.equal((await good.json()).rows.length,2);
+});
+
+test('history strict native request allowlist accepts one actual projected POST without cache-mode headers',async t=>{
+  const f=await setup();t.after(()=>f.close());
+  const response=await read(f.host,'/fixture/history');
+  assert.equal(f.historyRejected(),0,'Native strict header gate rejected the facade POST');
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  assert.deepEqual(await response.json(),{rows:[{due:history().rows[0].due,status:'reconciling'}],more:false});
+  assert.deepEqual(f.counts(),[0,1]);
 });
