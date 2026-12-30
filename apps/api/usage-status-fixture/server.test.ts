@@ -104,3 +104,43 @@ test('encoded, duplicate media, redirect, malformed UTF8 all fail closed without
  for(const k of ['encoded','dup','redirect','bad']){kind=k;const r=await read(host,status);assert.equal(r.status,403,k);assert.equal(r.headers.has('content-disposition'),false);assert.deepEqual(await r.json(),{error:'Unavailable'});}
  assert.equal(reads,4);assert.equal(redirectReads,0);
 });
+
+test('disconnecting a client or closing one admitted facade leaves sibling and foreign reads independent', {timeout:20_000}, async t=>{
+ const sharedToken=token(),foreignToken=token();const primary=report(),foreign={...report(),realized:[],reservations:[],realizedTotal:{count:'0',included:'0',prepaid:'0',risk:'0',reported:'0'},heldTotal:{count:'0',included:'0',prepaid:'0',maximum:'0'},unknownTotal:{count:'0',included:'0',prepaid:'0',maximum:'0'}};
+ let sharedReads=0,foreignReads=0;
+ type Gate={entered:ReturnType<typeof deferred>;release:ReturnType<typeof deferred>;closed:ReturnType<typeof deferred>;finished:ReturnType<typeof deferred>;destroyed?:boolean};
+ let next:Gate|undefined;const gates:Gate[]=[];
+ function hold(){const gate:Gate={entered:deferred(),release:deferred(),closed:deferred(),finished:deferred()};gates.push(gate);next=gate;return gate;}
+ const u=await peer(async(req,res)=>{
+  assert.equal(req.method,'GET');assert.equal(req.url,'/report?start='+start+'&end='+end);
+  if(req.headers.cookie==='fixture_session='+foreignToken){foreignReads++;write(res,foreign);return;}
+  assert.equal(req.headers.cookie,'fixture_session='+sharedToken);
+  sharedReads++;
+  if(next){const gate=next;next=undefined;res.once('close',gate.closed.resolve);gate.entered.resolve();await gate.release.promise;
+   try{gate.destroyed=res.destroyed;write(res,primary);}finally{gate.finished.resolve();}return;
+  }
+  write(res,primary);
+ });
+ const hosts:Awaited<ReturnType<typeof startUsageStatus>>[]=[];
+ t.after(async()=>{for(const gate of gates)gate.release.resolve();await Promise.all(hosts.map(h=>h.close()));await u.close();});
+ const openHost=async(credential:string)=>{const host=await startUsageStatus({usage:{url:u.url,token:credential},authority:()=>({generation:'one',canReadUsage:true})});hosts.push(host);return host;};
+ const one=await openHost(sharedToken),sibling=await openHost(sharedToken),other=await openHost(foreignToken);
+ function projected(v:ReturnType<typeof report>){const {wallet:_,allowances:__,...expected}=v;return expected;}
+ async function check(host:typeof one,v:ReturnType<typeof report>){const response=await read(host,status);assert.equal(response.status,200);assert.deepEqual(await response.json(),projected(v));}
+ await check(one,primary);await check(sibling,primary);await check(other,foreign);
+ const g=hold();const endpoint=new URL(one.url);const socket=connect(Number(endpoint.port),'127.0.0.1');let observed=0;
+ const clientClosed=new Promise<void>((resolve,reject)=>{socket.once('error',reject);socket.once('close',()=>resolve());socket.on('data',bytes=>{observed+=bytes.length;});});
+ socket.once('connect',()=>socket.write('GET '+status+' HTTP/1.1\r\nHost: '+endpoint.host+'\r\nCookie: fixture_session='+one.session+'\r\nConnection: close\r\n\r\n'));
+ await g.entered.promise;
+ await check(sibling,primary);await check(other,foreign);
+ socket.destroy();await clientClosed;await g.closed.promise;assert.equal(observed,0);
+ g.release.resolve();await g.finished.promise;assert.equal(g.destroyed,true);
+ await check(one,primary);
+ const h=hold();const held=assert.rejects(read(one,status));
+ await h.entered.promise;await one.close();await held;await h.closed.promise;
+ h.release.resolve();await h.finished.promise;assert.equal(h.destroyed,true);
+ assert.equal(sharedReads,6);assert.equal(foreignReads,2);
+ await check(sibling,primary);await check(other,foreign);
+ const before=sharedReads;const invalid=await read({...sibling,session:one.session},status);assert.equal(invalid.status,403);assert.deepEqual(await invalid.json(),{error:'Unavailable'});assert.equal(sharedReads,before);
+ await assert.rejects(read(one,status));assert.equal(sharedReads,before);
+});

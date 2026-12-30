@@ -1,5 +1,6 @@
 const form=document.getElementById("range"),status=document.getElementById("status"),results=document.getElementById("results"),provider=document.getElementById("provider"),metrics=document.getElementById("metrics"),rows=document.getElementById("rows"),labels=["Synthetic","Synthetic secondary"],rKeys=["count","included","prepaid","risk","reported"],hKeys=["count","included","prepaid","maximum"];
-let revision=0,controller=null,report=null,closed=false;
+const read=form.querySelector("button[type=submit]"),offlineMessage="Offline. Reconnect, then read usage status again.",onlineMessage="Connection restored. Read usage status again.";
+let revision=0,controller=null,report=null,closed=false,online=navigator.onLine;
 const fail=()=>{throw Error("Unavailable")};
 function check(ok){if(!ok)fail()}
 function day(value){check(typeof value==="string"&&/^\d{4}-\d{2}-\d{2}(?![\s\S])/u.test(value));const date=new Date(value+"T00:00:00Z");check(Number.isFinite(date.getTime())&&date.toISOString().slice(0,10)===value);return date.getTime()}
@@ -22,6 +23,8 @@ function sum(list,key){return list.reduce((n,r)=>n+BigInt(r[key]),0n)}
 function make(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e}
 function clear(){report=null;results.hidden=true;provider.replaceChildren(make("option","All providers"));provider.options[0].value="all";metrics.replaceChildren();rows.replaceChildren();document.getElementById("report-range").textContent="";document.getElementById("as-of").textContent=""}
 function invalidate(){revision++;controller?.abort();controller=null;clear()}
+function syncRead(){read.disabled=closed||!online||!navigator.onLine}
+function connectionChanged(){online=navigator.onLine;invalidate();syncRead();status.textContent=online?onlineMessage:offlineMessage}
 function render(){
  if(!report)return;
  const chosen=provider.value,select=list=>list.filter(r=>chosen==="all"||r.provider===chosen);
@@ -35,16 +38,18 @@ function render(){
 }
 async function readBounded(response,signal){check(response.status===200&&response.headers.get("content-type")==="application/json; charset=utf-8"&&response.headers.get("content-encoding")===null&&response.headers.get("trailer")===null&&response.headers.get("transfer-encoding")===null&&response.body);const length=response.headers.get("content-length");check(length!==null&&/^(0|[1-9]\d{0,5})(?![\s\S])/u.test(length)&&Number(length)<=100000);const reader=response.body.getReader(),decoder=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});let total=0,text="",complete=false;try{for(;;){signal.throwIfAborted();const {done,value}=await reader.read();if(done){complete=true;break}total+=value.byteLength;check(total<=100000);text+=decoder.decode(value,{stream:true})}signal.throwIfAborted();text+=decoder.decode();check(total===Number(length));return text}finally{if(!complete)void reader.cancel().catch(()=>{});reader.releaseLock()}}
 async function load(){
- if(closed)return;let selected;try{selected=range()}catch{invalidate();status.textContent="Choose a valid UTC date range of 1–93 days.";return}
- invalidate();const mine=revision,request=new AbortController();controller=request;const current=()=>!closed&&revision===mine&&controller===request&&form.elements.start.value===selected.start&&form.elements.end.value===selected.end,timer=setTimeout(()=>request.abort(),12000);status.textContent="Reading usage status…";
+ if(closed)return;if(!online||!navigator.onLine){invalidate();syncRead();status.textContent=offlineMessage;return}let selected;try{selected=range()}catch{invalidate();status.textContent="Choose a valid UTC date range of 1–93 days.";return}
+ invalidate();const mine=revision,request=new AbortController();controller=request;const current=()=>!closed&&online&&navigator.onLine&&revision===mine&&controller===request&&form.elements.start.value===selected.start&&form.elements.end.value===selected.end,timer=setTimeout(()=>request.abort(),12000);status.textContent="Reading usage status…";
  try{const response=await fetch("/fixture/status?"+new URLSearchParams(selected),{signal:request.signal,cache:"no-store",redirect:"error",credentials:"same-origin"});const next=validate(await readBounded(response,request.signal),selected);request.signal.throwIfAborted();if(!current())return;report=next;
  document.getElementById("report-range").textContent=next.start+" to "+next.end+" (end exclusive)";document.getElementById("as-of").textContent="As of "+next.asOf+" UTC";
  const present=new Set([...next.realized,...next.reservations].map(row=>row.provider));for(const label of labels.filter(label=>present.has(label))){const opt=make("option",label);opt.value=label;provider.append(opt)}render();results.hidden=false;status.textContent="Usage status loaded.";
  }catch{if(!current())return;clear();status.textContent="Usage unavailable. Check access or connection and read again."}finally{clearTimeout(timer);if(controller===request)controller=null}
 }
 form.addEventListener("submit",e=>{e.preventDefault();void load()});
-form.addEventListener("input",()=>{invalidate();status.textContent="Date range changed. Read usage status again."});
-provider.addEventListener("change",()=>{if(report&&["all",...labels].includes(provider.value))render();else invalidate()});
-window.addEventListener("pagehide",()=>{closed=true;invalidate()});
-window.addEventListener("pageshow",()=>{closed=false});
-window.addEventListener("offline",()=>{invalidate();status.textContent="Usage unavailable. Check access or connection and read again."});
+form.addEventListener("input",()=>{invalidate();status.textContent=online&&navigator.onLine?"Date range changed. Read usage status again.":offlineMessage});
+provider.addEventListener("change",()=>{if(!closed&&online&&navigator.onLine&&report&&["all",...labels].includes(provider.value))render();else invalidate()});
+window.addEventListener("pagehide",()=>{closed=true;invalidate();syncRead()});
+window.addEventListener("pageshow",event=>{const restored=closed||event.persisted;closed=false;if(restored||online!==navigator.onLine)connectionChanged();else syncRead()});
+window.addEventListener("offline",connectionChanged);
+window.addEventListener("online",connectionChanged);
+syncRead();if(!online)status.textContent=offlineMessage;
