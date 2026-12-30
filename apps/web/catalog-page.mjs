@@ -24,7 +24,7 @@ export function collectIndexedRows(catalog){
   throw Error("Public connector index unavailable");
 }
 function row(entry){
-  return `<li><div class="catalog-row"><strong class="catalog-name">${escapeText(entry.displayName)}</strong><span class="catalog-manifest">${escapeText(entry.manifestId)}</span><span class="catalog-test-id">${escapeText(entry.testId)}</span></div></li>`;
+  return `<li id="${entry.testId}" tabindex="-1"><a class="catalog-row" href="#${entry.testId}"><strong class="catalog-name">${escapeText(entry.displayName)}</strong><span class="catalog-manifest">${escapeText(entry.manifestId)}</span><span class="catalog-test-id">${escapeText(entry.testId)}</span></a></li>`;
 }
 export function renderPublicCatalogPage(catalog=loadIndexedCatalog()){
   const rows=collectIndexedRows(catalog);
