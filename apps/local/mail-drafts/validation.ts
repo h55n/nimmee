@@ -26,7 +26,7 @@ const DIGEST = /^[a-f0-9]{64}(?![\s\S])/;
 const DOT_ATOM = /^[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+(?:\.[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+)*(?![\s\S])/;
 const DOMAIN_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?![\s\S])/;
 const MAX_BODY_BYTES = 65536;
-const MAX_SUBJECT_BYTES = 512;
+export const MAX_SUBJECT_BYTES = 512;
 
 export function id(value: unknown): value is string { return typeof value === 'string' && ID.test(value); }
 export function revision(value: unknown): value is number {
@@ -57,6 +57,9 @@ export function parseFence(value: unknown): Fence | undefined {
 function validText(value: unknown, max: number, forbidden: RegExp): value is string {
   return typeof value==='string' && value.length<=max && Buffer.byteLength(value,'utf8')<=max &&
     Buffer.from(value,'utf8').toString('utf8')===value && !forbidden.test(value);
+}
+export function validDraftSubject(value: unknown): value is string {
+  return validText(value,MAX_SUBJECT_BYTES,/[\x00-\x1f\x7f-\x9f\u2028\u2029]/u);
 }
 function mailbox(value: unknown): string | undefined {
   if (typeof value!=='string' || value.length>254 || /[^\x21-\x7e]/.test(value)) return;
@@ -90,7 +93,7 @@ function recipientList(value: unknown, seen: Set<string>): string[] | undefined 
 }
 export function parseContent(value: unknown): DraftContent | undefined {
   if (!shaped(value,['to','cc','bcc','subject','body','attachments']) ||
-      !validText(value.subject,MAX_SUBJECT_BYTES,/[\x00-\x1f\x7f-\x9f\u2028\u2029]/u) ||
+      !validDraftSubject(value.subject) ||
       !validText(value.body,MAX_BODY_BYTES,/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/u) ||
       !Array.isArray(value.attachments)) return;
   const references=boundedArray(value.attachments,16);
