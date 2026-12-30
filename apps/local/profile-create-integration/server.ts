@@ -14,8 +14,12 @@ function send(res:ServerResponse,status:number,type:string,body:string){if(!res.
 function json(res:ServerResponse,status:number,value:unknown){const body=JSON.stringify(value);if(Buffer.byteLength(body)>BODY_LIMIT)throw new Refused(503);send(res,status,'application/json; charset=utf-8',body);}
 async function payload(req:IncomingMessage):Promise<unknown>{
   if(!/^application\/json(?:;\s*charset=utf-8)?$/iu.test(header(req,'content-type')??''))return invalid();const length=header(req,'content-length');if(length!==undefined&&(!/^\d+$/u.test(length)||Number(length)>BODY_LIMIT))throw new Refused(413);
+  const transfer=header(req,'transfer-encoding');
+  if(length===undefined?transfer!=='chunked':transfer!==undefined||!/^(0|[1-9][0-9]*)$/u.test(length))return invalid();
   const chunks:Buffer[]=[];let total=0,large=false;try{for await(const chunk of req as AsyncIterable<Buffer>){total+=chunk.length;if(total>BODY_LIMIT){large=true;chunks.length=0;}else if(!large)chunks.push(chunk);}}catch{return invalid();}
-  if(large)throw new Refused(413);try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));}catch{return invalid();}
+  if(large)throw new Refused(413);
+  if(!req.complete||req.rawTrailers.length||(length!==undefined&&Number(length)!==total))return invalid();
+  try{return JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(Buffer.concat(chunks)));}catch{return invalid();}
 }
 function sameScope(a:Authority|null,b:Authority):boolean{return !!a&&a.workspaceId===b.workspaceId&&a.subjectId===b.subjectId&&a.authorizationRevision===b.authorizationRevision&&a.policyRevision===b.policyRevision;}
 type Command=Readonly<{kind:'create';profile:Profile}>;
@@ -41,7 +45,15 @@ export async function startFixture(options:Readonly<{store:AgentProfiles;scope:A
   function headerTicket(req:IncomingMessage):string{const value=header(req,'x-nimmee-preview-ticket');if(!ticket(value))return invalid();return value;}
   function bodyTicket(raw:unknown):string{try{return parseTicket(raw);}catch{return invalid();}}
   const server=createServer({maxHeaderSize:4096},(req,res)=>{void(async()=>{try{
-    if(req.rawHeaders.length>48||header(req,'host')!==hostname)return deny();const supplied=header(req,'origin');if((supplied!==undefined&&supplied!==origin)||(req.method==='POST'&&supplied!==origin))return deny();
+    if(req.rawHeaders.length>48||header(req,'host')!==hostname)return deny();
+    if(header(req,'content-encoding')!==undefined||header(req,'trailer')!==undefined)return deny();
+    if(req.method==='GET'){
+      const length=header(req,'content-length');
+      if(header(req,'transfer-encoding')!==undefined||(length!==undefined&&length!=='0'))return deny();
+      for await(const _chunk of req)return deny();
+      if(!req.complete||req.rawTrailers.length!==0)return deny();
+    }
+    const supplied=header(req,'origin');if((supplied!==undefined&&supplied!==origin)||(req.method==='POST'&&supplied!==origin))return deny();
     const path=req.url??'',asset=assets.get(path);if(req.method==='GET'){
       const length=header(req,'content-length');if(header(req,'transfer-encoding')!==undefined||(length!==undefined&&length!=='0'))return deny();
       if(asset){let body=asset.body;if(path==='/'){admitted(req);body=body.replace('<meta name="nimmee-fixture-session" content="">','<meta name="nimmee-fixture-session" content="'+session+'">');}send(res,200,asset.type,body);return;}

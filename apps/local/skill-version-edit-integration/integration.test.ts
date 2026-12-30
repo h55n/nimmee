@@ -1,3 +1,30 @@
+import {connect} from 'node:net';
+async function rawStatus(host:{url:string;session:string},target:string,headers:string,body:string){
+  const socket=connect(Number(new URL(host.url).port),'127.0.0.1');
+  socket.setTimeout(3000,()=>socket.destroy(new Error('No response')));
+  try{
+    socket.write(target+' HTTP/1.1\r\nHost: '+new URL(host.url).host+'\r\nConnection: close\r\nOrigin: '+host.url+'\r\nx-nimmee-fixture-session: '+host.session+'\r\n'+headers+'\r\n\r\n'+body);
+    let response='';
+    for await(const chunk of socket)response+=String(chunk);
+    return Number(response.split(' ')[1]);
+  }finally{socket.destroy();}
+}
+
+async function rejectMalformed(host:{url:string;session:string},path:string,value:unknown){
+  const body=JSON.stringify(value),size=Buffer.byteLength(body);
+  const chunks=size.toString(16)+'\r\n'+body+'\r\n0\r\n';
+  for(const [headers,data] of [
+    ['Transfer-Encoding: gzip, chunked',chunks+'\r\n'],
+    ['Transfer-Encoding: chunked',chunks+'X-Test: x\r\n\r\n'],
+    ['Trailer: X-Test\r\nTransfer-Encoding: chunked',chunks+'\r\n'],
+    ['Content-Encoding: identity\r\nContent-Length: '+size,body],
+    ['Content-Length: 0'+size,body],
+    ['Content-Length: '+(size+3),'\ufeff'+body]
+  ] as const){
+    const status=await rawStatus(host,'POST /fixture/'+path,'Content-Type: application/json\r\n'+headers,data);
+    assert.ok(status>=400&&status<500,String(status));
+  }
+}
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createFixture,request,owner,skill,agent,original,candidate,type Host} from './fixture.ts';
@@ -13,6 +40,7 @@ test('exact edit, discard, independent approval, durable version and pin retenti
     assert.equal((await approval(h,first.ticket)).approved,false);f.approve(h);
     const discard=await request(h,'/fixture/cancel',{ticket:first.ticket});assert.equal(discard.status,200);assert.equal(parseCancelled(await discard.json()),true);await refused(await request(h,'/fixture/save',{ticket:first.ticket}),409);assert.deepEqual(f.evidence(),before);
     const p=await preview(h,saved.ticket,candidate);assert.notEqual(p.ticket,first.ticket);assert.equal((await approval(h,p.ticket)).approved,false);f.approve(h);assert.equal((await approval(h,p.ticket)).approved,true);
+    await rejectMalformed(h,'save',{ticket:p.ticket});assert.deepEqual(f.evidence(),before);
     const r=await request(h,'/fixture/save',{ticket:p.ticket});assert.equal(r.status,200);const result=parseResult(await r.json());assert.deepEqual(result,{ticket:p.ticket,state:'confirmed',current:{revision:2,digest:p.contentDigest,text:candidate}});
     const after=f.evidence();assert.deepEqual(after.counts,[2,1,1,3]);assert.deepEqual(f.store.readVersion(owner,skill,f.seeded.digest),{...original,declaredTools:[]});assert.deepEqual(f.store.readPin(owner,skill,agent),{revision:1,digest:f.seeded.digest,enabled:true});
     await refused(await request(h,'/fixture/save',{ticket:p.ticket}),409);

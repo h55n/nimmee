@@ -17,8 +17,12 @@ function send(res:ServerResponse,status:number,type:string,body:string){if(!res.
 function json(res:ServerResponse,status:number,value:unknown){const body=JSON.stringify(value);if(Buffer.byteLength(body)>BODY_LIMIT)return refuse(503);send(res,status,'application/json; charset=utf-8',body);}
 async function payload(req:IncomingMessage):Promise<unknown>{
   if(!/^application\/json(?:;\s*charset=utf-8)?$/iu.test(header(req,'content-type')??''))return refuse(422);const length=header(req,'content-length');if(length!==undefined&&(!/^\d+$/u.test(length)||Number(length)>BODY_LIMIT))return refuse(413);
+  const transfer=header(req,'transfer-encoding');
+  if(length===undefined?transfer!=='chunked':transfer!==undefined||!/^(0|[1-9][0-9]*)$/u.test(length))return refuse(422);
   const chunks:Buffer[]=[];let total=0,large=false;try{for await(const chunk of req as AsyncIterable<Buffer>){total+=chunk.length;if(total>BODY_LIMIT){large=true;chunks.length=0;}else if(!large)chunks.push(chunk);}}catch{return refuse(422);}
-  if(large)return refuse(413);try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));}catch{return refuse(422);}
+  if(large)return refuse(413);
+  if(!req.complete||req.rawTrailers.length||(length!==undefined&&Number(length)!==total))return refuse(422);
+  try{return JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(Buffer.concat(chunks)));}catch{return refuse(422);}
 }
 const sameScope=(a:SkillScope|null,b:SkillScope)=>!!a&&a.workspace===b.workspace&&a.member===b.member&&a.authorityRevision===b.authorityRevision;
 export async function startFixture(options:Readonly<{store:SkillRegistry;skill:string;scope:SkillScope;currentScope:()=>SkillScope|null;reviewAccepted:(proof:Proof)=>boolean;port?:number;session?:string}>){
@@ -50,7 +54,15 @@ export async function startFixture(options:Readonly<{store:SkillRegistry;skill:s
     return parseResult({ticket:p.ticket,state:confirmed?'confirmed':'observed',current:actual});
   }
   const server=createServer({maxHeaderSize:4096},(req,res)=>{void(async()=>{try{
-    if(req.rawHeaders.length>48||header(req,'host')!==hostname)return refuse(403);const supplied=header(req,'origin');if((supplied!==undefined&&supplied!==origin)||(req.method==='POST'&&supplied!==origin))return refuse(403);
+    if(req.rawHeaders.length>48||header(req,'host')!==hostname)return refuse(403);
+    if(header(req,'content-encoding')!==undefined||header(req,'trailer')!==undefined)return refuse(403);
+    if(req.method==='GET'){
+      const length=header(req,'content-length');
+      if(header(req,'transfer-encoding')!==undefined||(length!==undefined&&length!=='0'))return refuse(403);
+      for await(const _chunk of req)return refuse(403);
+      if(!req.complete||req.rawTrailers.length!==0)return refuse(403);
+    }
+    const supplied=header(req,'origin');if((supplied!==undefined&&supplied!==origin)||(req.method==='POST'&&supplied!==origin))return refuse(403);
     const path=req.url??'',asset=assets.get(path);
     if(req.method==='GET'){
       const length=header(req,'content-length');if(header(req,'transfer-encoding')!==undefined||(length!==undefined&&length!=='0'))return refuse(403);

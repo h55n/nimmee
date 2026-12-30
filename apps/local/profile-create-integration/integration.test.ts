@@ -1,3 +1,30 @@
+import {connect} from 'node:net';
+async function rawStatus(host:{url:string;session:string},target:string,headers:string,body:string){
+  const socket=connect(Number(new URL(host.url).port),'127.0.0.1');
+  socket.setTimeout(3000,()=>socket.destroy(new Error('No response')));
+  try{
+    socket.write(target+' HTTP/1.1\r\nHost: '+new URL(host.url).host+'\r\nConnection: close\r\nOrigin: '+host.url+'\r\nx-nimmee-fixture-session: '+host.session+'\r\n'+headers+'\r\n\r\n'+body);
+    let response='';
+    for await(const chunk of socket)response+=String(chunk);
+    return Number(response.split(' ')[1]);
+  }finally{socket.destroy();}
+}
+
+async function rejectMalformed(host:{url:string;session:string},path:string,value:unknown){
+  const body=JSON.stringify(value),size=Buffer.byteLength(body);
+  const chunks=size.toString(16)+'\r\n'+body+'\r\n0\r\n';
+  for(const [headers,data] of [
+    ['Transfer-Encoding: gzip, chunked',chunks+'\r\n'],
+    ['Transfer-Encoding: chunked',chunks+'X-Test: x\r\n\r\n'],
+    ['Trailer: X-Test\r\nTransfer-Encoding: chunked',chunks+'\r\n'],
+    ['Content-Encoding: identity\r\nContent-Length: '+size,body],
+    ['Content-Length: 0'+size,body],
+    ['Content-Length: '+(size+3),'\ufeff'+body]
+  ] as const){
+    const status=await rawStatus(host,'POST /fixture/'+path,'Content-Type: application/json\r\n'+headers,data);
+    assert.ok(status>=400&&status<500,String(status));
+  }
+}
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createFixture,owner,sample} from './fixture.ts';
@@ -13,7 +40,8 @@ async function using<T>(f:Fixture,run:(host:Host)=>Promise<T>):Promise<T>{const 
 test('native independently approved create commits exactly one profile, version and receipt; exact replay/reopen',async()=>{
   const f=createFixture();try{const before=f.evidence();assert.deepEqual(before.counts,[0,0,0]);
     const known=await using(f,async host=>{const p=await pending(host);assert.ok(sameProfile(p.profile,canonical));assert.deepEqual(f.evidence(),before);await approval(host,p,false);await unavailable(await call(host,'create',{ticket:p.ticket}));assert.equal(f.confirmations(),0);assert.deepEqual(f.evidence(),before);
-      f.approve(host);await approval(host,p,true);const first=await call(host,'create',{ticket:p.ticket});assert.equal(first.status,200);assert.equal(first.headers.get('cache-control'),'no-store');const raw=await first.text(),result=parseCommit(JSON.parse(raw));
+      f.approve(host);await approval(host,p,true);await rejectMalformed(host,'create',{ticket:p.ticket});assert.deepEqual(f.evidence(),before);
+    const first=await call(host,'create',{ticket:p.ticket});assert.equal(first.status,200);assert.equal(first.headers.get('cache-control'),'no-store');const raw=await first.text(),result=parseCommit(JSON.parse(raw));
       assert.equal(result.replay,false);assert.equal(result.revision,1);assert.ok(sameProfile(result.profile,canonical));const record=host.knownCommit();assert.ok(record);assert.ok(!raw.includes(record.id)&&!raw.includes(record.proof.reviewDigest)&&!raw.includes(record.proof.reviewId)&&!raw.includes(record.key));
       const after=f.evidence();assert.deepEqual(after.counts,[1,1,1]);const replay=await call(host,'create',{ticket:p.ticket});assert.equal(replay.status,200);const repeated=parseCommit(await replay.json());assert.equal(repeated.replay,true);assert.ok(sameProfile(repeated.profile,canonical));assert.equal(f.confirmations(),1);assert.deepEqual(f.evidence(),after);
       const manual=await call(host,'result',undefined,p.ticket);assert.equal(manual.status,200);assert.ok(sameProfile(parseSaved(await manual.json()).profile,canonical));assert.deepEqual(f.evidence(),after);return record;
