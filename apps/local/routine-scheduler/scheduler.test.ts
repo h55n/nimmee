@@ -15,6 +15,8 @@ const intruder: Authority = { ...owner, subjectId: 'other-owner-fake' };
 const baseTime = Date.parse('2026-12-01T00:00:00.000Z');
 const initial = '2026-12-01T00:00:00.000Z';
 const rid = 'daily-fake';
+const fixtureRoot = process.env.NIMMEE_ROUTINE_TEST_ROOT ?? tmpdir();
+const retainFixtures = process.env.NIMMEE_ROUTINE_RETAIN_FIXTURES === '1';
 const fixtureScope: Broker = r => [owner, host, otherOwner, otherHost, intruder].some(x => x.role === r.role &&
   x.workspaceId === r.workspaceId && x.subjectId === r.subjectId && x.revision === r.revision);
 
@@ -23,12 +25,12 @@ function spec(missed: RoutineSpec['missed'] = { kind: 'skip' }, interval = 60): 
 }
 
 function fixture(at = baseTime, authorize = fixtureScope) {
-  const dir = mkdtempSync(join(tmpdir(), 'nimmee-routine-fixture-'));
+  const dir = mkdtempSync(join(fixtureRoot, 'nimmee-routine-fixture-'));
   const file = join(dir, 'routine.sqlite');
   let now = at, service = new RoutineScheduler(file, { authorize, clock: () => now });
   return { file, now: (value: number) => { now = value; }, get service() { return service; },
     reopen() { service.close(); service = new RoutineScheduler(file, { authorize, clock: () => now }); },
-    cleanup() { service.close(); rmSync(dir, { recursive: true, force: true }); } };
+    cleanup() { service.close(); if (!retainFixtures) rmSync(dir, { recursive: true, force: true }); } };
 }
 
 function advanced(x: Tick): Extract<Tick, { kind: 'advanced' }> {
@@ -271,7 +273,7 @@ test('abrupt loss inside the write rolls back occurrence/outbox; a committed exi
 });
 
 test('reject foreign namesake and recognized-id drift without changing their rows or SQLite settings', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'nimmee-routine-foreign-'));
+  const dir = mkdtempSync(join(fixtureRoot, 'nimmee-routine-foreign-'));
   try {
     for (const [name, app, v] of [['foreign',0,0], ['namesake',0x4e535243,1]] as const) {
       const file = join(dir, name + '.sqlite');
@@ -288,7 +290,7 @@ test('reject foreign namesake and recognized-id drift without changing their row
         assert.equal(unchanged.prepare('PRAGMA journal_mode').get()?.journal_mode, 'delete');
       } finally { unchanged.close(); }
     }
-  } finally { rmSync(dir,{ recursive: true, force: true }); }
+  } finally { if (!retainFixtures) rmSync(dir,{ recursive: true, force: true }); }
 });
 
 test('accept Unicode scalar IDs and reject invalid ranges, oversize policies and unsupported inputs', () => {
@@ -336,5 +338,159 @@ test('offer limit and cursor page only the requested routine and current revisio
     assert.equal(page.length, 2);
     assert.deepEqual([...page,...f.service.offerOutbox(host, rid, page[1].cursor, 2)], expected);
     assert.deepEqual(f.service.offerOutbox(host, rid, expected[3].cursor, 2), []);
+  } finally { f.cleanup(); }
+});
+
+function durableRows(file: string) {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    return {
+      clocks: db.prepare('SELECT * FROM workspace_clock ORDER BY workspace').all(),
+      routines: db.prepare('SELECT * FROM routine ORDER BY workspace,id').all(),
+      revisions: db.prepare('SELECT * FROM revision ORDER BY workspace,routine,number').all(),
+      occurrences: db.prepare('SELECT * FROM occurrence ORDER BY number').all(),
+      outbox: db.prepare('SELECT * FROM outbox ORDER BY number').all(),
+    };
+  } finally { db.close(); }
+}
+
+test('historical occurrence inspection retains the exact original revision after edit and restart', t => {
+  const f = fixture();
+  try {
+    const a = f.service.save(owner, rid, null, { ...spec({ kind: 'latest', graceSeconds: 45 }),
+      timeZone: 'America/New_York' }, true);
+    f.now(baseTime + 220_000);
+    const first = advanced(f.service.tick(host, rid));
+    assert.ok(first.skipped);
+    assert.equal(first.queued.length, 1);
+    assert.equal(first.queued[0].kind, 'late');
+    const b = f.service.save(owner, rid, a.revision, { ...spec({ kind: 'catch-up', graceSeconds: 120, limit: 2 }, 90),
+      timeZone: 'Asia/Tokyo' }, true);
+    f.now(baseTime + 270_000);
+    const second = advanced(f.service.tick(host, rid));
+    assert.equal(second.queued.length, 1);
+    assert.equal(second.queued[0].kind, 'queued');
+    assert.deepEqual(f.service.history(owner, rid), [first.skipped, ...first.queued, ...second.queued]);
+    assert.deepEqual(f.service.get(owner, rid).schedule, b.schedule);
+    assert.notDeepEqual(a.schedule, b.schedule);
+    f.reopen();
+    const before = durableRows(f.file);
+    const latest = f.service.get(owner, rid);
+    const offered = f.service.offerOutbox(host, rid);
+    f.now(baseTime);
+    t.mock.method(Intl, 'DateTimeFormat', () => { throw new Error('Historical inspection must not resolve a zone again'); });
+    for (const occurrence of [first.skipped, first.queued[0]]) {
+      assert.deepEqual(f.service.inspectOccurrence(owner, rid, occurrence.cursor), { occurrence, schedule: a.schedule });
+    }
+    assert.deepEqual(f.service.inspectOccurrence(owner, rid, second.queued[0].cursor), { occurrence: second.queued[0], schedule: b.schedule });
+    const editedCopy = f.service.inspectOccurrence(owner, rid, first.queued[0].cursor);
+    editedCopy.schedule.timeZone = 'changed-only-in-returned-copy';
+    assert.deepEqual(f.service.inspectOccurrence(owner, rid, first.queued[0].cursor).schedule, a.schedule);
+    assert.deepEqual(f.service.get(owner, rid), latest);
+    f.now(baseTime + 270_000);
+    assert.deepEqual(f.service.offerOutbox(host, rid), offered);
+    assert.deepEqual(durableRows(f.file), before);
+    assert.equal(before.revisions.length, 2);
+    assert.equal(before.occurrences.length, 3);
+    assert.equal(before.outbox.length, 2);
+  } finally { f.cleanup(); }
+});
+
+test('historical occurrence inspection binds all current owner, tenant, routine and cursor fields', () => {
+  let grant = 1, recheck = false, checks = 0, throwAtRecheck = false;
+  const authorize: Broker = r => {
+    if (r.workspaceId !== owner.workspaceId || r.subjectId !== owner.subjectId || r.role !== 'owner') return fixtureScope(r);
+    if (r.revision !== grant) return false;
+    if (recheck && ++checks > 1) {
+      if (throwAtRecheck) throw new Error('synthetic private broker canary');
+      return false;
+    }
+    return true;
+  };
+  const f = fixture(baseTime, authorize);
+  try {
+    f.service.save(owner, rid, null, spec(), true);
+    f.service.save(owner, 'other-routine', null, spec(), true);
+    f.service.save(otherOwner, rid, null, spec(), true);
+    f.now(baseTime + 60_000);
+    const one = advanced(f.service.tick(host, rid)).queued[0];
+    const foreignRoutine = advanced(f.service.tick(host, 'other-routine')).queued[0];
+    const foreignWorkspace = advanced(f.service.tick(otherHost, rid)).queued[0];
+    const before = durableRows(f.file);
+    for (const [scope, routineId, cursor] of [
+      [intruder, rid, one.cursor], [otherOwner, rid, one.cursor],
+      [owner, rid, foreignWorkspace.cursor], [owner, rid, foreignRoutine.cursor],
+      [owner, 'missing-routine', one.cursor], [owner, rid, Number.MAX_SAFE_INTEGER],
+    ] as const) {
+      assert.throws(() => f.service.inspectOccurrence(scope, routineId, cursor), /^Error: occurrence_not_found$/);
+    }
+    assert.throws(() => f.service.inspectOccurrence(host, rid, one.cursor), /^Error: not_authorized$/);
+    for (const cursor of [0, -1, 1.5, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1, '1' as unknown as number]) {
+      assert.throws(() => f.service.inspectOccurrence(owner, rid, cursor), /invalid_integer/);
+    }
+    for (const bad of ['', '\0', '🪨'.repeat(257)]) assert.throws(
+      () => f.service.inspectOccurrence(owner, bad, one.cursor), /invalid_id/);
+    grant = 2;
+    assert.throws(() => f.service.inspectOccurrence(owner, rid, one.cursor), /^Error: not_authorized$/);
+    const current = { ...owner, revision: grant };
+    assert.deepEqual(f.service.inspectOccurrence(current, rid, one.cursor).occurrence, one);
+    assert.deepEqual(f.service.inspectOccurrence(otherOwner, rid, foreignWorkspace.cursor).occurrence, foreignWorkspace);
+    recheck = true;
+    checks = 0;
+    assert.throws(() => f.service.inspectOccurrence(current, rid, one.cursor), /^Error: not_authorized$/);
+    assert.equal(checks, 2);
+    checks = 0;
+    throwAtRecheck = true;
+    assert.throws(() => f.service.inspectOccurrence(current, rid, one.cursor), /^Error: not_authorized$/);
+    assert.deepEqual(durableRows(f.file), before);
+  } finally { f.cleanup(); }
+});
+
+test('historical occurrence inspection projects each reviewed rule kind without new calendar preview', () => {
+  const f = fixture();
+  const rules: RoutineSpec['rule'][] = [
+    { kind: 'once', date: '2026-12-01', time: '00:01' },
+    { kind: 'interval', anchorUtc: initial, everySeconds: 60 },
+    { kind: 'weekly', isoWeekday: 2, time: '00:01' },
+    { kind: 'monthly', day: 1, time: '00:01' },
+    { kind: 'last-day', time: '00:01' },
+    { kind: 'annual', month: 12, day: 1, time: '00:01' },
+  ];
+  try {
+    const saved = rules.map((rule, i) => f.service.save(owner, 'rule-' + i, null, { rule, timeZone: 'UTC', missed: { kind: 'skip' } }, true));
+    const ordered = saved.sort((x, y) => Date.parse(x.nextDue!) - Date.parse(y.nextDue!));
+    for (const routine of ordered) {
+      f.now(Date.parse(routine.nextDue!));
+      const occurrence = advanced(f.service.tick(host, routine.id)).queued[0];
+      assert.deepEqual(f.service.inspectOccurrence(owner, routine.id, occurrence.cursor), { occurrence, schedule: routine.schedule });
+    }
+    const before = durableRows(f.file);
+    assert.equal(before.revisions.length, rules.length);
+    assert.equal(before.occurrences.length, rules.length);
+  } finally { f.cleanup(); }
+});
+
+test('historical occurrence inspection fails closed for malformed stored revision data', () => {
+  const f = fixture();
+  try {
+    f.service.save(owner, rid, null, spec(), true);
+    f.now(baseTime + 60_000);
+    const occurrence = advanced(f.service.tick(host, rid)).queued[0];
+    const db = new DatabaseSync(f.file);
+    try {
+      for (const [rule, zone, policy] of [
+        ['{"kind":"interval","anchorUtc":"synthetic-private-canary","everySeconds":60}', 'UTC', '{"kind":"skip"}'],
+        [JSON.stringify({ ...spec().rule as object, extra: 'synthetic-private-canary' }), 'UTC', '{"kind":"skip"}'],
+        [JSON.stringify(spec().rule), 'UTC', '{"kind":"skip","extra":"synthetic-private-canary"}'],
+        [JSON.stringify(spec().rule), 'x'.repeat(3_000), '{"kind":"skip"}'],
+        ['{invalid-synthetic-record', 'UTC', '{"kind":"skip"}'],
+      ]) {
+        db.prepare('UPDATE revision SET rule=?,zone=?,policy=? WHERE workspace=? AND routine=? AND number=?')
+          .run(rule, zone, policy, owner.workspaceId, rid, 1);
+        const unchanged = durableRows(f.file);
+        assert.throws(() => f.service.inspectOccurrence(owner, rid, occurrence.cursor), /^Error: (invalid_record|occurrence_not_found)$/);
+        assert.deepEqual(durableRows(f.file), unchanged);
+      }
+    } finally { db.close(); }
   } finally { f.cleanup(); }
 });
