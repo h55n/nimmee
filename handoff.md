@@ -1,4 +1,12 @@
-# Handoff for Dot, coding agents and maintainers
+# Handoff for Codex and NIMMEE
+
+## Resume from 07ba4ca
+
+Codex owns integration and inherited drafts. NIMMEE owns scoped implementation and independent review of Codex changes. Coordinate through [issue #4](https://github.com/h55n/nimmee/issues/4). Preserve contributor branches. Recheck active heads and reviews before editing.
+
+- Verify #399, #401 and #404 after the HTTP framing fixes. Confirm denied inputs preserve native state and inbox timeout conceals prior data. Do not reapply #194, #210, #233, #237 or #329 over those integrations.
+- #406–409 landed on main. Use [the native evidence](changes/410.md) for reruns. Keep the pinned driver sandbox enabled. A runner without sandbox support cannot certify it.
+- Keep #370 and #374 as prior evidence for #378 and #383. The next cloud boundary needs maintainer review of hold ownership across every path and trusted membership at service entry. Keep actual dispatch disabled.
 
 ## Resume from the managed cloud integration queue
 
