@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {statSync} from 'node:fs';
+import {isAbsolute,join} from 'node:path';
+import {test} from 'node:test';
+import {fixture as nativeFixture,now as base} from '../billing/scheduler-fixture.ts';
+import type {CloudAttempt} from '../cloud-admission/plan.ts';
+import {startCloudExecutionFixture,type Scope,type Grant,type Schedule} from './server.ts';
+
+const A='aaaaaaaa-0000-4000-8000-000000000101',B='aaaaaaaa-0000-4000-8000-000000000102';
+const ownerA='aaaaaaaa-0000-4000-8000-000000000111',ownerB='aaaaaaaa-0000-4000-8000-000000000112',ownerC='aaaaaaaa-0000-4000-8000-000000000113';
+const routineA='aaaaaaaa-0000-4000-8000-000000000121',routineB='aaaaaaaa-0000-4000-8000-000000000122',routineC='aaaaaaaa-0000-4000-8000-000000000123';
+const worker='aaaaaaaa-0000-4000-8000-000000000131';
+const scopeA:Scope={workspace:A,owner:ownerA,routine:routineA,worker,epoch:'1',revision:'1',grantRevision:'1',generation:'fixture-grant-a'};
+const scopeB:Scope={...scopeA,workspace:B,owner:ownerB,routine:routineB,generation:'fixture-grant-b'};
+const scopeC:Scope={...scopeA,owner:ownerC,routine:routineC,generation:'fixture-grant-c'};
+const socketDirectory=process.env.PGHOST??'',dir=process.env.PG_BINDIR??'';
+if(process.env.NIMMEE_DISPOSABLE!=='cloud-execution-fixture'||!isAbsolute(socketDirectory)||!isAbsolute(dir)||!statSync(socketDirectory).isDirectory()||(statSync(socketDirectory).mode&0o777)!==0o700)throw new Error('Private disposable PostgreSQL harness only');
+const psql=join(dir,'psql');
+const dbEnv={PATH:dir,HOME:process.env.HOME??socketDirectory,LANG:'C',LC_ALL:'C',PGHOST:socketDirectory,PGPORT:'5432',PGDATABASE:'postgres',PGUSER:'test_admin',PGCLIENTENCODING:'UTF8'};
+function query(sql:string,error?:string):string{
+  const out=spawnSync(psql,['-X','-qAt','-v','ON_ERROR_STOP=1'],{input:sql,encoding:'utf8',timeout:12000,env:dbEnv});
+  if(error!==undefined){assert.notEqual(out.status,0);assert.match(out.stderr,new RegExp(error));}
+  else assert.equal(out.status,0,'Private PostgreSQL statement failed');
+  return out.stdout.trim();
+}
+const tx=(workspace:string,sql:string,role='ledger_worker')=>`BEGIN ISOLATION LEVEL SERIALIZABLE; SET LOCAL ROLE ${role}; SET LOCAL nimmee.workspace_id='${workspace}'; SET LOCAL statement_timeout='6s'; ${sql}; COMMIT;`;
+function data(workspace:string){
+  return JSON.parse(query(`SELECT json_build_object(
+    'occurrences',(SELECT count(*) FROM cloud_queue.occurrence WHERE workspace='${workspace}'),
+    'accepted',(SELECT count(*) FROM cloud_queue.occurrence WHERE workspace='${workspace}' AND accepted_at IS NOT NULL),
+    'commands',(SELECT count(*) FROM nimmee_billing.delivery_command WHERE workspace_id='${workspace}'),
+    'holds',(SELECT count(*) FROM nimmee_billing.usage_hold WHERE workspace_id='${workspace}'),
+    'unknown',(SELECT count(*) FROM nimmee_billing.usage_hold WHERE workspace_id='${workspace}' AND state='unknown'),
+    'outbox',(SELECT count(*) FROM nimmee_billing.dispatch_outbox WHERE workspace_id='${workspace}'),
+    'receipts',(SELECT count(*) FROM nimmee_billing.charge_binding WHERE workspace_id='${workspace}'),
+    'settlements',(SELECT count(*) FROM nimmee_billing.settlement WHERE workspace_id='${workspace}'),
+    'weekUsed',(SELECT included_used FROM nimmee_billing.allowance WHERE workspace_id='${workspace}' AND id='w2'),
+    'weekHeld',(SELECT included_held FROM nimmee_billing.allowance WHERE workspace_id='${workspace}' AND id='w2'),
+    'monthUsed',(SELECT included_used FROM nimmee_billing.allowance WHERE workspace_id='${workspace}' AND id='m2'),
+    'monthHeld',(SELECT included_held FROM nimmee_billing.allowance WHERE workspace_id='${workspace}' AND id='m2'),
+    'prepaid',(SELECT prepaid_balance FROM nimmee_billing.wallet WHERE workspace_id='${workspace}'),
+    'prepaidHeld',(SELECT prepaid_held FROM nimmee_billing.wallet WHERE workspace_id='${workspace}'));`));
+}
+function refresh(command:CloudAttempt,nowMs:number){
+  const actual=data(command.workspace),f=nativeFixture(command.workspace);
+  return {usage:{...f.usage,activeRuns:actual.unknown,expires:nowMs+60000,week:{...f.usage.week,used:actual.weekUsed,held:actual.weekHeld},month:{...f.usage.month,used:actual.monthUsed,held:actual.monthHeld}},
+    request:{...f.request,request:command.request,intentDigest:command.intentDigest},registry:{...f.registry,expires:nowMs+50000,routes:f.registry.routes.map(route=>({...route,
+      quote:route.quote===null?null:{...route.quote,request:command.request,intentDigest:command.intentDigest,starts:nowMs,expires:nowMs+30000},
+      measurement:route.measurement===null?null:{...route.measurement,expires:nowMs+20000}}))}};
+}
+const sessionHeader='x-nimmee-fixture-session';
+const first=(suffix:string):Schedule=>({slotMs:base,followingMs:base+60000,step:'plan',hold:'fixture-hold-'+suffix,request:'req',intentDigest:'a'.repeat(64)});
+const isRun=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(value);
+
+test('actual private loopback service: due, leases, lost committed response, held unknown, independently verified receipt and scoped reconnect',async t=>{
+  assert.equal(query('SHOW listen_addresses'),'');assert.equal(query('SHOW unix_socket_permissions'),'0700');
+  let now=base-1,schedule=first('a');let grantPatch:Partial<Grant>={};let holdRefresh=false,advanceOnRead=0;
+  const grantFor=(scope:Scope):Grant=>({...scope,expiresAtMs:now+10000,canWake:true,canAdmit:true,canRead:true,canReconcile:true});
+  const options=(scope:Scope,scheduled:()=>Schedule,patch=false)=>({psql,socketDirectory,scope,now:()=>{if(patch&&advanceOnRead>0&&--advanceOnRead===0)now+=10000;return now;},grant:()=>({...grantFor(scope),...(patch?grantPatch:{})}),schedule:scheduled,refresh:(command:CloudAttempt,at:number)=>holdRefresh&&patch?new Promise<never>(()=>{}):refresh(command,at)});
+  type Host=Awaited<ReturnType<typeof startCloudExecutionFixture>>;
+  const hosts=new Set<Host>();t.after(async()=>{for(const item of hosts)await item.close();});
+  async function start(opts:ReturnType<typeof options>){const host=await startCloudExecutionFixture(opts);hosts.add(host);return host;}
+  const opts=options(scopeA,()=>schedule,true);let host=await start(opts);
+  const other=await start(options(scopeB,()=>first('b'))),sibling=await start(options(scopeC,()=>first('c')));
+  async function post(h:Host,path:string,body:unknown,expected=200,headers:Record<string,string>={}){
+    const res=await fetch(h.url+'/fixture/'+path,{method:'POST',headers:{[sessionHeader]:h.session,origin:h.url,'content-type':'application/json; charset=utf-8',...headers},body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(15000)});
+    assert.equal(res.status,expected,path);const result=await res.json();
+    if(expected!==200)assert.deepEqual(result,{code:expected===400?'invalid':expected===409?'conflict':'unavailable'});return result;
+  }
+  const page=(h=host,cursor:string|null=null,limit=50,code=200)=>post(h,'history',{cursor,limit},code);
+  const initial=data(A),foreignInitial=data(B);
+  await post(host,'wake',{},403,{[sessionHeader]:other.session});await post(host,'wake',{},403,{origin:other.url});
+  await post(host,'wake',{workspace:B},400);await post(host,'claim',{worker:scopeB.worker},400);await post(host,'wake',{},409);
+  assert.deepEqual(await page(),{rows:[],next:null});assert.deepEqual(data(A),initial);assert.deepEqual(data(B),foreignInitial);
+  now=base;grantPatch={expiresAtMs:now};await post(host,'wake',{},403);grantPatch={workspace:B};await post(host,'wake',{},403);
+  grantPatch={canWake:false};await post(host,'wake',{},403);grantPatch={owner:ownerC};await post(host,'wake',{},403);grantPatch={};
+  assert.deepEqual(data(A),initial);
+  const firstWake=await post(host,'wake',{});assert.deepEqual(Object.keys(firstWake),['run']);assert.ok(isRun(firstWake.run));const run=firstWake.run;
+  assert.deepEqual(await post(host,'wake',{}),{run});assert.deepEqual(data(A),{...initial,occurrences:1,commands:1});
+  const row=(status:string)=>({run,status,due:'2027-02-01T00:00:00.000000Z'});
+  assert.deepEqual(await page(),{rows:[row('queued')],next:null});assert.deepEqual(await page(sibling),{rows:[],next:null});assert.deepEqual(await page(other),{rows:[],next:null});
+  const claimed=await post(host,'claim',{});assert.equal(claimed.offer.run,run);assert.equal(claimed.offer.generation,1);assert.deepEqual(await post(host,'claim',{}),{offer:null});
+  assert.deepEqual((await page()).rows,[row('leased')]);now=base+30001;
+  const reclaimed=await post(host,'claim',{});assert.equal(reclaimed.offer.run,run);assert.equal(reclaimed.offer.generation,2);
+  const offer={run,generation:2};await post(host,'admit',{...offer,generation:1},409);await post(host,'admit',{...offer,hold:'arbitrary'},400);
+  grantPatch={canAdmit:false};await post(host,'admit',offer,403);grantPatch={grantRevision:'2'};await post(host,'admit',offer,403);grantPatch={};
+  assert.deepEqual(data(A),{...initial,occurrences:1,commands:1});holdRefresh=true;await post(host,'admit',offer,503);holdRefresh=false;assert.deepEqual(data(A),{...initial,occurrences:1,commands:1});host.loseNextAdmissionResponse();await assert.rejects(post(host,'admit',offer),error=>error instanceof TypeError);
+  const held={...initial,occurrences:1,commands:1,accepted:1,holds:1,unknown:1,outbox:1,weekHeld:12,monthHeld:12};
+  assert.deepEqual(data(A),held);assert.deepEqual(data(B),foreignInitial);assert.equal(query(`SELECT max_cost,state,account_id FROM nimmee_billing.usage_hold WHERE workspace_id='${A}'`),'12|unknown|account0');
+  query(tx(A,`SELECT nimmee_billing.cancel_pending('${schedule.hold}')`),'cancel_unavailable');assert.deepEqual(data(A),held);
+  const session=host.session;await host.close();hosts.delete(host);host=await start(opts);assert.notEqual(host.session,session);
+  await post(host,'history',{cursor:null,limit:50},403,{[sessionHeader]:session});assert.deepEqual((await page()).rows,[row('reconciling')]);
+  now=base+60002;grantPatch={expiresAtMs:now};await post(host,'admit',offer,403);grantPatch={};
+  assert.deepEqual(await post(host,'admit',offer),{state:'unknown',dispatch:false});assert.deepEqual(await post(host,'claim',{}),{offer:null});
+  await post(host,'reconcile',{run},409);await post(host,'reconcile',{run,receipt:'client-supplied'},400);assert.deepEqual(data(A),held);
+  const receipt='synthetic-independent-receipt-a';const bind=(workspace:string,account:string,role='receipt_verifier')=>tx(workspace,`SELECT nimmee_billing.bind_charge('${schedule.hold}','synthetic','${account}','${receipt}',3)`,role);
+  query(bind(B,'account0'),'charge_binding_rejected');query(bind(A,'wrong-account'),'charge_binding_rejected');query(bind(A,'account0','ledger_worker'),'permission denied');
+  assert.deepEqual(data(A),held);assert.deepEqual(data(B),foreignInitial);query(bind(A,'account0'));query(bind(A,'account0'));
+  const verified={...held,receipts:1};assert.deepEqual(data(A),verified);grantPatch={canReconcile:false};await post(host,'reconcile',{run},403);grantPatch={};
+  assert.deepEqual(data(A),verified);assert.deepEqual(await post(host,'reconcile',{run}),{state:'settled',replay:false});assert.deepEqual(await post(host,'reconcile',{run}),{state:'settled',replay:true});
+  const settled={...verified,unknown:0,settlements:1,weekHeld:0,monthHeld:0,weekUsed:3,monthUsed:3};assert.deepEqual(data(A),settled);
+  assert.equal(query(`SELECT reported,included,prepaid,operator_risk FROM nimmee_billing.settlement WHERE workspace_id='${A}'`),'3|3|0|0');assert.deepEqual((await page()).rows,[row('settled')]);
+  assert.deepEqual(await post(host,'admit',offer),{state:'settled',dispatch:false});assert.deepEqual(data(A),settled);
+  schedule={...schedule,slotMs:base+60000,followingMs:null,hold:'fixture-hold-a-second'};const second=(await post(host,'wake',{})).run;assert.ok(isRun(second));assert.notEqual(second,run);
+  const newer=await page(host,null,1);assert.deepEqual(newer.rows,[{run:second,status:'queued',due:'2027-02-01T00:01:00.000000Z'}]);assert.equal(typeof newer.next,'string');assert.notEqual(newer.next,second);
+  const cursor=newer.next;assert.deepEqual(await page(host,cursor,1),{rows:[row('settled')],next:null});
+  const otherRun=(await post(other,'wake',{})).run,siblingRun=(await post(sibling,'wake',{})).run;assert.ok(isRun(otherRun)&&isRun(siblingRun));
+  await page(other,cursor,1,409);await page(sibling,cursor,1,409);assert.equal((await page(other)).rows[0].run,otherRun);assert.equal((await page(sibling)).rows[0].run,siblingRun);
+  await post(host,'claim',{},409);assert.equal(query(`SELECT generation FROM cloud_queue.occurrence WHERE run_id='${siblingRun}'`),'0');
+  const siblingOffer=await post(sibling,'claim',{});assert.equal(siblingOffer.offer.run,siblingRun);assert.equal(query(`SELECT generation FROM cloud_queue.occurrence WHERE run_id='${second}'`),'0');
+  assert.deepEqual((await page()).rows.map((r:{run:string})=>r.run),[second,run]);await page(host,otherRun,1,400);await page(host,siblingRun,1,400);
+  grantPatch={canRead:false};await page(host,null,1,403);grantPatch={owner:ownerC};await page(host,null,1,403);grantPatch={};
+  const delayedCursor=(await page(host,null,1)).next;
+  assert.equal(typeof delayedCursor,'string');advanceOnRead=5;
+  await page(host,delayedCursor,1,409);assert.equal(advanceOnRead,0);
+  const expiryCursor=(await page(host,null,1)).next;now+=30001;await page(host,expiryCursor,1,409);
+  const liveCursor=(await page(host,null,1)).next;assert.equal(typeof liveCursor,'string');await host.close();hosts.delete(host);host=await start(opts);await page(host,liveCursor,1,409);
+  assert.deepEqual((await page()).rows.map((r:{run:string})=>r.run),[second,run]);
+  const beforeRevoke=data(A),otherBeforeRevoke=data(B),revokingCursor=(await page(host,null,1)).next;query(`UPDATE cloud_queue.routine SET grant_revision=2 WHERE workspace='${A}' AND id='${routineA}';`);
+  await page(host,null,1,409);await page(host,revokingCursor,1,409);await post(host,'wake',{},409);await post(host,'admit',offer,409);await post(host,'reconcile',{run},409);
+  assert.deepEqual(data(A),beforeRevoke);assert.deepEqual(data(B),otherBeforeRevoke);assert.deepEqual(beforeRevoke,{...settled,occurrences:3,commands:3});assert.deepEqual(otherBeforeRevoke,{...foreignInitial,occurrences:1,commands:1});
+  assert.deepEqual((await page(sibling)).rows.map((r:{run:string})=>r.run),[siblingRun]);
+});
