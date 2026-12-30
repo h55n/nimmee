@@ -1,5 +1,10 @@
 const form=document.getElementById("range"),status=document.getElementById("status"),results=document.getElementById("results"),download=document.getElementById("download");
-let revision=0,controller=null,preview=null,closed=false;
+const previewButton=form.querySelector("button[type=submit]"),startInput=form.elements.start;
+let revision=0,controller=null,preview=null,closed=false,online=navigator.onLine;
+const offlineMessage="Offline. Reconnect and preview the report again.",restoredMessage="Connection restored. Preview the report again.",changedMessage="Date range changed. Preview the report again.";
+function available(){return !closed&&online&&navigator.onLine}
+function focusRange(){startInput.focus()}
+function syncControls(){const focused=document.activeElement;previewButton.disabled=!available();download.disabled=!available()||preview===null;if((focused===previewButton&&previewButton.disabled)||(focused===download&&download.disabled))focusRange()}
 const CSV_HEADER="record,provider,state,window_start,window_end,as_of,metric,unit,value";
 const fail=()=>{throw Error("Unavailable")};
 function requireValue(ok){if(!ok)fail()}
@@ -14,7 +19,7 @@ function range(){
   requireValue(days>=1&&days<=93);return {start,end};
 }
 function clear(){
-  preview=null;results.hidden=true;download.disabled=true;
+  const focused=results.contains(document.activeElement);preview=null;results.hidden=true;syncControls();if(focused)focusRange();
   for(const id of ["preview-range","preview-date","preview-rows"])document.getElementById(id).replaceChildren();
 }
 function invalidate(){
@@ -24,10 +29,10 @@ function show(d){
   document.getElementById("preview-range").textContent=d.start+" to "+d.end+" (end exclusive)";
   document.getElementById("preview-date").textContent=d.asOf;
   document.getElementById("preview-rows").textContent=String(d.rows);
-  results.hidden=false;download.disabled=false;
+  results.hidden=false;syncControls();
 }
 async function readBounded(response,signal,type,cap){
-  requireValue(response.status===200&&response.headers.get("content-type")===type&&response.headers.get("content-encoding")===null&&response.headers.get("trailer")===null&&response.body);
+  requireValue(response.status===200&&response.headers.get("content-type")===type&&response.headers.get("content-encoding")===null&&response.headers.get("trailer")===null&&response.headers.get("transfer-encoding")===null&&response.body);
   const length=response.headers.get("content-length");requireValue(length!==null&&/^(0|[1-9]\d{0,5})(?![\s\S])/u.test(length)&&Number(length)<=cap);
   const reader=response.body.getReader(),decoder=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
   let total=0,text="",complete=false;
@@ -54,16 +59,17 @@ function validateCsv(raw,selected){
   const wMetrics=["balance","held","available"],aMetrics=["included_limit","included_used","included_held","prepaid_limit","prepaid_used","prepaid_held"];
   const groupKey=(record,provider,state)=>JSON.stringify([record,provider,state]);
   function windowStamp(value){
-    requireValue(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{1,6})?\+00(?![\s\S])/u.test(value));
-    const n=Date.parse(value.replace(" ","T").replace(/\+00$/u,"Z")),d=day(value.slice(0,10));
-    requireValue(Number.isFinite(n)&&n>=d&&n<d+86400000);return n;
+    const match=/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?\+00(?![\s\S])/u.exec(value);
+    requireValue(match);
+    const [,date,clock,fraction=""]=match,d=day(date),n=Date.parse(date+"T"+clock+"Z");
+    requireValue(Number.isFinite(n)&&n>=d&&n<d+86400000&&new Date(n).toISOString().slice(0,19)===date+"T"+clock);return BigInt(n)*1000n+BigInt(fraction.padEnd(6,"0"));
   }
   for(const line of lines.slice(1)){
     const cells=line.split(",");
     requireValue(cells.length===9&&cells.slice(0,8).every(c=>/^[A-Za-z0-9_ .:+-]{0,96}(?![\s\S])/u.test(c)&&!/^\s*[=+\-@]/u.test(c)&&c===c.trim()));
     const [record,provider,state,from,to,asOf,metric,unit,value]=cells;
 
-    const clock=day(asOf);requireValue(observedAsOf===undefined||observedAsOf===asOf);observedAsOf=asOf;
+    const clock=BigInt(day(asOf))*1000n;requireValue(observedAsOf===undefined||observedAsOf===asOf);observedAsOf=asOf;
     requireValue(unit===(metric==="count"?"count":"micro_usd")&&/^(0|[1-9]\d{0,41})(?![\s\S])/u.test(value));
     if(record==="realized"||record==="reservation"||record==="total"){
       requireValue(from===selected.start&&to===selected.end);
@@ -104,7 +110,7 @@ function validateCsv(raw,selected){
   for(const state of ["week","month"]){
     const window=group("allowance","",state,aMetrics),from=windowStamp(window.from),to=windowStamp(window.to);
     for(const kind of ["included","prepaid"])requireValue(sum(window,[kind+"_used",kind+"_held"])<=window.values.get(kind+"_limit"));
-    if(state==="week")requireValue(new Date(from).getUTCDay()===1&&from===day(window.from.slice(0,10))&&to-from===7*86400000&&["prepaid_limit","prepaid_used","prepaid_held"].every(k=>window.values.get(k)===0n));
+    if(state==="week")requireValue(new Date(Number(from/1000n)).getUTCDay()===1&&from===BigInt(day(window.from.slice(0,10)))*1000n&&to-from===604800000000n&&["prepaid_limit","prepaid_used","prepaid_held"].every(k=>window.values.get(k)===0n));
   }
 }
 function save(raw){
@@ -114,11 +120,13 @@ function save(raw){
 }
 async function load(mode){
   if(closed)return;
+  if(!available()){invalidate();status.textContent=offlineMessage;return}
   let selected;
   try{selected=range()}catch{invalidate();status.textContent="Choose a valid UTC date range of 1–93 days.";return}
   if(mode==="export"&&(!preview||preview.start!==selected.start||preview.end!==selected.end)){invalidate();status.textContent="Preview the current date range before downloading.";return}
   invalidate();const mine=revision,request=new AbortController();controller=request;
-  const current=()=>!closed&&mine===revision&&controller===request&&form.elements.start.value===selected.start&&form.elements.end.value===selected.end;
+  const sameRange=()=>form.elements.start.value===selected.start&&form.elements.end.value===selected.end;
+  const current=()=>available()&&mine===revision&&controller===request&&sameRange();
   const timer=setTimeout(()=>request.abort(),12000);
   status.textContent=mode==="preview"?"Loading report preview…":"Reading current CSV…";
   try{
@@ -135,12 +143,16 @@ async function load(mode){
   }catch{
     if(!current())return;
     clear();status.textContent="Report unavailable. Check current access or connection and preview again.";
-  }finally{clearTimeout(timer);if(current())controller=null}
+  }finally{clearTimeout(timer);if(controller===request){controller=null;if(mine===revision&&!closed){if(!available()){clear();status.textContent=offlineMessage;}else if(!sameRange()){clear();status.textContent=changedMessage;}}}}
 }
 form.addEventListener("submit",e=>{e.preventDefault();void load("preview")});
-form.addEventListener("input",()=>{invalidate();status.textContent="Date range changed. Preview the report again."});
-form.addEventListener("change",()=>{invalidate();status.textContent="Date range changed. Preview the report again."});
+function rangeChanged(){invalidate();status.textContent=available()?changedMessage:offlineMessage}
+form.addEventListener("input",rangeChanged);
+form.addEventListener("change",rangeChanged);
 download.addEventListener("click",()=>void load("export"));
-window.addEventListener("offline",()=>{invalidate();status.textContent="Offline. Reconnect and preview the report again."});
-window.addEventListener("pagehide",()=>{closed=true;invalidate()});
-window.addEventListener("pageshow",()=>{if(closed){closed=false;invalidate();status.textContent="Preview the current report again."}});
+function connectionChanged(){online=navigator.onLine;if(closed){syncControls();return}invalidate();status.textContent=available()?restoredMessage:offlineMessage}
+window.addEventListener("offline",connectionChanged);
+window.addEventListener("online",connectionChanged);
+window.addEventListener("pagehide",()=>{closed=true;invalidate();status.textContent="Preview the current report again."});
+window.addEventListener("pageshow",event=>{const fresh=closed||event.persisted||online!==navigator.onLine;closed=false;online=navigator.onLine;if(fresh){invalidate();status.textContent=available()?restoredMessage:offlineMessage;}else{syncControls();if(!available())status.textContent=offlineMessage;}});
+syncControls();if(!available())status.textContent=offlineMessage;
