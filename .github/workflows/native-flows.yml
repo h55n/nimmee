@@ -40,6 +40,16 @@ jobs:
           node apps/local/uploaded-workbook-workflow/browser.mjs
           python3 -B apps/api/usage-report-fixture/unit.py
           python3 -B apps/api/usage-report-fixture/integration.py --browser
+      - name: Verify the composed read-only usage and history UI
+        env:
+          PG_BINDIR: /usr/lib/postgresql/16/bin
+        run: |
+          set -euo pipefail
+          export PLAYWRIGHT_MODULE="file://$PWD/tools/journal-browser/node_modules/playwright-core/index.mjs"
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          node --test apps/api/usage-history-workflow/server.test.ts
+          node apps/api/usage-history-workflow/browser-peer.mjs
+          python3 -B apps/api/usage-history-workflow/native.py --browser
   pinned-driver:
     if: github.event.repository.visibility == 'public' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-22.04
