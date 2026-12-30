@@ -63,7 +63,6 @@ test('parent revocation after native admission fences both page and detail expos
     const f=seedHistory(),server=await startHistoryFixture(f);
     try{
       const before=f.snapshot(),page=await ok(await request(server,'/fixture/history'));
-      // history checks once; detail checks before and after its SQLite query.
       f.revokeAfterNativeChecks(target==='page'?1:2);
       const response=await request(server,target==='page'?'/fixture/history/'+page.next:'/fixture/occurrence/'+page.rows[0].handle);
       assert.equal(response.status,404);assert.deepEqual(await response.json(),{kind:'unavailable'});

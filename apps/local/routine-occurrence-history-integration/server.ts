@@ -53,7 +53,6 @@ export async function startHistoryFixture(fixture:ReturnType<typeof seedHistory>
       if(initial||match![1]==='history'){
         const entries=fixture.service.history(fixture.owner,fixture.routine,cursor,pageSize+1);
         if(now()>=expiry||!valid(req))return deny(req,res);
-        // Retire previous page detail handles rather than carrying stale selections.
         handles.clear();
         const shown=entries.slice(0,pageSize);
         const rows=shown.map(item=>({...project(item),handle:issue('detail',item.cursor,expiry)}));
