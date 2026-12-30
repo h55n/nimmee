@@ -56,15 +56,22 @@ const isRun=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]
 test('actual private loopback service: due, leases, lost committed response, held unknown, independently verified receipt and scoped reconnect',async t=>{
   assert.equal(query('SHOW listen_addresses'),'');assert.equal(query('SHOW unix_socket_permissions'),'0700');
   let now=base-1,schedule=first('a');let grantPatch:Partial<Grant>={};let holdRefresh=false,advanceOnRead=0;
+  let reviseAllowance:(()=>void)|undefined;
+  let advanceDuringRefresh=false;
+  let pause:Promise<void>|undefined;
+  let entered:(()=>void)|undefined;
   let drift:Partial<Grant>|undefined;
   async function refreshWithDrift(command:CloudAttempt,at:number){
     const observed=refresh(command,at);
-    await Promise.resolve();
+    entered?.();
+    await pause;
+    reviseAllowance?.();
+    if(advanceDuringRefresh)now+=10000;
     if(drift){grantPatch=drift;drift=undefined;}
     return observed;
   }
   const grantFor=(scope:Scope):Grant=>({...scope,expiresAtMs:now+10000,canWake:true,canAdmit:true,canRead:true,canReconcile:true});
-  const options=(scope:Scope,scheduled:()=>Schedule,patch=false)=>({psql,socketDirectory,scope,now:()=>{if(patch&&advanceOnRead>0&&--advanceOnRead===0)now+=10000;return now;},grant:()=>({...grantFor(scope),...(patch?grantPatch:{})}),schedule:scheduled,refresh:(command:CloudAttempt,at:number)=>holdRefresh&&patch?new Promise<never>(()=>{}):patch?refreshWithDrift(command,at):refresh(command,at)});
+  const options=(scope:Scope,scheduled:()=>Schedule,patch=false)=>({psql,socketDirectory,scope,now:()=>{if(patch&&advanceOnRead>0&&--advanceOnRead===0)now+=9999;return now;},grant:()=>({...grantFor(scope),...(patch?grantPatch:{})}),schedule:scheduled,refresh:(command:CloudAttempt,at:number)=>holdRefresh&&patch?new Promise<never>(()=>{}):patch?refreshWithDrift(command,at):refresh(command,at)});
   type Host=Awaited<ReturnType<typeof startCloudExecutionFixture>>;
   const hosts=new Set<Host>();t.after(async()=>{for(const item of hosts)await item.close();});
   async function start(opts:ReturnType<typeof options>){const host=await startCloudExecutionFixture(opts);hosts.add(host);return host;}
@@ -84,6 +91,17 @@ test('actual private loopback service: due, leases, lost committed response, hel
   now=base;grantPatch={expiresAtMs:now};await post(host,'wake',{},403);grantPatch={workspace:B};await post(host,'wake',{},403);
   grantPatch={canWake:false};await post(host,'wake',{},403);grantPatch={owner:ownerC};await post(host,'wake',{},403);grantPatch={};
   assert.deepEqual(data(A),initial);
+  let grantCalls=0;
+  const retiring:Host=await start({...opts,grant:()=>{
+    if(++grantCalls===4)void retiring.close();
+    return grantFor(scopeA);
+  }});
+  await assert.rejects(post(retiring,'wake',{}),error=>error instanceof TypeError);
+  await retiring.close();
+  hosts.delete(retiring);
+  assert.equal(grantCalls,4);
+  assert.deepEqual(data(A),initial);
+  assert.deepEqual(data(B),foreignInitial);
   const firstWake=await post(host,'wake',{});assert.deepEqual(Object.keys(firstWake),['run']);assert.ok(isRun(firstWake.run));const run=firstWake.run;
   assert.deepEqual(await post(host,'wake',{}),{run});assert.deepEqual(data(A),{...initial,occurrences:1,commands:1});
   if(process.env.NIMMEE_HOLD_VARIANT==='guarded'){
@@ -102,6 +120,25 @@ test('actual private loopback service: due, leases, lost committed response, hel
   const reclaimed=await post(host,'claim',{});assert.equal(reclaimed.offer.run,run);assert.equal(reclaimed.offer.generation,2);
   const offer={run,generation:2};await post(host,'admit',{...offer,generation:1},409);await post(host,'admit',{...offer,hold:'arbitrary'},400);
   grantPatch={canAdmit:false};await post(host,'admit',offer,403);grantPatch={grantRevision:'2'};await post(host,'admit',offer,403);grantPatch={};
+  const leased={...initial,occurrences:1,commands:1};
+  advanceDuringRefresh=true;
+  await post(host,'admit',offer,403);
+  advanceDuringRefresh=false;
+  assert.deepEqual(data(A),leased);
+  assert.deepEqual(data(B),foreignInitial);
+  const blocked=new Promise<void>(resolve=>{entered=resolve;});
+  let resume!:()=>void;
+  pause=new Promise<void>(resolve=>{resume=resolve;});
+  const interrupted=assert.rejects(post(host,'admit',offer),error=>error instanceof TypeError);
+  await Promise.race([blocked,interrupted.then(()=>assert.fail('Admission ended before refresh'))]);
+  const closing=host.close();
+  resume();
+  await Promise.all([closing,interrupted]);
+  hosts.delete(host);
+  entered=undefined;pause=undefined;
+  host=await start(opts);
+  assert.deepEqual(data(A),leased);
+  assert.deepEqual((await page()).rows,[row('leased')]);
   for(const changed of [{owner:ownerC},{generation:'replacement'},{canAdmit:false},{expiresAtMs:now}]){
     drift=changed;
     await post(host,'admit',offer,403);
@@ -111,7 +148,26 @@ test('actual private loopback service: due, leases, lost committed response, hel
     assert.deepEqual(data(B),foreignInitial);
     assert.deepEqual((await page()).rows,[row('leased')]);
   }
-  assert.deepEqual(data(A),{...initial,occurrences:1,commands:1});holdRefresh=true;await post(host,'admit',offer,503);holdRefresh=false;assert.deepEqual(data(A),{...initial,occurrences:1,commands:1});host.loseNextAdmissionResponse();await assert.rejects(post(host,'admit',offer),error=>error instanceof TypeError);
+  assert.deepEqual(data(A),{...initial,occurrences:1,commands:1});holdRefresh=true;await post(host,'admit',offer,503);holdRefresh=false;assert.deepEqual(data(A),{...initial,occurrences:1,commands:1});
+  function limits(week:number,month:number){
+    const rows=query(`UPDATE nimmee_billing.allowance SET included_limit=CASE WHEN kind='week' THEN ${week} ELSE ${month} END
+      WHERE workspace_id='${A}' RETURNING kind;`);
+    assert.deepEqual(rows.split('\n').sort(),['month','week']);
+  }
+  for(const [week,month] of [[11,100],[100,11],[0,0]] as const){
+    let changes=0;
+    reviseAllowance=()=>{limits(week,month);changes++;};
+    await post(host,'admit',offer,409);
+    reviseAllowance=undefined;
+    assert.equal(changes,1);
+    assert.deepEqual(data(A),leased);
+    assert.deepEqual(data(B),foreignInitial);
+    assert.deepEqual((await page()).rows,[row('leased')]);
+    assert.equal(query(`SELECT string_agg(included_limit::text,',' ORDER BY kind) FROM nimmee_billing.allowance WHERE workspace_id='${A}'`),month+','+week);
+    limits(100,100);
+  }
+  limits(12,12);
+  host.loseNextAdmissionResponse();await assert.rejects(post(host,'admit',offer),error=>error instanceof TypeError);
   const held={...initial,occurrences:1,commands:1,accepted:1,holds:1,unknown:1,outbox:1,weekHeld:12,monthHeld:12};
   assert.deepEqual(data(A),held);assert.deepEqual(data(B),foreignInitial);assert.equal(query(`SELECT max_cost,state,account_id FROM nimmee_billing.usage_hold WHERE workspace_id='${A}'`),'12|unknown|account0');
   query(tx(A,`SELECT nimmee_billing.cancel_pending('${schedule.hold}')`),'cancel_unavailable');assert.deepEqual(data(A),held);
@@ -124,7 +180,25 @@ test('actual private loopback service: due, leases, lost committed response, hel
   query(bind(B,'account0'),'charge_binding_rejected');query(bind(A,'wrong-account'),'charge_binding_rejected');query(bind(A,'account0','ledger_worker'),'permission denied');
   assert.deepEqual(data(A),held);assert.deepEqual(data(B),foreignInitial);query(bind(A,'account0'));query(bind(A,'account0'));
   const verified={...held,receipts:1};assert.deepEqual(data(A),verified);grantPatch={canReconcile:false};await post(host,'reconcile',{run},403);grantPatch={};
-  assert.deepEqual(data(A),verified);assert.deepEqual(await post(host,'reconcile',{run}),{state:'settled',replay:false});assert.deepEqual(await post(host,'reconcile',{run}),{state:'settled',replay:true});
+  assert.deepEqual(data(A),verified);
+  const rival=await start(opts);
+  const settle=async(h:Host)=>{
+    const response=await fetch(h.url+'/fixture/reconcile',{method:'POST',headers:{[sessionHeader]:h.session,origin:h.url,'content-type':'application/json; charset=utf-8'},body:JSON.stringify({run}),redirect:'error',signal:AbortSignal.timeout(15000)});
+    const result=await response.json();
+    if(response.status===409){
+      assert.deepEqual(result,{code:'conflict'});
+      return 'conflict';
+    }
+    assert.equal(response.status,200);
+    assert.equal(typeof result.replay,'boolean');
+    assert.deepEqual(result,{state:'settled',replay:result.replay});
+    return result.replay?'replay':'first';
+  };
+  const outcomes=await Promise.all([settle(host),settle(rival)]);
+  assert.equal(outcomes.filter(value=>value==='first').length,1);
+  assert.deepEqual(await post(rival,'reconcile',{run}),{state:'settled',replay:true});
+  await rival.close();hosts.delete(rival);
+  assert.deepEqual(await post(host,'reconcile',{run}),{state:'settled',replay:true});
   const settled={...verified,unknown:0,settlements:1,weekHeld:0,monthHeld:0,weekUsed:3,monthUsed:3};assert.deepEqual(data(A),settled);
   assert.equal(query(`SELECT reported,included,prepaid,operator_risk FROM nimmee_billing.settlement WHERE workspace_id='${A}'`),'3|3|0|0');assert.deepEqual((await page()).rows,[row('settled')]);
   assert.deepEqual(await post(host,'admit',offer),{state:'settled',dispatch:false});assert.deepEqual(data(A),settled);
@@ -138,7 +212,7 @@ test('actual private loopback service: due, leases, lost committed response, hel
   assert.deepEqual((await page()).rows.map((r:{run:string})=>r.run),[second,run]);await page(host,otherRun,1,400);await page(host,siblingRun,1,400);
   grantPatch={canRead:false};await page(host,null,1,403);grantPatch={owner:ownerC};await page(host,null,1,403);grantPatch={};
   const delayedCursor=(await page(host,null,1)).next;
-  assert.equal(typeof delayedCursor,'string');advanceOnRead=5;
+  assert.equal(typeof delayedCursor,'string');now+=1;advanceOnRead=5;
   await page(host,delayedCursor,1,409);assert.equal(advanceOnRead,0);
   const expiryCursor=(await page(host,null,1)).next;now+=30001;await page(host,expiryCursor,1,409);
   const liveCursor=(await page(host,null,1)).next;assert.equal(typeof liveCursor,'string');await host.close();hosts.delete(host);host=await start(opts);await page(host,liveCursor,1,409);
