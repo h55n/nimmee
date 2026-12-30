@@ -73,11 +73,14 @@ export async function startCloudExecutionFixture(input:FixtureOptions) {
   let closing:Promise<void>|undefined;
   const cursors=new Map<string,{anchor:string;limit:number;expires:number}>();
   const authorize=(op:Operation)=>{
-    if(!opened)throw deny();const t=now(),g=grant();
+    if(!opened)throw deny();
+    const t=now();
+    if(!opened)throw deny();
+    const g=grant(),expires=g?.expiresAtMs;
     const capability=op==='wake'?'canWake':op==='history'?'canRead':op==='reconcile'?'canReconcile':'canAdmit';
     if(!validTime(t)||t<lastClock)throw deny();lastClock=t;
-    if(!g||!fields.every(k=>g[k]===scope[k])||g[capability]!==true||!validTime(g.expiresAtMs)||t>=g.expiresAtMs)throw deny();
-    return {t,expires:g.expiresAtMs};
+    if(!g||!fields.every(k=>g[k]===scope[k])||g[capability]!==true||expires===undefined||!validTime(expires)||t>=expires||!opened)throw deny();
+    return {t,expires};
   };
   const scopeWhere=`workspace=${q(scope.workspace)}::uuid AND id=${q(scope.routine)}::uuid AND owner_id=${q(scope.owner)}::uuid AND enabled AND authority_epoch=${scope.epoch} AND revision=${scope.revision} AND grant_revision=${scope.grantRevision}`;
   const source=`EXISTS(SELECT 1 FROM cloud_queue.routine WHERE ${scopeWhere})`;
