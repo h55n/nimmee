@@ -72,7 +72,7 @@ export async function startCloudExecutionFixture(input:FixtureOptions) {
   const session=randomBytes(32).toString('hex');let host='',origin='',opened=true,lose=false,lastClock=-1;
   let closing:Promise<void>|undefined;
   const cursors=new Map<string,{anchor:string;limit:number;expires:number}>();
-  const current=(op:Operation)=>{
+  const authorize=(op:Operation)=>{
     if(!opened)throw deny();const t=now(),g=grant();
     const capability=op==='wake'?'canWake':op==='history'?'canRead':op==='reconcile'?'canReconcile':'canAdmit';
     if(!validTime(t)||t<lastClock)throw deny();lastClock=t;
@@ -84,45 +84,55 @@ export async function startCloudExecutionFixture(input:FixtureOptions) {
   const occurrence=(run:string,generation?:number)=>`o.workspace=${q(scope.workspace)}::uuid AND o.routine_id=${q(scope.routine)}::uuid AND o.owner_id=${q(scope.owner)}::uuid AND o.authority_epoch=${scope.epoch} AND o.revision=${scope.revision} AND o.grant_revision=${scope.grantRevision} AND o.run_id=${q(run)}::uuid`+
     (generation===undefined?'':` AND o.worker=${q(scope.worker)}::uuid AND o.generation=${generation}`);
   const scoped=(expression:string)=>`(CASE WHEN ${source} THEN (${expression})::text ELSE 'invalid_scope' END)::jsonb`;
-  const transaction=async(op:Operation,expression:string)=>{
-    current(op);
+  function requestAuthority(op:Operation){
+    let deadline=Number.POSITIVE_INFINITY;
+    return ()=>{
+      const {t,expires}=authorize(op);
+      deadline=Math.min(deadline,expires);
+      if(t>=deadline)throw deny();
+      return {t,expires:deadline};
+    };
+  }
+  type Check=ReturnType<typeof requestAuthority>;
+  const transaction=async(current:Check,op:Operation,expression:string)=>{
+    current();
     const result=await query(`BEGIN ISOLATION LEVEL SERIALIZABLE${op==='history'?' READ ONLY':''}; SET LOCAL ROLE ${roles[op]}; SET LOCAL nimmee.workspace_id=${q(scope.workspace)}; SET LOCAL nimmee.owner_id=${q(scope.owner)}; SET LOCAL statement_timeout='4s'; SELECT ${expression}; COMMIT;`);
-    current(op);return result;
+    current();return result;
   };
-  async function command(op:'admit'|'reconcile',run:string,generation?:number):Promise<CloudAttempt> {
-    const result=exact(await transaction(op,scoped(`COALESCE((SELECT d.command FROM nimmee_billing.delivery_command d JOIN cloud_queue.occurrence o ON d.workspace_id=o.workspace AND d.job=o.run_id WHERE ${occurrence(run,generation)}),'null'::jsonb)`)),['workspace','run','step','attempt','hold','request','intentDigest']);
+  async function command(current:Check,op:'admit'|'reconcile',run:string,generation?:number):Promise<CloudAttempt> {
+    const result=exact(await transaction(current,op,scoped(`COALESCE((SELECT d.command FROM nimmee_billing.delivery_command d JOIN cloud_queue.occurrence o ON d.workspace_id=o.workspace AND d.job=o.run_id WHERE ${occurrence(run,generation)}),'null'::jsonb)`)),['workspace','run','step','attempt','hold','request','intentDigest']);
     if(!result||result.workspace!==scope.workspace||result.run!==run||result.attempt!==1||typeof result.hold!=='string'||!identifier.test(result.hold)||typeof result.step!=='string'||!identifier.test(result.step)||typeof result.request!=='string'||!identifier.test(result.request)||typeof result.intentDigest!=='string'||!digest.test(result.intentDigest))throw conflict();
     return Object.freeze(result as CloudAttempt);
   }
   const stateOf=(v:unknown)=>{const row=object(v);if(!row||typeof row.state!=='string'||!['held','unknown','settled','cancelled'].includes(row.state)||typeof row.dispatch!=='boolean')throw unavailable();return {state:row.state,dispatch:false};};
-  async function operate(op:Operation,body:Record<string,unknown>,res:ServerResponse) {
-    const {t}=current(op);
+  async function operate(current:Check,op:Operation,body:Record<string,unknown>,res:ServerResponse) {
+    const {t}=current();
     if(op==='wake'){
       if(!exact(body,[]))throw invalid();const s=schedule();
       if(!validTime(s.slotMs)||(s.followingMs!==null&&(!validTime(s.followingMs)||s.followingMs<=s.slotMs))||![s.step,s.hold,s.request].every(v=>typeof v==='string'&&identifier.test(v))||typeof s.intentDigest!=='string'||!digest.test(s.intentDigest)||s.slotMs>t)throw conflict();
-      const run=await transaction(op,scoped(`to_jsonb(nimmee_billing.enqueue_delivery(${q(scope.routine)}::uuid,${scope.revision},${scope.epoch},${ts(s.slotMs)},${s.followingMs===null?'NULL':ts(s.followingMs)},${ts(t)},${q(s.step)},${q(s.hold)},${q(s.request)},${q(s.intentDigest)}))`));
+      const run=await transaction(current,op,scoped(`to_jsonb(nimmee_billing.enqueue_delivery(${q(scope.routine)}::uuid,${scope.revision},${scope.epoch},${ts(s.slotMs)},${s.followingMs===null?'NULL':ts(s.followingMs)},${ts(t)},${q(s.step)},${q(s.hold)},${q(s.request)},${q(s.intentDigest)}))`));
       if(typeof run!=='string'||!uuid.test(run))throw unavailable();return send(res,200,{run});
     }
     if(op==='claim'){
       if(!exact(body,[]))throw invalid();
       const checked=`(CASE WHEN v='null'::jsonb OR (v->>'routine'=${q(scope.routine)} AND v->>'authorityEpoch'=${q(scope.epoch)} AND v->>'revision'=${q(scope.revision)} AND v->>'grantRevision'=${q(scope.grantRevision)}) THEN v::text ELSE 'foreign_claim' END)::jsonb FROM (SELECT ${scoped(`cloud_queue.claim_delivery(${q(scope.worker)}::uuid,${ts(t)})`)} AS v) AS claim`;
-      const offer=await transaction(op,checked);if(offer===null)return send(res,200,{offer:null});
+      const offer=await transaction(current,op,checked);if(offer===null)return send(res,200,{offer:null});
       const row=exact(offer,['run','generation','routine','due','authorityEpoch','revision','grantRevision','expires']);
       if(!row||typeof row.run!=='string'||!uuid.test(row.run)||typeof row.generation!=='number'||!Number.isInteger(row.generation)||row.generation<1||row.generation>5||row.routine!==scope.routine||row.authorityEpoch!==scope.epoch||row.revision!==scope.revision||row.grantRevision!==scope.grantRevision||typeof row.due!=='string'||typeof row.expires!=='string')throw unavailable();
       return send(res,200,{offer:row});
     }
     if(op==='admit'){
       if(!exact(body,['run','generation'])||typeof body.run!=='string'||!uuid.test(body.run)||typeof body.generation!=='number'||!Number.isInteger(body.generation)||body.generation<1||body.generation>5)throw invalid();
-      const run=body.run,generation=body.generation,c=await command(op,run,generation);
-      const prior=await transaction(op,scoped(`nimmee_billing.scheduled_status(${js(c)})`));
+      const run=body.run,generation=body.generation,c=await command(current,op,run,generation);
+      const prior=await transaction(current,op,scoped(`nimmee_billing.scheduled_status(${js(c)})`));
       if(prior!==null){if(object(prior)?.dispatch!==false)throw unavailable();return send(res,200,stateOf(prior));}
       let timer:ReturnType<typeof setTimeout>|undefined;let observations:Refresh;
-      try{const observedAt=current(op).t;observations=await Promise.race([Promise.resolve().then(()=>refresh(c,observedAt)),new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(unavailable()),4_000);})]);}
+      try{const observedAt=current().t;observations=await Promise.race([Promise.resolve().then(()=>refresh(c,observedAt)),new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(unavailable()),4_000);})]);}
       finally{if(timer)clearTimeout(timer);}
-      const at=current(op).t;
+      const at=current().t;
       const plan=planCloudAttempt(c,observations.usage,observations.request,observations.registry,at);
       if(plan.kind!=='estimate'||plan.binding.provider!=='synthetic')throw conflict();
-      const result=await transaction(op,scoped(`nimmee_billing.admit_delivery(${q(run)}::uuid,${q(scope.worker)}::uuid,${generation},${js(c)},${js(plan)},${PLANS[observations.usage.plan].concurrentRuns},${ts(at)})`));
+      const result=await transaction(current,op,scoped(`nimmee_billing.admit_delivery(${q(run)}::uuid,${q(scope.worker)}::uuid,${generation},${js(c)},${js(plan)},${PLANS[observations.usage.plan].concurrentRuns},${ts(at)})`));
       const row=object(result),state=stateOf(result);
       if(row?.dispatch===true){
         if(row.state!=='unknown'||row.workspace!==scope.workspace||row.model!==plan.binding.model||row.bindingRevision!==plan.binding.revision||
@@ -133,19 +143,19 @@ export async function startCloudExecutionFixture(input:FixtureOptions) {
     }
     if(op==='reconcile'){
       if(!exact(body,['run'])||typeof body.run!=='string'||!uuid.test(body.run))throw invalid();
-      const c=await command(op,body.run),at=current(op).t;
+      const c=await command(current,op,body.run),at=current().t;
       const matchingHold=`EXISTS(SELECT FROM nimmee_billing.usage_hold h JOIN cloud_queue.occurrence o ON o.workspace::text=h.workspace_id AND o.run_id::text=h.run_id WHERE ${occurrence(c.run)} AND o.accepted_at IS NOT NULL AND h.id=${q(c.hold)} AND h.step_id=${q(c.step)} AND h.attempt=1 AND h.provider_id='synthetic')`;
       const settlement=`(CASE WHEN ${matchingHold} THEN nimmee_billing.reconcile_bound(${q(c.hold)},${ts(at)})::text ELSE 'invalid_reconcile_scope' END)::jsonb`;
-      const result=object(await transaction(op,scoped(settlement)));
+      const result=object(await transaction(current,op,scoped(settlement)));
       if(result?.id!==c.hold||typeof result.replay!=='boolean')throw unavailable();return send(res,200,{state:'settled',replay:result.replay});
     }
     if(!exact(body,['cursor','limit'])||typeof body.limit!=='number'||!Number.isInteger(body.limit)||body.limit<1||body.limit>50||body.cursor!==null&&(typeof body.cursor!=='string'||!digest.test(body.cursor)))throw invalid();
     const limit=body.limit,prior=typeof body.cursor==='string'?cursors.get(body.cursor):undefined;
     if(body.cursor!==null&&(!prior||prior.limit!==limit||prior.expires<=t))throw conflict();
-    const data=exact(await transaction('history',scoped(`nimmee_billing.run_history(${q(scope.routine)}::uuid,${scope.epoch},${prior?q(prior.anchor)+'::uuid':'NULL'},${limit},${ts(t)})`)),['rows','next']);
+    const data=exact(await transaction(current,'history',scoped(`nimmee_billing.run_history(${q(scope.routine)}::uuid,${scope.epoch},${prior?q(prior.anchor)+'::uuid':'NULL'},${limit},${ts(t)})`)),['rows','next']);
     if(!data||!Array.isArray(data.rows)||data.rows.length>limit||data.next!==null&&(typeof data.next!=='string'||!uuid.test(data.next)))throw unavailable();
     const rows=data.rows.map(raw=>{const row=exact(raw,['run','status','due']);if(!row||typeof row.run!=='string'||!uuid.test(row.run)||typeof row.due!=='string'||typeof row.status!=='string'||!['unavailable','leased','review','queued','settled','reconciling'].includes(row.status))throw unavailable();return row;});
-    const fresh=current('history');
+    const fresh=current();
     if(prior&&(prior.expires<=fresh.t||cursors.get(body.cursor as string)!==prior))throw conflict();
     let next:string|null=null;
     if(typeof data.next==='string'){
@@ -160,17 +170,18 @@ export async function startCloudExecutionFixture(input:FixtureOptions) {
     if(!supplied||!digest.test(supplied)||!timingSafeEqual(Buffer.from(session,'hex'),Buffer.from(supplied,'hex'))||single(req,'host')!==host||single(req,'origin')!==origin)throw deny();
     const name=req.url?.startsWith('/fixture/')?req.url.slice(9):'';
     if(req.method!=='POST'||!Object.hasOwn(roles,name))throw new ServiceError(404,'unavailable');const op=name as Operation;
-    current(op);
+    const current=requestAuthority(op);
+    current();
     if(req.rawHeaders.length>48||Object.keys(req.headersDistinct).some(h=>!requestHeaders.has(h))||single(req,'content-type')!=='application/json; charset=utf-8')throw invalid();
     const len=single(req,'content-length');if(req.headersDistinct['content-length']&&(len===undefined||! /^(?:0|[1-9][0-9]{0,8})$/.test(len)))throw invalid();
     if(req.headersDistinct['transfer-encoding']&&(len!==undefined||single(req,'transfer-encoding')!=='chunked'))throw invalid();
     if(len!==undefined&&Number(len)>4096)throw new ServiceError(413,'invalid');
     const chunks:Buffer[]=[];let bytes=0;
     for await(const chunk of req.iterator({destroyOnReturn:false})){const part=chunk as Buffer;bytes+=part.length;if(bytes>4096)throw new ServiceError(413,'invalid');chunks.push(part);}
-    if(!req.complete||!bytes)throw invalid();current(op);
+    if(!req.complete||req.rawTrailers.length||!bytes)throw invalid();current();
     let body:Record<string,unknown>|null;
     try{const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(Buffer.concat(chunks,bytes));body=object(JSON.parse(text));if(!body||JSON.stringify(body)!==text)throw invalid();}catch{throw invalid();}
-    await operate(op,body,res);
+    await operate(current,op,body,res);
   }
   const inFlight=new Set<Promise<void>>();
   const server=createServer({requestTimeout:5_000,headersTimeout:5_000,keepAliveTimeout:500,connectionsCheckingInterval:500,maxHeaderSize:8192},(req,res)=>{
