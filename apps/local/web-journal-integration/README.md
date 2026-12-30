@@ -28,3 +28,12 @@ Optionally set `SCREENSHOT_DIR` to a new authorized evidence directory. Real bro
 ## Acceptance and rollback
 
 Supports portions of D-023, D-056, D-066, D-093, D-094, A-038, A-044 and I-055. The actual production React/Vite shell, authenticated host transport, current grant and policy transaction, durable event/draft replay and live provider capabilities remain independent review/implementation. Do not count this isolated synthetic path as a full product acceptance scenario. Rollback by reverting only these new fixture files and its changes record; no source store, existing project data, production settings or user data are touched. See `changes/145.md` for exact test evidence and limitations.
+
+## Room switching fixture
+
+For an isolated two-destination session use launchFixture({...createFixture(), roomSwitching:true}).
+The private parent enables Home and Studio for synthetic viewer A. Archive remains
+read-only. The default fixture stays single-room. Read the context binding into
+memory and use it for scoped requests. Refresh the directory before selecting a
+handle. Never print identifiers or session headers. Switches are explicit and do
+not run queued work. A restarted child begins at Home with new bindings.

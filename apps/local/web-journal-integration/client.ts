@@ -50,6 +50,12 @@ let observation:Observation|null=null,chosen:{observation:Observation;selection:
 const inboxMessage=byId('inbox-message'),back=byId<HTMLButtonElement>('back-to-inbox'),historyBack=byId<HTMLButtonElement>('back-to-history');
 const selection=createRunSelection(()=>sessionStorage,history);
 const directory=new RoomDirectory();
+const activateRoom=byId<HTMLButtonElement>('activate-room');
+function scopedFetch(path:string,init:RequestInit={}){
+  const headers=new Headers(init.headers);
+  if(context?.binding)headers.set('x-nimmee-room-binding',context.binding);
+  return fetch(path,{...init,headers});
+}
 let directoryTimer:number|undefined,pageAbort:AbortController|null=null;
 const canWrite=()=>directory.writable(performance.now())&&!document.hidden&&navigator.onLine;
 const readContext=():Context|null=>context?{scope:context.scope,available:canWrite()&&!decisionPending&&!checking,reason:decisionPending?'Decision pending.':checking?'Checking the current fixture host.':!canWrite()?'This room is read-only or unavailable.':''}:null;
@@ -87,7 +93,7 @@ function checkedSnapshot(raw:FixtureSnapshot,scope:Scope,id:string):FixtureSnaps
 }
 function current(g:number,scope:Scope){return g===generation&&!!context&&same(context.scope,scope)&&canWrite();}
 async function refresh(g:number,scope:Scope){
-  if(!current(g,scope))return;if(!runId){clearView();return;}const read=++selectedRead,id=runId,r=await fetch('/fixture/run/'+encodeURIComponent(id));
+  if(!current(g,scope))return;if(!runId){clearView();return;}const read=++selectedRead,id=runId,r=await scopedFetch('/fixture/run/'+encodeURIComponent(id));
   if(!current(g,scope)||runId!==id||read!==selectedRead)return;
   if(r.status===404){selection.select(scope,null);runId=null;clearView();return;}if(!r.ok)throw new Error('Fixture snapshot unavailable');
   const value=checkedSnapshot(await r.json() as FixtureSnapshot,scope,id);if(current(g,scope)&&runId===id&&read===selectedRead)render(value);
@@ -96,10 +102,14 @@ const composer=createComposer({current:readContext,async submit(request,signal){
   if(!canWrite()||!context||!same(context.scope,request.scope))return 'refused';const g=generation,scope=request.scope;
   retireInbox('unknown');workspace.retire('unknown');
   const command=parseCommand(1,'append',{id:crypto.randomUUID(),parts:[{kind:'text',text:request.text}],mentions:[context.agent]});
-  const response=await fetch('/fixture/append',{method:'POST',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},body:JSON.stringify(command),signal});
+  const response=await scopedFetch('/fixture/append',{method:'POST',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},body:JSON.stringify(command),signal});
   if(response.status!==202){if(response.status>=400&&response.status<500)return 'refused';throw new Error('Unknown delivery');}
   const result=await response.json() as {runId:unknown};if(!validId(result.runId))throw new Error('Unknown delivery');
-  if(current(g,scope)){if(runId!==result.runId)clearView();runId=result.runId;selection.select(scope,runId);try{await Promise.all([refresh(g,scope),refreshInbox(),workspace.refresh()]);}catch{if(current(g,scope))connection.textContent='Accepted. Reconnect to refresh selected run.';}}
+  if(current(g,scope)){if(runId!==result.runId)clearView();runId=result.runId;selection.select(scope,runId);try{
+    const latest=directory.latest(performance.now());
+    if(latest)await readPage(latest);
+    if(current(g,scope))await Promise.all([refresh(g,scope),refreshInbox(),workspace.refresh()]);
+  }catch{if(current(g,scope))connection.textContent='Accepted. Reconnect to refresh selected run.';}}
   return 'accepted';
 }});
 mountComposer(byId('composer'),composer);
@@ -146,7 +156,7 @@ async function refreshInbox(){
   const start=performance.now(),o:Observation={owner,scope,generation,controller:new AbortController(),deadline:start+DISPLAY_FRESHNESS_MS};
   observation=o;arm(o);
   try{
-    const r=await fetch('/fixture/pending/'+scope.challenge,{signal:o.controller.signal});
+    const r=await scopedFetch('/fixture/pending/'+scope.challenge,{signal:o.controller.signal});
     if(!fresh(o)){expire(o);return;}
     if(!r.ok)throw Error('Pending requests unavailable');
     const raw=await r.json();
@@ -168,7 +178,7 @@ async function openReview(item:ReviewSelection){
   inboxMessage.textContent='Opening the exact request from the local journal…';
   try{
     const route='/fixture/pending/'+item.challenge+'/review/'+item.snapshotRevision+'/'+encodeURIComponent(item.itemId)+'/'+item.itemVersion;
-    const r=await fetch(route,{signal:o.controller.signal});
+    const r=await scopedFetch(route,{signal:o.controller.signal});
     if(chosen!==choice||!fresh(o)){if(chosen===choice)expire(o);return;}
     if(!r.ok)throw Error('Request changed');
     const raw=await r.json() as FixtureSnapshot;
@@ -193,7 +203,7 @@ async function openHistory(item:HistorySelection,signal:AbortSignal){
   clearView();historyChosen=item;
   try{
     const route='/fixture/history/'+item.page.scope.challenge+'/page/'+item.page.page.id+'/run/'+encodeURIComponent(item.row.runId)+'/'+item.row.version;
-    const response=await fetch(route,{signal});
+    const response=await scopedFetch(route,{signal});
     if(historyChosen!==item||!workspace.currentSelection(item))return;
     if(!response.ok)throw Error('History selection changed');
     const raw=await response.json() as FixtureSnapshot;
@@ -211,16 +221,16 @@ historyBack.addEventListener('click',()=>{
 document.addEventListener('visibilitychange',()=>{if(document.hidden)offline();});
 window.addEventListener('pagehide',offline);
 window.addEventListener('offline',offline);
-async function connect(){
+async function connect(expectedBinding?:string){
   if(checking||decisionPending||composer.view().state==='pending')return;
   retireDirectory();byId('composer').hidden=true;clearRoomScope();const g=++generation,previous=context;checking=true;retireInbox('unknown');workspace.retire('unknown');clearView();connection.textContent='Checking the current fixture host.';
   if(previous)composer.refresh();else composer.disconnect();syncControls();
   try{
     const r=await fetch('/fixture/context');if(!r.ok)throw new Error('Fixture unavailable');const value=await r.json() as FixtureContext;
-    if(!value.scope||![value.scope.viewer,value.scope.workspace,value.scope.thread,value.scope.revision,value.agent].every(validId))throw new Error('Bad scope');
+    if((expectedBinding!==undefined&&value.binding!==expectedBinding)||!value.scope||![value.scope.viewer,value.scope.workspace,value.scope.thread,value.scope.revision,value.agent].every(validId))throw new Error('Bad scope');
     if(g!==generation)return;if(previous&&(!same(previous.scope,value.scope)||previous.agent!==value.agent))composer.disconnect();
     context=value;
-    const start=performance.now(),response=await fetch('/fixture/directory',{cache:'no-store'});
+    const start=performance.now(),response=await scopedFetch('/fixture/directory',{cache:'no-store'});
     if(!response.ok)throw Error();const data:unknown=await response.json();if(g!==generation)return;
     if(!directory.install(data,start,performance.now()))throw Error();
     for(const room of directory.rooms){const button=document.createElement('button');button.type='button';button.textContent=room.label+(room.handle===directory.bound?' · Current':'');button.addEventListener('click',()=>{if(button.isConnected&&directory.rooms.includes(room))void showRoom(room.handle,true);});byId('directory-rooms').append(button);}
@@ -244,11 +254,13 @@ async function decision(choice:'approve_once'|'deny'){
   byId('decision-status').textContent='Recording decision…';
   try{
     const body=parseCommand(1,'decision',{decision:choice,intentDigest:a.effect.intentDigest});
-    const response=await fetch('/fixture/run/'+encodeURIComponent(value.runId)+'/approval/'+encodeURIComponent(a.id),{method:'POST',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID(),'if-match':`"${value.version}"`},body:JSON.stringify(body)});
+    const response=await scopedFetch('/fixture/run/'+encodeURIComponent(value.runId)+'/approval/'+encodeURIComponent(a.id),{method:'POST',headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID(),'if-match':`"${value.version}"`},body:JSON.stringify(body)});
     if(current(g,c.scope)){
       if((selectedFromInbox||selectedFromHistory)&&!response.ok){clearView();}
       else{byId('decision-status').textContent=response.ok?'Decision recorded.':'Decision refused. Refresh current state.';await refresh(g,c.scope);}
-      await Promise.all([refreshInbox(),workspace.refresh()]);
+      if(!current(g,c.scope))return;
+      const latest=directory.latest(performance.now());
+      await Promise.all([refreshInbox(),workspace.refresh(),latest?readPage(latest):undefined]);
       if(current(g,c.scope)&&selectedFromInbox&&!response.ok)inboxMessage.textContent='Decision refused. Refresh to review the current request.';
       if(current(g,c.scope)&&selectedFromHistory&&!response.ok){
         workspace.decisionRefused();
@@ -260,6 +272,7 @@ async function decision(choice:'approve_once'|'deny'){
 }
 type RoomRead=NonNullable<ReturnType<RoomDirectory['select']>|ReturnType<RoomDirectory['older']>>;
 function retireDirectory(){
+  activateRoom.hidden=true;
   const active=document.activeElement,moveFocus=byId('directory-rooms').contains(active)||byId('directory-messages').contains(active)||byId('directory-older')===active;
   clearTimeout(directoryTimer);pageAbort?.abort();pageAbort=null;directory.retire();
   byId('directory-rooms').replaceChildren();byId('directory-messages').replaceChildren();byId('room-heading').textContent='Room workspace';byId('directory-mode').textContent='Room unavailable';byId('directory-description').textContent='Connect to view this room.';byId('directory-status').textContent='';byId('directory-older').hidden=true;
@@ -278,7 +291,7 @@ function roomContent(){
 }
 async function readPage(req:RoomRead){
   pageAbort?.abort();const controller=new AbortController();pageAbort=controller;
-  try{const response=await fetch('/fixture/directory/'+req.handle+'/messages'+(req.cursor?'/'+req.cursor:''),{signal:controller.signal,cache:'no-store'});
+  try{const response=await scopedFetch('/fixture/directory/'+req.handle+'/messages'+(req.cursor?'/'+req.cursor:''),{signal:controller.signal,cache:'no-store'});
     if(pageAbort!==controller)return false;if(!response.ok)throw Error();const data:unknown=await response.json();if(pageAbort!==controller)return false;
     if(!directory.receive(req,data,performance.now()))throw Error();roomContent();return true;
   }catch{if(pageAbort===controller)offline();return false;}
@@ -288,7 +301,7 @@ async function showRoom(handle:string,focus:boolean){
   if(focus&&(checking||decisionPending||composer.view().state==='pending'))return;
   const req=directory.select(handle,performance.now());if(!req){offline();return;}
   const g=++generation;retireInbox('unknown');workspace.retire('unknown');clearView();runId=null;
-  const bound=handle===directory.bound;byId('bound-panels').hidden=byId('composer').hidden=true;
+  activateRoom.hidden=true;const bound=handle===directory.bound;byId('bound-panels').hidden=byId('composer').hidden=true;
   byId('room-heading').textContent=room.label;byId('directory-mode').textContent=bound?'Current room':'Viewing · read-only';byId('directory-description').textContent=bound?'Read member messages and compose in this bound room. Reconnect or select this room again to refresh messages.':'Browsing this room does not change where you can send.';
   byId('directory-messages').replaceChildren();byId('directory-older').hidden=true;byId('directory-status').textContent='Loading member messages…';
   for(const [i,button] of [...byId('directory-rooms').querySelectorAll('button')].entries())button.setAttribute('aria-current',String(directory.rooms[i]?.handle===handle));
@@ -296,8 +309,33 @@ async function showRoom(handle:string,focus:boolean){
   composer.refresh();syncControls();
   if(focus){if(drawer.open)drawer.close();byId('room-heading').focus();}
   if(!await readPage(req)||g!==generation||!context)return;
+  if(!bound&&room.canActivate&&context.binding){
+    activateRoom.hidden=false;activateRoom.textContent='Switch to '+room.label;
+    byId('directory-description').textContent='Switch to this room to send messages and review approvals here.';
+  }
   if(bound){byId('composer').hidden=byId('bound-panels').hidden=false;runId=selection.recover(context.scope);try{await Promise.all([refresh(g,context.scope),refreshInbox(),workspace.refresh()]);}catch{if(g===generation)offline();return;}}
   if(g===generation&&context){checking=false;connection.textContent='Connected: '+context.scope.workspace;composer.refresh();syncControls();}
 }
+activateRoom.addEventListener('click',async()=>{
+  const room=directory.rooms.find(item=>item.handle===directory.selected);
+  if(!room?.canActivate||!directory.ready||!directory.live(performance.now())||!context?.binding||
+    checking||decisionPending||activateRoom.hidden||document.hidden||!navigator.onLine)return;
+  const view=composer.view();
+  if(view.state==='pending'||view.state==='uncertain'||view.draft.text){
+    byId('directory-status').textContent='Return to the current room and resolve your draft before switching.';return;
+  }
+  const g=++generation;checking=true;retireDirectory();clearRoomScope();clearView();
+  byId('composer').hidden=byId('bound-panels').hidden=true;syncControls();
+  connection.textContent='Switching rooms...';
+  try{
+    const response=await scopedFetch('/fixture/directory/'+room.handle+'/activate',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
+    if(!response.ok)throw Error();
+    const result=await response.json();
+    if(g!==generation)return;
+    if(typeof result?.binding!=='string'||!result.binding)throw Error();
+    checking=false;await connect(result.binding);
+    if(canWrite())byId('room-heading').focus();
+  }catch{if(g===generation)offline();}
+});
 byId('directory-older').addEventListener('click',()=>{const req=directory.older(performance.now());if(req)void readPage(req);else if(!directory.live(performance.now()))offline();});
 reconnect.addEventListener('click',()=>{void connect();});void connect();

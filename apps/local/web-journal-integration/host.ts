@@ -2,6 +2,7 @@ import {join,basename,dirname,isAbsolute} from 'node:path';
 import {tmpdir} from 'node:os';
 import {lstatSync,realpathSync} from 'node:fs';
 import {LocalJournal,type RunView,type PendingApprovalScope,type PendingApprovalProjection,type PendingApprovalRow,type HistoryCursor,type JournalHistoryPage} from '../src/journal.ts';
+import {randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {createFixtureDirectory,DirectoryUnavailable,type FixtureDirectoryOptions} from './directory.ts';
 import {historyPageLimit,beginHistory,assertHistoryFresh,historyCursorFor,issueHistoryPage,exactHistoryRow,validPageId,HistoryWindowError,type HistoryWindow,type FixtureHistoryPage} from './workspace-projection.ts';
@@ -14,7 +15,7 @@ import {intentDigest} from '../../../packages/contracts/v1/policy.ts';
 import type {Scope} from '../../../packages/ui/composer/model.ts';
 
 export type Tenant='a'|'b';
-export type FixtureContext=Readonly<{scope:Scope;agent:string}>;
+export type FixtureContext=Readonly<{scope:Scope;agent:string;binding?:string}>;
 export type FixtureRun=Readonly<{runId:string;state:RunView['state'];version:string}>;
 export type FixtureSnapshot=FixtureRun&Readonly<{effect:'none'|'dispatching'|'applied';receipt?:string;approval?:Readonly<{id:string;expiresAt:string;effect:Effect}>}>;
 export type FixturePending=Readonly<{
@@ -62,7 +63,7 @@ export function createFixtureHost(directory:string,tokens:readonly [string,strin
   privateFixtureDirectory(directory);if(!fixtureTokens(tokens))return refused();
   let crashTenant:Tenant|null=null;
   type IssuedPending=Readonly<{challenge:string;projection:PendingApprovalProjection;issuedMono:number}>;
-  type Session={scope:Scope;agent:string;journal:LocalJournal;provider:FakeNoteProvider;directory:ReturnType<typeof createFixtureDirectory>;
+  type Session={binding?:string;scope:Scope;agent:string;journal:LocalJournal;provider:FakeNoteProvider;directory:ReturnType<typeof createFixtureDirectory>;
     pending?:IssuedPending;history?:HistoryWindow;lastProjectionAt?:string};
   const tenants=new Map<Tenant,Session>(),sessions=new Map<string,Session>();
   const close=()=>{for(const s of tenants.values()){s.directory.revoke();try{s.journal.close();}finally{s.provider.close();}}tenants.clear();sessions.clear();};
@@ -70,11 +71,11 @@ export function createFixtureHost(directory:string,tokens:readonly [string,strin
     for(const [index,tenant] of (['a','b'] as const).entries()){
       const scope=Object.freeze({viewer:`fixture-owner-${tenant}`,workspace:`fixture-workspace-${tenant}`,thread:`fixture-room-${tenant}`,revision:'1'});
       const agent=`fixture-agent-${tenant}`;
-      const roomDirectory=createFixtureDirectory({thread:scope.thread,agent,label:'Current room'},options.rooms?.[tenant],options.monotonicNow);
+      const roomDirectory=createFixtureDirectory({thread:scope.thread,agent,label:options.rooms?.[tenant]?.some(r=>r.writable===true)?'Home room':'Current room'},options.rooms?.[tenant],options.monotonicNow);
       const provider=new FakeNoteProvider(join(directory,`provider-${tenant}.sqlite`));
       try{
         const journal=new LocalJournal(join(directory,`journal-${tenant}.sqlite`),scope.workspace,scope.viewer,{fault(point){if(point==='after_provider_commit'&&crashTenant===tenant)process.exit(87);}});
-        const session:Session={scope,agent,journal,provider,directory:roomDirectory};tenants.set(tenant,session);sessions.set(tokens[index],session);
+        const session:Session={scope,agent,journal,provider,directory:roomDirectory,...(roomDirectory.switching?{binding:randomUUID()}:{})};tenants.set(tenant,session);sessions.set(tokens[index],session);
       }catch(error){provider.close();throw error;}
     }
   }catch(error){close();throw error;}
@@ -152,7 +153,22 @@ export function createFixtureHost(directory:string,tokens:readonly [string,strin
     return Object.freeze({...base,effect:view.effect,...(receipt===undefined?{}:{receipt})});
   }
   return {
-    context(token:unknown):FixtureContext{const s=session(token);return Object.freeze({scope:s.scope,agent:s.agent});},
+    context(token:unknown):FixtureContext{const s=session(token);return Object.freeze({scope:s.scope,agent:s.agent,...(s.binding?{binding:s.binding}:{})});},
+    checkBinding(token:unknown,binding:string|undefined,requireWindow=false){
+      const s=session(token);
+      if(binding!==s.binding)return refused('version_conflict',412);
+      if(requireWindow&&s.binding)s.directory.validate(s.scope.revision);
+    },
+    activate(token:unknown,binding:string|undefined,handle:string){
+      const s=session(token);
+      if(!binding||binding!==s.binding)return refused('version_conflict',412);
+      const revision=safeRevision(s.scope.revision,true)+1;
+      if(!Number.isSafeInteger(revision))return refused();
+      const next=randomUUID(),room=s.directory.activate(s.scope.revision,handle);
+      s.scope=Object.freeze({...s.scope,thread:room.thread,revision:String(revision)});
+      s.agent=room.agent;s.binding=next;s.pending=undefined;s.history=undefined;
+      return {revision:s.scope.revision,binding:next};
+    },
     authorized(token:unknown):void{session(token);},
     directory(token:unknown){
       const s=session(token);return s.directory.list(()=>session(token)===s?s.scope.revision:undefined);

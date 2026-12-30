@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createFixtureDiagnostics} from './phase-diagnostics.ts';
 import {privateFixtureDirectory,fixtureTokens,type Tenant,type FixtureEvidence,type FixtureRun} from './host.ts';
-export type FixtureConfig=Readonly<{directory:string;tokens:readonly [string,string]}>;
+export type FixtureConfig=Readonly<{directory:string;tokens:readonly [string,string];roomSwitching?:true}>;
 export function createFixture():FixtureConfig{
   const directory=realpathSync(mkdtempSync(join(realpathSync(tmpdir()),'nimmee-web-journal-')));
   privateFixtureDirectory(directory);return Object.freeze({directory,tokens:Object.freeze([randomBytes(32).toString('hex'),randomBytes(32).toString('hex')] as const)});
@@ -45,7 +45,7 @@ export async function launchFixture(config:FixtureConfig,port=0):Promise<Fixture
     });
   }
   try{
-    const ready=await control<{port:number}>({kind:'start',directory:config.directory,tokens:config.tokens,port});
+    const ready=await control<{port:number}>({kind:'start',roomSwitching:config.roomSwitching===true,directory:config.directory,tokens:config.tokens,port});
     if(!worker.pid||!ready||!Number.isInteger(ready.port)||ready.port<1||ready.port>65535)throw new Error('Invalid fixture port');
     diagnostics.markProcess('start-ready');
     const url=`http://127.0.0.1:${ready.port}`,pid=worker.pid;

@@ -13,7 +13,12 @@ process.on('message',message=>{void (async()=>{
   const id=message.id;busy=true;
   try{
     if(message.kind==='start'&&!started&&typeof message.directory==='string'&&fixtureTokens(message.tokens)&&typeof message.port==='number'&&Number.isInteger(message.port)&&message.port>=0&&message.port<=65535){
-      started=true;host=createFixtureHost(message.directory,message.tokens);server=await startFixtureServer(host,message.port);await send({id,ok:true,value:{port:server.port}});return;
+      started=true;
+      const rooms=message.roomSwitching===true?{a:[
+        {thread:'fixture-switch-room',agent:'fixture-agent-a',label:'Studio',writable:true},
+        {thread:'fixture-read-only',agent:'fixture-agent-a',label:'Archive'}
+      ]}:undefined;
+      host=createFixtureHost(message.directory,message.tokens,rooms?{rooms}:{});server=await startFixtureServer(host,message.port);await send({id,ok:true,value:{port:server.port}});return;
     }
     if(!host||!server)throw new Error('Fixture not started');
     if(message.kind==='advance'&&tenant(message.tenant)&&typeof message.runId==='string'&&typeof message.crash==='boolean'){
