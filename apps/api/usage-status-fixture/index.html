@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Usage status · Nimmee</title>
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/panel.js"></script>
+</head>
+<body>
+<main>
+ <header class="masthead"><span class="brand">nimmee<span aria-hidden="true">.</span></span><span class="tag">Private usage review</span></header>
+ <h1>Usage status</h1>
+ <p class="intro">Understand completed usage, active reservations and amounts still being reconciled. They are separate measures, not an invoice or a combined spend total.</p>
+ <form id="range" novalidate>
+  <div class="field"><label for="start">Start date (UTC, inclusive)</label><input id="start" name="start" type="date" required></div>
+  <div class="field"><label for="end">End date (UTC, exclusive)</label><input id="end" name="end" type="date" required></div>
+  <button type="submit">Read usage status</button>
+ </form>
+ <p id="status" role="status" aria-live="polite">Select a UTC date range of 1–93 days, then read usage status.</p>
+ <section id="results" hidden aria-label="Usage report">
+  <div class="report-header"><div><p class="eyebrow">Current reading</p><h2 id="report-range"></h2><p id="as-of"></p></div><div class="field"><label for="provider">Provider</label><select id="provider"><option value="all">All providers</option></select></div></div>
+  <section class="metrics" aria-label="Usage status amounts" id="metrics"></section>
+  <p class="note">Settled reported amounts may include risk. Held and reconciling figures are reservation maxima, not settled charges. Values are exact USD, to six decimal places.</p>
+  <section class="detail" aria-labelledby="detail-title"><h2 id="detail-title">Provider details</h2><p id="empty" hidden>No matching usage records for this selection.</p>
+   <div class="table-wrap" tabindex="0" role="region" aria-label="Provider status table, scrollable" id="table-wrap">
+    <table><caption>Exact amounts by provider and status</caption><thead><tr><th scope="col">Provider</th><th scope="col">Status</th><th scope="col">Records</th><th scope="col">Included</th><th scope="col">Prepaid</th><th scope="col">Risk</th><th scope="col">Reported / maximum</th></tr></thead><tbody id="rows"></tbody></table>
+   </div>
+  </section>
+ </section>
+</main>
+</body></html>
