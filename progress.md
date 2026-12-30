@@ -1,4 +1,11 @@
-# Progress through 07ba4ca
+# Progress through 6e35023
+
+## Integration since 07ba4ca
+
+- #399, #401 and #404 integrated selected artifact review, profile creation, inert skill editing and private inbox acknowledgment. #411 checked the combined native workflow.
+- #415, #417, #424, #427, #432, #435, #439 and #448 connected private history, CSV and usage status to native tests. The charts separate reported spend, pending holds and amounts under reconciliation. Reconnect requires an explicit read.
+- #414, #419, #421, #425, #429, #433, #437 and #443 cover reduced budgets, split funding, enrollment checks and competing recovery clients. An unresolved hold stays reserved pending receipt verification. A verified charge settles once.
+- #442 and #445 added the managed OpenID Connect adapter and lifecycle tests. #449 connected a signed synthetic login to a pre-enrolled device and a separate capped delegation in private PostgreSQL. [Decision 447](docs/decisions/447.md) records the limits. No production identity provider, device registration or live inference is enabled.
 
 ## Integration since 568183c
 
