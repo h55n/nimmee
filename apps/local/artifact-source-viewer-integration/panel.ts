@@ -4,7 +4,19 @@ const status=el('status'),panel=el('panel'),type=el('type'),bytes=el('bytes'),ex
 const open=el<HTMLButtonElement>('open'),refresh=el<HTMLButtonElement>('refresh'),close=el<HTMLButtonElement>('close'),wrap=el<HTMLInputElement>('wrap');
 const session=document.querySelector<HTMLMetaElement>('meta[name="nimmee-fixture-session"]')?.content??'';
 let opened=false,generation=0,pending=0,current:Source|null=null;
-async function request():Promise<Source>{token(session);const response=await fetch('/fixture/source',{method:'GET',cache:'no-store',redirect:'error',headers:{'x-nimmee-fixture-session':session},signal:AbortSignal.timeout(5000)});if(!response.ok||!/^application\/json(?:;\s*charset=utf-8)?$/iu.test(response.headers.get('content-type')??'')||!response.body)throw new Error('Unavailable');const reader=response.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true});let size=0,text='';try{for(;;){const next=await reader.read();if(next.done)break;size+=next.value.byteLength;if(size>RESPONSE_LIMIT){await reader.cancel();throw new Error('Unavailable');}text+=decoder.decode(next.value,{stream:true});}text+=decoder.decode();return parseSource(JSON.parse(text));}finally{reader.releaseLock();}}
+async function request():Promise<Source>{
+  token(session);
+  const response=await fetch('/fixture/source',{method:'GET',cache:'no-store',redirect:'error',headers:{'x-nimmee-fixture-session':session},signal:AbortSignal.timeout(5000)});
+  const length=response.headers.get('content-length');
+  if(response.status!==200||!/^application\/json(?:;\s*charset=utf-8)?$/iu.test(response.headers.get('content-type')??'')||
+     response.headers.has('content-encoding')||!length||!/^[1-9][0-9]{0,6}$/u.test(length)||Number(length)>RESPONSE_LIMIT||!response.body){
+    await response.body?.cancel();
+    throw new Error('Unavailable');
+  }
+  const body=await response.arrayBuffer();
+  if(body.byteLength!==Number(length)||body.byteLength>RESPONSE_LIMIT)throw new Error('Unavailable');
+  return parseSource(JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(body)));
+}
 function message(value:string){status.textContent=value;}
 function controls(){panel.hidden=!opened;open.hidden=opened;open.disabled=pending>=2;refresh.disabled=pending>=2;close.disabled=!opened;wrap.disabled=!current;source.classList.toggle('wrap',wrap.checked);}
 function clear(){current=null;type.textContent='';bytes.textContent='';extent.textContent='';legend.hidden=true;empty.hidden=true;source.hidden=true;source.replaceChildren();source.scrollTop=0;source.scrollLeft=0;controls();}
