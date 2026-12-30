@@ -55,9 +55,9 @@ const isRun=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]
 
 test('actual private loopback service: due, leases, lost committed response, held unknown, independently verified receipt and scoped reconnect',async t=>{
   assert.equal(query('SHOW listen_addresses'),'');assert.equal(query('SHOW unix_socket_permissions'),'0700');
-  let now=base-1,schedule=first('a');let grantPatch:Partial<Grant>={};let holdRefresh=false;
+  let now=base-1,schedule=first('a');let grantPatch:Partial<Grant>={};let holdRefresh=false,advanceOnRead=0;
   const grantFor=(scope:Scope):Grant=>({...scope,expiresAtMs:now+10000,canWake:true,canAdmit:true,canRead:true,canReconcile:true});
-  const options=(scope:Scope,scheduled:()=>Schedule,patch=false)=>({psql,socketDirectory,scope,now:()=>now,grant:()=>({...grantFor(scope),...(patch?grantPatch:{})}),schedule:scheduled,refresh:(command:CloudAttempt,at:number)=>holdRefresh&&patch?new Promise<never>(()=>{}):refresh(command,at)});
+  const options=(scope:Scope,scheduled:()=>Schedule,patch=false)=>({psql,socketDirectory,scope,now:()=>{if(patch&&advanceOnRead>0&&--advanceOnRead===0)now+=10000;return now;},grant:()=>({...grantFor(scope),...(patch?grantPatch:{})}),schedule:scheduled,refresh:(command:CloudAttempt,at:number)=>holdRefresh&&patch?new Promise<never>(()=>{}):refresh(command,at)});
   type Host=Awaited<ReturnType<typeof startCloudExecutionFixture>>;
   const hosts=new Set<Host>();t.after(async()=>{for(const item of hosts)await item.close();});
   async function start(opts:ReturnType<typeof options>){const host=await startCloudExecutionFixture(opts);hosts.add(host);return host;}
@@ -111,6 +111,9 @@ test('actual private loopback service: due, leases, lost committed response, hel
   const siblingOffer=await post(sibling,'claim',{});assert.equal(siblingOffer.offer.run,siblingRun);assert.equal(query(`SELECT generation FROM cloud_queue.occurrence WHERE run_id='${second}'`),'0');
   assert.deepEqual((await page()).rows.map((r:{run:string})=>r.run),[second,run]);await page(host,otherRun,1,400);await page(host,siblingRun,1,400);
   grantPatch={canRead:false};await page(host,null,1,403);grantPatch={owner:ownerC};await page(host,null,1,403);grantPatch={};
+  const delayedCursor=(await page(host,null,1)).next;
+  assert.equal(typeof delayedCursor,'string');advanceOnRead=5;
+  await page(host,delayedCursor,1,409);assert.equal(advanceOnRead,0);
   const expiryCursor=(await page(host,null,1)).next;now+=30001;await page(host,expiryCursor,1,409);
   const liveCursor=(await page(host,null,1)).next;assert.equal(typeof liveCursor,'string');await host.close();hosts.delete(host);host=await start(opts);await page(host,liveCursor,1,409);
   assert.deepEqual((await page()).rows.map((r:{run:string})=>r.run),[second,run]);

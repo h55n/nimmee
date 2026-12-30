@@ -145,7 +145,9 @@ export async function startCloudExecutionFixture(input:FixtureOptions) {
     const data=exact(await transaction('history',scoped(`nimmee_billing.run_history(${q(scope.routine)}::uuid,${scope.epoch},${prior?q(prior.anchor)+'::uuid':'NULL'},${limit},${ts(t)})`)),['rows','next']);
     if(!data||!Array.isArray(data.rows)||data.rows.length>limit||data.next!==null&&(typeof data.next!=='string'||!uuid.test(data.next)))throw unavailable();
     const rows=data.rows.map(raw=>{const row=exact(raw,['run','status','due']);if(!row||typeof row.run!=='string'||!uuid.test(row.run)||typeof row.due!=='string'||typeof row.status!=='string'||!['unavailable','leased','review','queued','settled','reconciling'].includes(row.status))throw unavailable();return row;});
-    const fresh=current('history');let next:string|null=null;
+    const fresh=current('history');
+    if(prior&&(prior.expires<=fresh.t||cursors.get(body.cursor as string)!==prior))throw conflict();
+    let next:string|null=null;
     if(typeof data.next==='string'){
       if(rows.at(-1)?.run!==data.next)throw unavailable();
       next=randomBytes(32).toString('hex');while(cursors.size>=128)cursors.delete(cursors.keys().next().value!);
