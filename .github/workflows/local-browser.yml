@@ -37,3 +37,4 @@ jobs:
           node apps/local/notification-preferences-integration/browser.mjs
           node apps/local/mcp-install-preview-integration/browser.mjs
           node apps/local/skill-pin-inspection-integration/browser.mjs
+          node apps/local/artifact-source-viewer-integration/browser.mjs

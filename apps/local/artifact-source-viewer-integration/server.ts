@@ -52,7 +52,7 @@ export async function startFixture(options:Readonly<{store:ArtifactIntake;artifa
   }
   function sessionOnly(req:IncomingMessage){if(header(req,'x-nimmee-fixture-session')!==session)return denied();}
   const server=createServer({maxHeaderSize:4096},(req,res)=>{try{
-    if(header(req,'host')!==hostname)return denied();const supplied=header(req,'origin');if(supplied!==undefined&&supplied!==origin)return denied();
+    if(req.rawHeaders.length>48||header(req,'host')!==hostname)return denied();const supplied=header(req,'origin');if(supplied!==undefined&&supplied!==origin)return denied();
     const path=req.url??'',asset=assets.get(path);if(req.method==='GET'&&asset){let content=asset.body;if(path==='/'){sessionOnly(req);content=content.replace('<meta name="nimmee-fixture-session" content="">','<meta name="nimmee-fixture-session" content="'+session+'">');}res.writeHead(200,{...security,'Content-Type':asset.type,'Content-Length':Buffer.byteLength(content)}).end(content);return;}
     if(path==='/fixture/source'&&req.method==='GET'){
       sessionOnly(req);const hold=nextHold;nextHold=null;
@@ -65,7 +65,7 @@ export async function startFixture(options:Readonly<{store:ArtifactIntake;artifa
     }
     throw new Refused(404,'unavailable');
   }catch(error){const result=error instanceof Refused?{status:error.status,code:error.code}:error instanceof ArtifactTextUnavailable?{status:403,code:'unavailable'}:{status:503,code:'unavailable'};if(!res.headersSent&&!res.destroyed)json(res,result.status,{code:result.code});}});
-  server.requestTimeout=5000;server.headersTimeout=5000;server.keepAliveTimeout=500;server.maxHeadersCount=24;
+  server.requestTimeout=5000;server.headersTimeout=5000;server.keepAliveTimeout=500;server.maxHeadersCount=0;
   try{await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(options.port??0,'127.0.0.1',resolve);});}catch(error){options.closeOwned();throw error;}
   const address=server.address();if(!address||typeof address==='string'){server.close();options.closeOwned();throw new Error('Fixture unavailable');}hostname=`127.0.0.1:${address.port}`;origin=`http://${hostname}`;
   return {url:origin,port:address.port,session,armNextSourceResponse,async close(){if(closed)return;closed=true;for(const hold of [...holds])hold.cancel();try{await new Promise<void>((resolve,reject)=>{server.close(error=>error?reject(error):resolve());server.closeAllConnections();});}finally{options.closeOwned();}}};

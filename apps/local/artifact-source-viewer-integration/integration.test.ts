@@ -36,3 +36,14 @@ test('portable exact source shape and visible marker representation retain liter
   assert.ok(ordinary.includes('<script>literal</script>')&&ordinary.includes('https://example.invalid'));assert.doesNotMatch(segments.map(s=>s.text).join(''),/\p{Cf}|[\r\t\u2028\u2029]/u);assert.deepEqual(literalSegments(expected('')),[]);
   assert.throws(()=>parseSource({...value,artifactId:'private'}));assert.throws(()=>parseSource({...value,previewByteLength:1}));assert.throws(()=>parseSource({...value,truncated:true}));assert.throws(()=>parseSource({...expected('x'),sourceByteLength:PREVIEW_LIMIT+1,truncated:true}));assert.throws(()=>parseSource({...expected('x'),text:'\ud800'}));assert.throws(()=>parseSource({...expected('x'),text:'\u0000'}));
 });
+test('overflow is rejected before selected artifact access and does not retire the selection',async t=>{
+  const f=await running(t);
+  const before=f.fixture.evidence(),checks=f.fixture.checks();
+  const padding=Object.fromEntries(Array.from({length:25},(_,i)=>['x-padding-'+i,'1']));
+  const response=await f.request('/fixture/source',padding);
+  assert.equal(response.status,403);
+  assert.deepEqual(await response.json(),{code:'unavailable'});
+  assert.equal(f.fixture.checks(),checks);
+  assert.deepEqual(f.fixture.evidence(),before);
+  assert.equal((await read(f)).text,prefix);
+});
