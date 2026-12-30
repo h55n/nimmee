@@ -8,6 +8,7 @@ const roots = [
   "packages/contracts",
   "packages/connectors",
   "packages/ui",
+  "apps/api",
   "apps/local",
   "native/context",
 ];
@@ -63,6 +64,7 @@ function plan() {
     return { path, status: members.length ? "present" : "not-landed", tests };
   });
   const requiredBySource = [
+    ["apps/api/routine-ingress-service-fixture/server.ts", "apps/api/routine-ingress-service-fixture/integration.test.ts"],
     ["apps/local/memory-file.ts", "apps/local/test/memory-file.test.ts"],
     ["apps/local/src/journal.ts", "apps/local/test/journal.test.ts", "apps/local/test/race.test.ts", wireProbe],
     ["packages/connectors/src/mcp-install.ts", "packages/connectors/test/mcp-install.test.ts"],
