@@ -17,15 +17,16 @@ const key = generateKeyPairSync('rsa', { modulusLength: 2048 })
 const other = generateKeyPairSync('rsa', { modulusLength: 2048 })
 const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url')
 
-async function fixture(overrides: object = {}, signer = key.privateKey) {
+async function fixture(overrides: object = {}, signer = key.privateKey, algorithm: 'RS256' | 'RS512' = 'RS256', onExchange = () => {}) {
   let authorization: URL
   let exchanges = 0
   const transport: CustomFetch = async (url, options) => {
     if (String(url) === config.jwksUri) {
-      return Response.json({ keys: [{ ...key.publicKey.export({ format: 'jwk' }), kid: 'test', alg: 'RS256' }] })
+      return Response.json({ keys: [{ ...key.publicKey.export({ format: 'jwk' }), kid: 'test', alg: algorithm }] })
     }
     assert.equal(String(url), config.tokenEndpoint)
     exchanges++
+    onExchange()
     const form = new URLSearchParams(String(options.body))
     assert.equal(form.get('redirect_uri'), config.redirectUri)
     assert.equal(form.get('client_id'), config.clientId)
@@ -39,8 +40,8 @@ async function fixture(overrides: object = {}, signer = key.privateKey) {
       nonce: authorization.searchParams.get('nonce'), iat: now, exp: now + 300,
       ...overrides,
     }
-    const input = [encode({ alg: 'RS256', kid: 'test' }), encode(claims)].join('.')
-    const signature = sign('sha256', Buffer.from(input), signer).toString('base64url')
+    const input = [encode({ alg: algorithm, kid: 'test' }), encode(claims)].join('.')
+    const signature = sign(algorithm === 'RS256' ? 'sha256' : 'sha512', Buffer.from(input), signer).toString('base64url')
     return Response.json({ access_token: 'fixture', token_type: 'Bearer', id_token: input + '.' + signature })
   }
   const login = createLogin(config, transport)
@@ -145,4 +146,50 @@ test('requires HTTPS and a unique browser binding format', async () => {
     assert.throws(()=>createLogin({...config,[field]:'http://invalid.example'}))
   }
   await assert.rejects(createLogin(config).begin(''))
+})
+
+test('an attempt expires exactly at five minutes without exchanging the code', async t => {
+  let elapsed = 0
+  t.mock.method(performance, 'now', () => elapsed)
+  const {login,callback,exchanges} = await fixture()
+  elapsed = 300_000
+  await assert.rejects(login.finish(binding,callback), {message:'Sign-in unavailable'})
+  assert.equal(exchanges(),0)
+})
+
+test('expiry during exchange withholds the result and consumes the attempt', async t => {
+  let elapsed = 0
+  t.mock.method(performance, 'now', () => elapsed)
+  const {login,callback,exchanges} = await fixture({},key.privateKey,'RS256',()=>{elapsed=300_000})
+  elapsed = 299_999
+  await assert.rejects(login.finish(binding,callback), {message:'Sign-in unavailable'})
+  await assert.rejects(login.finish(binding,callback))
+  assert.equal(exchanges(),1)
+})
+
+test('pending capacity is bounded and expired slots can be reclaimed', async t => {
+  let elapsed = 0
+  t.mock.method(performance,'now',()=>elapsed)
+  const login = createLogin(config)
+  const attempts = await Promise.allSettled(Array.from({length:1025},()=>login.begin(binding)))
+  assert.equal(attempts.filter(result=>result.status==='fulfilled').length,1024)
+  await assert.rejects(login.begin(binding), {message:'Sign-in unavailable'})
+  elapsed = 300_000
+  await login.begin(binding)
+})
+
+test('a replacement adapter cannot process an outstanding callback', async () => {
+  const {login,callback,exchanges} = await fixture()
+  let calls = 0
+  const replacement = createLogin(config,async()=>{calls++;throw Error('unexpected exchange')})
+  await assert.rejects(replacement.finish(binding,callback))
+  assert.equal(calls,0)
+  assert.deepEqual(await login.finish(binding,callback),{issuer:config.issuer,subject:'example-subject'})
+  assert.equal(exchanges(),1)
+})
+
+test('rejects a correctly signed response outside the registered algorithm', async () => {
+  const {login,callback,exchanges} = await fixture({},key.privateKey,'RS512')
+  await assert.rejects(login.finish(binding,callback),{message:'Sign-in unavailable'})
+  assert.equal(exchanges(),1)
 })
