@@ -62,3 +62,14 @@ test('lost successful response reconciles by explicit current read without a sec
     const read=await request(h,'/fixture/result',undefined,p.ticket);assert.equal(read.status,200);assert.equal(parseResult(await read.json()).state,'confirmed');assert.deepEqual(f.evidence(),after);
   }finally{await h.close();f.close();}
 });
+test('excess request headers deny access before creating a review or writing rows',async()=>{
+  const f=createFixture(),h=await f.start();
+  try{
+    const before=f.evidence();
+    const extras=Object.fromEntries(Array.from({length:25},(_,i)=>['x-extra-'+i,'1']));
+    const response=await fetch(h.url,{headers:{'x-nimmee-fixture-session':h.session,...extras}});
+    assert.equal(response.status,403);
+    assert.equal(h.currentReview(),null);
+    assert.deepEqual(f.evidence(),before);
+  }finally{await h.close();f.close();}
+});

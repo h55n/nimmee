@@ -41,7 +41,7 @@ export async function startFixture(options:Readonly<{store:AgentProfiles;scope:A
   function headerTicket(req:IncomingMessage):string{const value=header(req,'x-nimmee-preview-ticket');if(!ticket(value))return invalid();return value;}
   function bodyTicket(raw:unknown):string{try{return parseTicket(raw);}catch{return invalid();}}
   const server=createServer({maxHeaderSize:4096},(req,res)=>{void(async()=>{try{
-    if(header(req,'host')!==hostname)return deny();const supplied=header(req,'origin');if((supplied!==undefined&&supplied!==origin)||(req.method==='POST'&&supplied!==origin))return deny();
+    if(req.rawHeaders.length>48||header(req,'host')!==hostname)return deny();const supplied=header(req,'origin');if((supplied!==undefined&&supplied!==origin)||(req.method==='POST'&&supplied!==origin))return deny();
     const path=req.url??'',asset=assets.get(path);if(req.method==='GET'){
       const length=header(req,'content-length');if(header(req,'transfer-encoding')!==undefined||(length!==undefined&&length!=='0'))return deny();
       if(asset){let body=asset.body;if(path==='/'){admitted(req);body=body.replace('<meta name="nimmee-fixture-session" content="">','<meta name="nimmee-fixture-session" content="'+session+'">');}send(res,200,asset.type,body);return;}
@@ -69,7 +69,7 @@ export async function startFixture(options:Readonly<{store:AgentProfiles;scope:A
     }
     throw new Refused(404);
   }catch(error){const status=error instanceof Refused?error.status:error instanceof Error&&['not_authorized','review_required','agent_not_found'].includes(error.message)?403:error instanceof Error&&['preview_changed','review_used','key_reused','stale_revision'].includes(error.message)?409:503;send(res,status,'application/json; charset=utf-8','{"code":"unavailable"}');}})();});
-  server.requestTimeout=5000;server.headersTimeout=5000;server.keepAliveTimeout=500;server.maxHeadersCount=24;
+  server.requestTimeout=5000;server.headersTimeout=5000;server.keepAliveTimeout=500;server.maxHeadersCount=0;
   await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(options.port??0,'127.0.0.1',resolve);});const address=server.address();if(!address||typeof address==='string'){server.close();throw new Error('Fixture unavailable');}hostname='127.0.0.1:'+address.port;origin='http://'+hostname;
   return {url:origin,session,port:address.port,currentReview:()=>pending?.proof??null,knownCommit:()=>known&&pending?Object.freeze({id:known.id,command:pending.command,key:pending.key,proof:pending.proof}):null,omitNextCommitBody(){omitBody=true;},async close(){if(closed)return;closed=true;await new Promise<void>((resolve,reject)=>{server.close(error=>error?reject(error):resolve());server.closeAllConnections();});}};
 }

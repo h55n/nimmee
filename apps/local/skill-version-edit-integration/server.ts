@@ -50,7 +50,7 @@ export async function startFixture(options:Readonly<{store:SkillRegistry;skill:s
     return parseResult({ticket:p.ticket,state:confirmed?'confirmed':'observed',current:actual});
   }
   const server=createServer({maxHeaderSize:4096},(req,res)=>{void(async()=>{try{
-    if(header(req,'host')!==hostname)return refuse(403);const supplied=header(req,'origin');if((supplied!==undefined&&supplied!==origin)||(req.method==='POST'&&supplied!==origin))return refuse(403);
+    if(req.rawHeaders.length>48||header(req,'host')!==hostname)return refuse(403);const supplied=header(req,'origin');if((supplied!==undefined&&supplied!==origin)||(req.method==='POST'&&supplied!==origin))return refuse(403);
     const path=req.url??'',asset=assets.get(path);
     if(req.method==='GET'){
       const length=header(req,'content-length');if(header(req,'transfer-encoding')!==undefined||(length!==undefined&&length!=='0'))return refuse(403);
@@ -88,7 +88,7 @@ export async function startFixture(options:Readonly<{store:SkillRegistry;skill:s
     }
     return refuse(404);
   }catch(error){const status=error instanceof Refused?error.status:error instanceof SkillError&&error.code==='conflict'?409:error instanceof SkillError&&error.code==='invalid'?422:503;const code=error instanceof Refused?error.code:'unavailable';send(res,status,'application/json; charset=utf-8',JSON.stringify({code}));}})();});
-  server.requestTimeout=5000;server.headersTimeout=5000;server.keepAliveTimeout=500;server.maxHeadersCount=24;
+  server.requestTimeout=5000;server.headersTimeout=5000;server.keepAliveTimeout=500;server.maxHeadersCount=0;
   await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(options.port??0,'127.0.0.1',resolve);});const address=server.address();if(!address||typeof address==='string'){server.close();throw new Error('Fixture unavailable');}hostname='127.0.0.1:'+address.port;origin='http://'+hostname;
   return {url:origin,session,port:address.port,currentReview:()=>!attempted?pending?.proof??null:null,knownCommit:()=>known&&pending?Object.freeze({receipt:known,intent:pending.proof.intent,proof:pending.proof,key:pending.key}):null,omitNextCommitBody(){omitBody=true;},async close(){if(closed)return;closed=true;await new Promise<void>((resolve,reject)=>{server.close(error=>error?reject(error):resolve());server.closeAllConnections();});}};
 }
