@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - apps/api/cloud-execution-fixture/**
+      - apps/api/usage-history-workflow/shape.ts
       - package.json
       - apps/api/hold-identity-fixture/prototype.sql
       - apps/api/billing/**
@@ -38,4 +39,5 @@ jobs:
           set -eu
           "$PG_BINDIR/postgres" --version
           python3 --version
+          node --test apps/api/cloud-execution-fixture/recover.test.ts
           python3 -I -B apps/api/cloud-execution-fixture/verify.py

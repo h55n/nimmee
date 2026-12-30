@@ -1,3 +1,4 @@
+import {recoverPending} from './recover.ts';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {statSync} from 'node:fs';
@@ -351,8 +352,17 @@ test('actual private loopback service: due, leases, lost committed response, hel
   assert.deepEqual(await post(recovered,'admit',lease),{state:'unknown',dispatch:false});
   assert.equal(arrivals,2);
   assert.deepEqual(data(B),reserved);
+  const readOnly=await start({...paidOptions,grant:()=>({...grantFor(scopeB),canReconcile:false})});
+  assert.deepEqual(await recoverPending(recovered),{settled:0,replayed:0,pending:1,more:false});
+  assert.deepEqual(data(B),reserved);
   query(tx(B,`SELECT nimmee_billing.bind_charge('fixture-hold-b','synthetic','account0','synthetic-split-receipt',8)`,'receipt_verifier'));
-  assert.deepEqual(await post(recovered,'reconcile',{run:otherRun}),{state:'settled',replay:false});
+  await assert.rejects(recoverPending(readOnly));
+  assert.deepEqual(data(B),{...reserved,receipts:1});
+  await recovered.close();hosts.delete(recovered);
+  const afterRestart=await start(paidOptions);
+  assert.deepEqual(await recoverPending(afterRestart),{settled:1,replayed:0,pending:0,more:false});
+  assert.deepEqual(await recoverPending(afterRestart),{settled:0,replayed:0,pending:0,more:false});
+  assert.equal(arrivals,2);
   assert.deepEqual(await post(other,'reconcile',{run:otherRun}),{state:'settled',replay:true});
   assert.deepEqual(data(B),{...reserved,unknown:0,receipts:1,settlements:1,weekHeld:0,monthHeld:0,weekUsed:5,monthUsed:5,prepaid:7,prepaidHeld:0});
   assert.equal(query(`SELECT prepaid_used,prepaid_held FROM nimmee_billing.allowance WHERE workspace_id='${B}' AND kind='month'`),'3|0');
