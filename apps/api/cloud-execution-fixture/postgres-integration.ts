@@ -71,7 +71,7 @@ test('actual private loopback service: due, leases, lost committed response, hel
     return observed;
   }
   const grantFor=(scope:Scope):Grant=>({...scope,expiresAtMs:now+10000,canWake:true,canAdmit:true,canRead:true,canReconcile:true});
-  const options=(scope:Scope,scheduled:()=>Schedule,patch=false)=>({psql,socketDirectory,scope,now:()=>{if(patch&&advanceOnRead>0&&--advanceOnRead===0)now+=9999;return now;},grant:()=>({...grantFor(scope),...(patch?grantPatch:{})}),schedule:scheduled,refresh:(command:CloudAttempt,at:number)=>holdRefresh&&patch?new Promise<never>(()=>{}):patch?refreshWithDrift(command,at):refresh(command,at)});
+  const options=(scope:Scope,scheduled:()=>Schedule,patch=false)=>({psql,socketDirectory,scope,enrollment:{device:1,memberRevision:1,deviceRevision:1},now:()=>{if(patch&&advanceOnRead>0&&--advanceOnRead===0)now+=9999;return now;},grant:()=>({...grantFor(scope),...(patch?grantPatch:{})}),schedule:scheduled,refresh:(command:CloudAttempt,at:number)=>holdRefresh&&patch?new Promise<never>(()=>{}):patch?refreshWithDrift(command,at):refresh(command,at)});
   type Host=Awaited<ReturnType<typeof startCloudExecutionFixture>>;
   const hosts=new Set<Host>();t.after(async()=>{for(const item of hosts)await item.close();});
   async function start(opts:FixtureOptions){const host=await startCloudExecutionFixture(opts);hosts.add(host);return host;}
@@ -102,6 +102,10 @@ test('actual private loopback service: due, leases, lost committed response, hel
   assert.equal(grantCalls,4);
   assert.deepEqual(data(A),initial);
   assert.deepEqual(data(B),foreignInitial);
+  const unenrolled=await start({...opts,enrollment:undefined});
+  await post(unenrolled,'wake',{},403);
+  assert.deepEqual(data(A),initial);
+  await unenrolled.close();hosts.delete(unenrolled);
   const firstWake=await post(host,'wake',{});assert.deepEqual(Object.keys(firstWake),['run']);assert.ok(isRun(firstWake.run));const run=firstWake.run;
   assert.deepEqual(await post(host,'wake',{}),{run});assert.deepEqual(data(A),{...initial,occurrences:1,commands:1});
   if(process.env.NIMMEE_HOLD_VARIANT==='guarded'){
@@ -126,7 +130,7 @@ test('actual private loopback service: due, leases, lost committed response, hel
       SELECT EXISTS(SELECT FROM fixture_access.member m JOIN fixture_access.device d USING(workspace,subject)
         WHERE m.workspace='${A}' AND m.subject='${ownerA}' AND d.device=${device} AND m.enabled AND d.active
         AND m.revision=${memberRevision} AND d.revision=${deviceRevision}); COMMIT;`;
-    return start({...opts,
+    return start({...opts,enrollment:{device,memberRevision,deviceRevision},
       grant:()=>query(check)==='t'?{...grantFor(scopeA),canWake:false,canReconcile:false}:undefined,
       refresh:(command,at)=>{
         const result=refresh(command,at);
@@ -165,6 +169,29 @@ test('actual private loopback service: due, leases, lost committed response, hel
   for(const item of [firstDevice,secondDevice,replacementDevice,replacementMember]){
     await item.close();hosts.delete(item);
   }
+  await post(host,'admit',offer,403);
+  await post(host,'claim',{},403);
+  assert.deepEqual(data(A),leased);
+  await host.close();hosts.delete(host);
+  opts.enrollment={device:1,memberRevision:2,deviceRevision:2};
+  host=await start(opts);
+  let revokedAtBoundary=false;
+  const stale=await start({...opts,refresh:(command,at)=>{
+    const observed=refresh(command,at);
+    query(`UPDATE fixture_access.device SET active=false,revision=3 WHERE workspace='${A}' AND subject='${ownerA}' AND device=1`);
+    revokedAtBoundary=true;
+    return observed;
+  }});
+  await post(stale,'admit',offer,403);
+  assert.equal(revokedAtBoundary,true);
+  assert.deepEqual(data(A),leased);
+  assert.deepEqual(data(B),foreignInitial);
+  await stale.close();hosts.delete(stale);
+  query(`UPDATE fixture_access.device SET active=true WHERE workspace='${A}' AND subject='${ownerA}' AND device=1`);
+  await post(host,'admit',offer,403);
+  await host.close();hosts.delete(host);
+  opts.enrollment={device:1,memberRevision:2,deviceRevision:3};
+  host=await start(opts);
   advanceDuringRefresh=true;
   await post(host,'admit',offer,403);
   advanceDuringRefresh=false;
@@ -225,6 +252,12 @@ test('actual private loopback service: due, leases, lost committed response, hel
   assert.deepEqual(data(A),held);assert.deepEqual(data(B),foreignInitial);query(bind(A,'account0'));query(bind(A,'account0'));
   const verified={...held,receipts:1};assert.deepEqual(data(A),verified);grantPatch={canReconcile:false};await post(host,'reconcile',{run},403);grantPatch={};
   assert.deepEqual(data(A),verified);
+  query(`UPDATE fixture_access.member SET revision=3 WHERE workspace='${A}' AND subject='${ownerA}'`);
+  await post(host,'reconcile',{run},403);
+  assert.deepEqual(data(A),verified);
+  await host.close();hosts.delete(host);
+  opts.enrollment={device:1,memberRevision:3,deviceRevision:3};
+  host=await start(opts);
   const rival=await start(opts);
   const settle=async(h:Host)=>{
     const response=await fetch(h.url+'/fixture/reconcile',{method:'POST',headers:{[sessionHeader]:h.session,origin:h.url,'content-type':'application/json; charset=utf-8'},body:JSON.stringify({run}),redirect:'error',signal:AbortSignal.timeout(15000)});

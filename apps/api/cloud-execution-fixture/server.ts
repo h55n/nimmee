@@ -22,6 +22,7 @@ export type Grant = Scope & Readonly<{expiresAtMs:number;canWake:boolean;canAdmi
 export type Schedule = Readonly<{slotMs:number;followingMs:number|null;step:string;hold:string;request:string;intentDigest:string}>;
 export type Refresh = Readonly<{usage:CloudUsage;request:RouteRequest;registry:RouteSnapshot}>;
 export interface FixtureOptions {
+  enrollment?:Readonly<{device:number;memberRevision:number;deviceRevision:number}>;
   psql:string;socketDirectory:string;scope:Scope;now:()=>number;grant:()=>Grant|undefined;
   schedule:()=>Schedule;refresh:(command:CloudAttempt,nowMs:number)=>Refresh|Promise<Refresh>;
 }
@@ -56,7 +57,11 @@ async function privatePsql(psql:string,socketDirectory:string) {
     child.stdout.on('data',(part:Buffer)=>collect(out,part));child.stderr.on('data',(part:Buffer)=>collect(err,part));
     child.stdin.on('error',stop);child.on('error',stop);
     child.on('close',code=>{clearTimeout(timer);if(forceKill)clearTimeout(forceKill);if(failed){reject(unavailable());return;}
-      if(code!==0){reject(conflictPattern.test(Buffer.concat(err).toString('utf8'))?conflict():unavailable());return;}
+      if(code!==0){
+        const detail=Buffer.concat(err).toString('utf8');
+        reject(detail.includes('fixture_authority_denied')?deny():conflictPattern.test(detail)?conflict():unavailable());
+        return;
+      }
       try {resolve(JSON.parse(Buffer.concat(out).toString('utf8').trim()));}catch{reject(unavailable());}});
     child.stdin.end(statement);
   });
@@ -68,12 +73,19 @@ async function privatePsql(psql:string,socketDirectory:string) {
 export async function startCloudExecutionFixture(input:FixtureOptions) {
   const scope=Object.freeze({...input.scope});if(!scopeValid(scope))throw invalid();
   const {now,grant,schedule,refresh}=input;
+  const enrollment=input.enrollment;
+  let guard:string|undefined;
+  if(enrollment!==undefined){
+    const {device,memberRevision,deviceRevision}=enrollment;
+    if(![device,memberRevision,deviceRevision].every(n=>Number.isSafeInteger(n)&&n>0)||device>2147483647)throw invalid();
+    guard=`SELECT fixture_access.require_enrollment(${q(scope.workspace)}::uuid,${q(scope.owner)}::uuid,${device},${memberRevision},${deviceRevision});`;
+  }
   const query=await privatePsql(input.psql,input.socketDirectory);
   const session=randomBytes(32).toString('hex');let host='',origin='',opened=true,lose=false,lastClock=-1;
   let closing:Promise<void>|undefined;
   const cursors=new Map<string,{anchor:string;limit:number;expires:number}>();
   const authorize=(op:Operation)=>{
-    if(!opened)throw deny();
+    if(!opened||(op!=='history'&&!guard))throw deny();
     const t=now();
     if(!opened)throw deny();
     const g=grant(),expires=g?.expiresAtMs;
@@ -99,7 +111,7 @@ export async function startCloudExecutionFixture(input:FixtureOptions) {
   type Check=ReturnType<typeof requestAuthority>;
   const transaction=async(current:Check,op:Operation,expression:string)=>{
     current();
-    const result=await query(`BEGIN ISOLATION LEVEL SERIALIZABLE${op==='history'?' READ ONLY':''}; SET LOCAL ROLE ${roles[op]}; SET LOCAL nimmee.workspace_id=${q(scope.workspace)}; SET LOCAL nimmee.owner_id=${q(scope.owner)}; SET LOCAL statement_timeout='4s'; SELECT ${expression}; COMMIT;`);
+    const result=await query(`BEGIN ISOLATION LEVEL SERIALIZABLE${op==='history'?' READ ONLY':''}; SET LOCAL statement_timeout='4s'; ${op==='history'?'':guard} SET LOCAL ROLE ${roles[op]}; SET LOCAL nimmee.workspace_id=${q(scope.workspace)}; SET LOCAL nimmee.owner_id=${q(scope.owner)}; SELECT ${expression}; COMMIT;`);
     current();return result;
   };
   async function command(current:Check,op:'admit'|'reconcile',run:string,generation?:number):Promise<CloudAttempt> {
