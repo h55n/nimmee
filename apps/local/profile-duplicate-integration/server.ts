@@ -42,7 +42,7 @@ export async function startPreview(fixture:Fixture=createFixture()){
     }
     refuse(404);
   }catch(error){if(!res.headersSent&&!res.destroyed){const status=error instanceof Refused?error.status:503,code=error instanceof Refused?error.code:'unavailable';json(res,status,{code},true);}else res.destroy();}})();});
-  server.requestTimeout=5000;server.headersTimeout=5000;server.keepAliveTimeout=500;server.maxHeadersCount=24;server.setTimeout(5500,socket=>socket.destroy());
+  server.requestTimeout=5000;server.headersTimeout=5000;server.keepAliveTimeout=500;server.maxHeadersCount=0;server.setTimeout(5500,socket=>socket.destroy());
   try{await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});}catch(error){fixture.close();throw error;}
   const a=server.address();if(!a||typeof a==='string'){server.close();fixture.close();throw new Error('Unavailable');}host='127.0.0.1:'+a.port;origin='http://'+host;
   return {url:origin,session,fixture,omitNextApplyBody(){omit=true;},async close(){if(closed)return;closed=true;try{await new Promise<void>((resolve,reject)=>{server.close(error=>error?reject(error):resolve());server.closeAllConnections();});}finally{fixture.close();}}};

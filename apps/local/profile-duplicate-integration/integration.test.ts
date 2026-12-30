@@ -66,22 +66,44 @@ test('HTTP fixed session: forged scope/approval, omitted committed body, only re
     assert.equal((await post('apply',{plan:review.plan,destination:'foreign'})).status,400);
     assert.deepEqual(h.fixture.evidence(),before);
     h.fixture.approveSeparateReview();
-    async function rawGet(framing:string[],body=''){
+    async function wireGet(wireHeaders:string[],body='',fragment=false){
       return new Promise<string>((resolve,reject)=>{
         const target=new URL(h.url),socket=createConnection({host:target.hostname,port:Number(target.port)});let response='';
         const timer=setTimeout(()=>{socket.destroy();reject(new Error('Framed GET did not close'));},8000);
-        socket.on('connect',()=>socket.write(['GET /fixture/state HTTP/1.1','Host: '+target.host,'X-Nimmee-Fixture-Session: '+h.session,...framing,'Connection: keep-alive','',body].join('\r\n')));
+        socket.on('connect',()=>{
+          const lines=['GET /fixture/state HTTP/1.1','Host: '+target.host,...wireHeaders,'Connection: keep-alive','',body];
+          if(!fragment){socket.write(lines.join('\r\n'));return;}
+          socket.setNoDelay(true);let offset=0;
+          function send(){if(socket.destroyed||offset>=lines.length)return;const next=Math.min(lines.length,offset+8);socket.write(lines.slice(offset,next).join('\r\n')+(next<lines.length?'\r\n':''));offset=next;if(offset<lines.length)setTimeout(send,15);}
+          send();
+        });
         socket.on('data',chunk=>{response+=String(chunk);});
         socket.on('error',error=>{if((error as NodeJS.ErrnoException).code!=='ECONNRESET'){clearTimeout(timer);reject(error);}});
         socket.on('close',()=>{clearTimeout(timer);resolve(response);});
       });
     }
+    const authHeader='X-Nimmee-Fixture-Session: '+h.session;
+    const rawGet=(framing:string[],body='')=>wireGet([authHeader,...framing],body);
     for(const framed of [
       await rawGet(['Content-Length: 2'],'{}'),
       await rawGet(['Content-Length: 0','Content-Length: 0']),
       await rawGet(['Transfer-Encoding: chunked'],'0\r\n\r\n'),
       await rawGet(['Content-Encoding: identity'])
     ])assert.match(framed,/HTTP\/1\.1 400/u);
+    const padding=Array.from({length:300},(_,i)=>'X-'+i+':x');
+    for(const overflow of [
+      await wireGet([authHeader,...padding.slice(0,22)]),
+      await wireGet([...padding.slice(0,23),authHeader]),
+      await wireGet([authHeader,...padding.slice(0,22),'X-Nimmee-Fixture-Session: foreign']),
+      await wireGet([authHeader,...padding],'',true),
+      await wireGet([...padding,authHeader],'',true),
+      await wireGet([authHeader,...padding.slice(0,22),'X-Nimmee-Fixture-Session: foreign',...padding.slice(22)],'',true)
+    ]){
+      assert.match(overflow,/HTTP\/1\.1 431/u);
+      assert.match(overflow,/Cache-Control: no-store/iu);
+      assert.match(overflow,/Content-Type: application\/json; charset=utf-8/iu);
+      assert.ok(overflow.endsWith('{"code":"unavailable"}'));
+    }
     assert.deepEqual(h.fixture.evidence(),before);
     h.omitNextApplyBody();const response=await post('apply',{plan:review.plan});assert.equal(response.status,200);assert.equal(await response.text(),'');
     const after=h.fixture.evidence();assert.equal(after.agents.length,before.agents.length+1);assert.equal(after.receipts.length,before.receipts.length+1);
