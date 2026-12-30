@@ -32,7 +32,7 @@ async function framing(req:IncomingMessage,host:string,session:string){
   if(!req.complete||req.rawTrailers.length!==0)return unavailable();
 }
 async function nativeJson(url:string,init:RequestInit,signal:AbortSignal,max:number):Promise<unknown>{
-  const response=await fetch(url,{...init,signal,redirect:'error',cache:'no-store'});
+  const response=await fetch(url,{...init,signal,redirect:'error',...(init.method==='GET'?{cache:'no-store' as const}:{})});
   const length=response.headers.get('content-length');
   if(response.status!==200||response.headers.get('content-type')!=='application/json; charset=utf-8'||response.headers.has('content-encoding')||!response.body||length!==null&&(!/^(0|[1-9][0-9]{0,5})(?![\s\S])/u.test(length)||Number(length)>max)){void response.body?.cancel().catch(()=>{});return unavailable();}
   const reader=response.body.getReader();const parts:Uint8Array[]=[];let count=0,done=false;

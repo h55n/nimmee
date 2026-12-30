@@ -27,7 +27,9 @@ async function setup(){
   let grant={generation:'one',canReadUsage:true,canReadHistory:true};
   let gate:undefined|{entered:ReturnType<typeof deferred>,release:ReturnType<typeof deferred>};
   const u=await peer(async(req,res)=>{assert.equal(req.method,'GET');assert.equal(req.url,'/report?start='+start+'&end='+end);assert.equal(req.headers.cookie,'fixture_session='+uToken);usageReads++;if(gate){const held=gate;gate=undefined;held.entered.resolve();await held.release.promise;}write(res,usageValue);});
-  const h=await peer(async(req,res)=>{assert.equal(req.method,'POST');assert.equal(req.url,'/fixture/history');assert.equal(req.headers['x-nimmee-fixture-session'],hToken);const parts=[];for await(const chunk of req)parts.push(chunk);assert.deepEqual(JSON.parse(Buffer.concat(parts).toString()),{cursor:null,limit:20});historyReads++;write(res,historyValue);});
+  const h=await peer(async(req,res)=>{assert.equal(req.method,'POST');assert.equal(req.url,'/fixture/history');
+    if(req.headers.pragma!==undefined||req.headers['cache-control']!==undefined){res.writeHead(400).end();return;}
+    assert.equal(req.headers['x-nimmee-fixture-session'],hToken);const parts=[];for await(const chunk of req)parts.push(chunk);assert.deepEqual(JSON.parse(Buffer.concat(parts).toString()),{cursor:null,limit:20});historyReads++;write(res,historyValue);});
   const host=await startUsageHistoryWorkflow({usage:{url:u.url,token:uToken},history:{url:h.url,session:hToken},authority:()=>grant});
   return {host,counts:()=>[usageReads,historyReads],setUsage(v:unknown){usageValue=v;},setHistory(v:unknown){historyValue=v;},setGrant(v:typeof grant){grant=v;},hold(){return gate={entered:deferred(),release:deferred()};},async close(){await host.close();await Promise.all([u.close(),h.close()]);}};
 }
