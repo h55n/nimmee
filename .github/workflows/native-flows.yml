@@ -40,6 +40,19 @@ jobs:
           node apps/local/uploaded-workbook-workflow/browser.mjs
           python3 -B apps/api/usage-report-fixture/unit.py
           python3 -B apps/api/usage-report-fixture/integration.py --browser
+  pinned-driver:
+    if: github.event.repository.visibility == 'public' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm ci --prefix tools/journal-browser --ignore-scripts --no-audit --no-fund
       - name: Exercise pinned private browser driver
         run: |
           set -euo pipefail
