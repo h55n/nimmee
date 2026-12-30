@@ -1,0 +1,23 @@
+:root{color-scheme:light dark;--canvas:#f5f4ef;--panel:#fff;--text:#1c2725;--muted:#4d5e59;--line:#c7d0ca;--selected:#dcebe4;--accent:#206b53;font:16px/1.45 system-ui,sans-serif;background:var(--canvas);color:var(--text)}
+@media(prefers-color-scheme:dark){:root{--canvas:#141b1c;--panel:#222d2c;--text:#eef2ee;--muted:#b7c6bf;--line:#566862;--selected:#34574b;--accent:#90ddba}}
+*{box-sizing:border-box}
+body{margin:0}
+main{width:min(100%,48rem);padding:clamp(1rem,4vw,2.5rem);margin:auto}
+header p{color:var(--muted);margin:.3rem 0} .brand{font-weight:700;letter-spacing:.04em;color:var(--accent)}
+h1{font-size:clamp(1.45rem,4vw,2rem);line-height:1.2;margin:.6rem 0}
+.toolbar{display:flex;gap:.5rem;flex-wrap:wrap;margin:1.5rem 0}
+button{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:.6rem;padding:.55rem .8rem;min-height:44px;overflow-wrap:anywhere}
+button:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#composer{background:var(--panel);border:1px solid var(--line);border-radius:1rem;padding:clamp(.75rem,3vw,1.25rem)}
+label{font-weight:650} #instructions{font-size:.88rem;color:var(--muted);margin:.35rem 0 .75rem}
+textarea{display:block;width:100%;resize:vertical;background:var(--canvas);color:var(--text);border:1px solid var(--line);border-radius:.65rem;font:inherit;padding:.8rem;min-height:6rem}
+[hidden]{display:none!important}
+.nimmee-slash-completion{margin-top:.75rem;border:1px solid var(--line);border-radius:.75rem;overflow:hidden}
+.nimmee-slash-completion ul{list-style:none;margin:0;padding:.3rem;max-height:min(38vh,18rem);overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+.nimmee-slash-completion li{display:grid;gap:.2rem;padding:.6rem .75rem;border-radius:.5rem;min-height:48px;overflow-wrap:anywhere;cursor:pointer}
+.nimmee-slash-completion li[aria-selected=true]{background:var(--selected);outline:1px solid var(--accent);outline-offset:-1px}
+.nimmee-slash-completion li[aria-disabled=true]{color:var(--muted);cursor:default}
+.nimmee-slash-completion code{font-size:.86rem;color:var(--accent);white-space:pre-wrap}
+.nimmee-slash-completion span,.nimmee-slash-completion small,.nimmee-slash-completion p{color:var(--muted);font-size:.84rem}
+.nimmee-slash-completion p{padding:.4rem .75rem;margin:0}
+.receipt{display:flex;gap:1rem;flex-wrap:wrap;color:var(--muted);font-size:.9rem}
