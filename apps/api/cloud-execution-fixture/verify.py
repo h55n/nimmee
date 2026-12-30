@@ -22,6 +22,9 @@ ROUTINE_C = 'aaaaaaaa-0000-4000-8000-000000000123'
 
 
 def check():
+    variant = os.environ.get('NIMMEE_HOLD_VARIANT', 'baseline')
+    if variant not in ('baseline', 'guarded'):
+        raise ValueError('Unknown hold variant')
     if os.name != 'posix' or os.geteuid() == 0:
         raise RuntimeError('Run this disposable PostgreSQL fixture as an unprivileged POSIX user.')
     for tool in ('initdb', 'postgres', 'psql'):
@@ -69,6 +72,9 @@ def check():
                 for path in (BILLING / '001_usage.sql', BILLING / '002_scheduler.sql', HERE.parent / 'cloud-occurrences' / 'queue.sql',
                              BILLING / '003_delivery.sql', BILLING / '004_history.sql'):
                     subprocess.run(cli + ['-f', str(path)], env=env, check=True, timeout=12)
+                if variant == 'guarded':
+                    prototype = HERE.parent / 'hold-identity-fixture' / 'prototype.sql'
+                    subprocess.run(cli + ['-f', str(prototype)], env=env, check=True, timeout=12)
                 query("""CREATE ROLE ledger_worker NOLOGIN NOSUPERUSER NOBYPASSRLS;
                     GRANT USAGE ON SCHEMA nimmee_billing,cloud_queue TO ledger_worker;
                     GRANT SELECT,INSERT,UPDATE ON ALL TABLES IN SCHEMA nimmee_billing,cloud_queue TO ledger_worker;
@@ -116,7 +122,7 @@ def check():
                       ('{B}','{ROUTINE_B}','{OWNER_B}',1,1,true,'2027-02-01T00:00:00Z'),
                       ('{A}','{ROUTINE_C}','{OWNER_C}',1,1,true,'2027-02-01T00:00:00Z');""")
                 subprocess.run([node, '--test', '--test-concurrency=1', str(HERE / 'postgres-integration.ts')], cwd=root,
-                               env={**env, 'NIMMEE_DISPOSABLE': 'cloud-execution-fixture', 'PG_BINDIR': str(BIN)}, check=True, timeout=160)
+                               env={**env, 'NIMMEE_HOLD_VARIANT': variant, 'NIMMEE_DISPOSABLE': 'cloud-execution-fixture', 'PG_BINDIR': str(BIN)}, check=True, timeout=160)
             finally:
                 if server.poll() is None:
                     server.send_signal(signal.SIGINT)

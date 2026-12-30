@@ -39,7 +39,7 @@ function send(res:ServerResponse,status:number,v:object) {
 }
 class ServiceError extends Error { readonly status:number; readonly code:string; constructor(status:number,code:string){super(code);this.status=status;this.code=code;} }
 const invalid=()=>new ServiceError(400,'invalid'),deny=()=>new ServiceError(403,'unavailable'),conflict=()=>new ServiceError(409,'conflict'),unavailable=()=>new ServiceError(503,'unavailable');
-const conflictPattern=/ERROR:\s+(?:40001|22P02):|not_due|stale_delivery|delivery_scope|delivery_command_conflict|scheduler_[a-z_]+|insufficient_funds|reconciliation_pending|history_unavailable|slot_conflict/;
+const conflictPattern=/ERROR:\s+(?:40001|22P02):|not_due|stale_delivery|delivery_scope|delivery_command_conflict|delivery_hold_conflict|scheduler_[a-z_]+|insufficient_funds|reconciliation_pending|history_unavailable|slot_conflict/;
 
 async function privatePsql(psql:string,socketDirectory:string) {
   if (!isAbsolute(psql)||!isAbsolute(socketDirectory)) throw unavailable();
