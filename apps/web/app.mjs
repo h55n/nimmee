@@ -118,8 +118,6 @@ function filterRooms() {
   const empty = app.querySelector("#no-rooms");
   if (empty) empty.hidden = shown > 0;
 }
-// The confirmation is deliberately outside #app; expiry and responsive rerenders
-// replace the workspace without invalidating an otherwise unchanged review.
 function discardedContent() {
   return {
     drafts: rooms.filter(room => state.drafts[room.id].length > 0).length,
@@ -158,7 +156,6 @@ function requestReturnToSetup(event, workspaceKey) {
   const keep = button("Keep preview", () => { if (active()) dismiss(); }, { class: "button primary", id: "keep-preview" });
   const discard = button("Discard and return", () => {
     if (!active()) return;
-    // Never discard content that changed since this exact confirmation was presented.
     if (state.drafts !== attempt.drafts || state.messages !== attempt.messages) {
       dismiss();
       say("Preview changed. Review the current contents before returning to setup.");

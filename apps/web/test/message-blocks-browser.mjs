@@ -96,7 +96,6 @@ try{
   assert.equal(await page.getByText("Code copied.",{exact:true}).count(),0);
   await draft.fill("Plain text <literal>");await draft.press("Enter");
   assert.equal(await page.locator("article.message.own").last().locator(".message-blocks > p").textContent(),"Plain text <literal>");
-  // Leaving a workspace discards every room, not only the room on screen.
   const studioDraft="Studio retained draft",atlasDraft="Atlas retained draft",atlasNote="Atlas locally added note";
   const returnButton=page.getByRole("button",{name:"Return to setup",exact:true});
   const confirmation=page.getByRole("dialog",{name:"Discard preview and return to setup?",exact:true});
@@ -133,7 +132,6 @@ try{
   }));
   await page.evaluate(()=>{document.documentElement.style.fontSize="";});
   await keepPreview.press("Escape");assert.equal(await confirmation.count(),0);assert.ok(await nav.evaluate(node=>node===document.activeElement));
-  // Native modal Escape cancels the dialog, not the still-open mobile conversations rail.
   await nav.click();await returnButton.waitFor();await returnButton.press("Enter");await keepPreview.press("Escape");
   assert.equal(await confirmation.count(),0);assert.ok(await returnButton.evaluate(node=>node===document.activeElement));
   assert.ok(await page.locator("#navigation").isVisible());
@@ -146,7 +144,6 @@ try{
   await nav.click();await returnButton.press("Enter");
   await page.getByRole("heading",{name:"Your work. Your workspace.",exact:true}).waitFor();
   assert.equal(await confirmation.count(),0);
-  // Either a note alone or an unsent (even whitespace-only) draft is at risk.
   await page.getByRole("button",{name:/On this computer/}).click();await page.getByRole("button",{name:"Open workspace preview"}).click();
   await draft.fill("Note without draft");await draft.press("Enter");await nav.click();await returnButton.press("Enter");
   assert.match(await confirmation.locator("#discard-preview-summary").textContent(),/0 drafts and 1 locally added note\./u);
