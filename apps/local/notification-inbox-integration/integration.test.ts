@@ -1,3 +1,30 @@
+import {connect} from 'node:net';
+async function rawStatus(host:{url:string;session:string},target:string,headers:string,body:string){
+  const socket=connect(Number(new URL(host.url).port),'127.0.0.1');
+  socket.setTimeout(3000,()=>socket.destroy(new Error('No response')));
+  try{
+    socket.write(target+' HTTP/1.1\r\nHost: '+new URL(host.url).host+'\r\nConnection: close\r\nOrigin: '+host.url+'\r\nx-nimmee-fixture-session: '+host.session+'\r\n'+headers+'\r\n\r\n'+body);
+    let response='';
+    for await(const chunk of socket)response+=String(chunk);
+    return Number(response.split(' ')[1]);
+  }finally{socket.destroy();}
+}
+
+async function rejectMalformed(host:{url:string;session:string},path:string,value:unknown){
+  const body=JSON.stringify(value),size=Buffer.byteLength(body);
+  const chunks=size.toString(16)+'\r\n'+body+'\r\n0\r\n';
+  for(const [headers,data] of [
+    ['Transfer-Encoding: gzip, chunked',chunks+'\r\n'],
+    ['Transfer-Encoding: chunked',chunks+'X-Test: x\r\n\r\n'],
+    ['Trailer: X-Test\r\nTransfer-Encoding: chunked',chunks+'\r\n'],
+    ['Content-Encoding: identity\r\nContent-Length: '+size,body],
+    ['Content-Length: 0'+size,body],
+    ['Content-Length: '+(size+3),'\ufeff'+body]
+  ] as const){
+    const status=await rawStatus(host,'POST /fixture/'+path,'Content-Type: application/json\r\n'+headers,data);
+    assert.ok(status>=400&&status<500,String(status));
+  }
+}
 import assert from 'node:assert/strict';
 import {test,type TestContext} from 'node:test';
 import {randomUUID} from 'node:crypto';
@@ -15,7 +42,8 @@ function semantic(s:State){return {rows:s.rows.map(({token:_,...item})=>item),to
 test('view is no write; exact selected read and acknowledgment persist, Today excludes acknowledged only',async t=>{
   const f=await running(t),before=f.fixture.evidence(),initial=await read(f);assert.equal(initial.rows.length,4);assert.deepEqual(initial.today.labels,['Deadline','Reply','Next step']);assert.deepEqual(f.fixture.evidence(),before);
   const marked=await state(await action(f,initial,'deadline','mark-read'));assert.equal(row(marked,'deadline').readAt,initialTime);assert.equal(row(marked,'deadline').acknowledgedAt,null);assert.deepEqual(marked.today,initial.today);assert.equal(durable(f.fixture.evidence(),events.deadline.source.eventId).read_at,initialTime);unchangedExcept(before,f.fixture.evidence(),[events.deadline.source.eventId]);
-  const afterRead=f.fixture.evidence();assert.equal((await action(f,initial,'deadline','mark-read')).status,409);assert.deepEqual(f.fixture.evidence(),afterRead);const visible=await read(f);f.fixture.setNow('2026-01-01T13:00:00.000Z');const acknowledged=await state(await action(f,visible,'deadline','acknowledge'));assert.equal(row(acknowledged,'deadline').readAt,initialTime);assert.equal(row(acknowledged,'deadline').acknowledgedAt,'2026-01-01T13:00:00.000Z');assert.deepEqual(acknowledged.today.labels,['Reply','Next step','Idea']);assert.equal(acknowledged.rows.length,4);
+  const afterRead=f.fixture.evidence();assert.equal((await action(f,initial,'deadline','mark-read')).status,409);assert.deepEqual(f.fixture.evidence(),afterRead);const visible=await read(f);f.fixture.setNow('2026-01-01T13:00:00.000Z');await rejectMalformed(f.host,'action',{snapshotId:visible.snapshotId,token:row(visible,'deadline').token,action:'acknowledge'});assert.deepEqual(f.fixture.evidence(),afterRead);assert.ok(await rawStatus(f.host,'GET /fixture/inbox','Content-Length: 1','x')>=400);
+    const acknowledged=await state(await action(f,visible,'deadline','acknowledge'));assert.equal(row(acknowledged,'deadline').readAt,initialTime);assert.equal(row(acknowledged,'deadline').acknowledgedAt,'2026-01-01T13:00:00.000Z');assert.deepEqual(acknowledged.today.labels,['Reply','Next step','Idea']);assert.equal(acknowledged.rows.length,4);
   await f.restart();const restored=await read(f);assert.notEqual(restored.snapshotId,acknowledged.snapshotId);assert.deepEqual(semantic(restored),semantic(acknowledged));unchangedExcept(before,f.fixture.evidence(),[events.deadline.source.eventId]);
 });
 test('latest snapshot only, wrong token and source visibility/action revocation cannot rebind',async t=>{

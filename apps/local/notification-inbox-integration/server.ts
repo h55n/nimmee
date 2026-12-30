@@ -11,7 +11,11 @@ class Refused extends Error{readonly status:number;readonly code:string;construc
 const denied=():never=>{throw new Refused(403,'unavailable');},invalid=():never=>{throw new Refused(422,'invalid');},conflict=():never=>{throw new Refused(409,'conflict');},unavailable=():never=>{throw new Refused(503,'unavailable');};
 function header(req:IncomingMessage,key:string):string|undefined{const values=req.headersDistinct[key];return values===undefined?undefined:values.length===1?values[0]:invalid();}
 function json(res:ServerResponse,status:number,value:unknown){const body=JSON.stringify(value);res.writeHead(status,{...security,'Content-Type':'application/json; charset=utf-8','Content-Length':Buffer.byteLength(body)}).end(body);}
-async function body(req:IncomingMessage):Promise<unknown>{if(!/^application\/json(?:;\s*charset=utf-8)?$/iu.test(header(req,'content-type')??''))throw new Refused(415,'invalid');const length=header(req,'content-length');if(length!==undefined&&(!/^\d+$/u.test(length)||Number(length)>REQUEST_LIMIT))throw new Refused(413,'invalid');const chunks:Buffer[]=[];let size=0,large=false;try{for await(const chunk of req as AsyncIterable<Buffer>){size+=chunk.length;if(size>REQUEST_LIMIT){large=true;chunks.length=0;}else if(!large)chunks.push(chunk);}}catch{return invalid();}if(large)throw new Refused(413,'invalid');try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));}catch{return invalid();}}
+async function body(req:IncomingMessage):Promise<unknown>{if(!/^application\/json(?:;\s*charset=utf-8)?$/iu.test(header(req,'content-type')??''))throw new Refused(415,'invalid');const length=header(req,'content-length');if(length!==undefined&&(!/^\d+$/u.test(length)||Number(length)>REQUEST_LIMIT))throw new Refused(413,'invalid');const transfer=header(req,'transfer-encoding');
+  if(length===undefined?transfer!=='chunked':transfer!==undefined||!/^(0|[1-9][0-9]*)$/u.test(length))return invalid();
+  const chunks:Buffer[]=[];let size=0,large=false;try{for await(const chunk of req as AsyncIterable<Buffer>){size+=chunk.length;if(size>REQUEST_LIMIT){large=true;chunks.length=0;}else if(!large)chunks.push(chunk);}}catch{return invalid();}if(large)throw new Refused(413,'invalid');
+  if(!req.complete||req.rawTrailers.length||(length!==undefined&&Number(length)!==size))return invalid();
+  try{return JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(Buffer.concat(chunks)));}catch{return invalid();}}
 function errorResult(error:unknown){if(error instanceof Refused)return {status:error.status,code:error.code};if(error instanceof NotificationError){if(error.code==='forbidden'||error.code==='missing-or-hidden')return {status:403,code:'unavailable'};if(error.code==='invalid')return {status:422,code:'invalid'};}return {status:503,code:'unavailable'};}
 const sameSource=(a:SourceRef,b:SourceRef)=>a.hostId===b.hostId&&a.agentId===b.agentId&&a.eventId===b.eventId;
 function rowData(e:InboxEntry){return {category:e.category,occurredAt:e.occurredAt,pinned:e.pinned,urgent:e.urgent,readAt:e.readAt,acknowledgedAt:e.acknowledgedAt};}
@@ -31,7 +35,15 @@ export async function startFixture(options:Readonly<{path:string;scope:MemberSco
   }
   const server=createServer({maxHeaderSize:4096},(req,res)=>{void(async()=>{try{
     if(req.rawHeaders.length>48)return denied();
-    if(header(req,'host')!==hostname)return denied();const supplied=header(req,'origin');if((supplied!==undefined&&supplied!==origin)||(req.method==='POST'&&supplied!==origin))return denied();
+    if(header(req,'host')!==hostname)return denied();
+    if(header(req,'content-encoding')!==undefined||header(req,'trailer')!==undefined)return denied();
+    if(req.method==='GET'){
+      const length=header(req,'content-length');
+      if(header(req,'transfer-encoding')!==undefined||(length!==undefined&&length!=='0'))return denied();
+      for await(const _chunk of req)return denied();
+      if(!req.complete||req.rawTrailers.length!==0)return denied();
+    }
+    const supplied=header(req,'origin');if((supplied!==undefined&&supplied!==origin)||(req.method==='POST'&&supplied!==origin))return denied();
     const path=req.url??'',asset=assets.get(path);if(req.method==='GET'&&asset){let content=asset.body;if(path==='/'){sessionOnly(req);content=content.replace('<meta name="nimmee-fixture-session" content="">','<meta name="nimmee-fixture-session" content="'+session+'">');}res.writeHead(200,{...security,'Content-Type':asset.type,'Content-Length':Buffer.byteLength(content)}).end(content);return;}
     if(path==='/fixture/inbox'&&req.method==='GET'){authorized(req);json(res,200,snapshot());return;}
     if(path==='/fixture/action'&&req.method==='POST'){

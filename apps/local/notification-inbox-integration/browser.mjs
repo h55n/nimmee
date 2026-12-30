@@ -23,6 +23,16 @@ try{
   await status('Inbox loaded.');
   assert.equal(writes,0);
   assert.deepEqual(fixture.evidence(),before);
+  const stalled=url+'/fixture/inbox';
+  await page.route(stalled,async route=>{await new Promise(resolve=>setTimeout(resolve,5500));await route.abort().catch(()=>{});});
+  await reload.click();
+  await status('Loading inbox.');
+  assert.ok(!await panel.isVisible());
+  await status('Inbox unavailable. Reload to check access.');
+  assert.ok(await reload.isEnabled());
+  await page.unroute(stalled);
+  await reload.click();
+  await status('Inbox loaded.');
   const old=await item('Deadline').getByRole('button',{name:'Mark read',exact:true}).elementHandle();assert.ok(old);await filter.selectOption('unread');assert.equal(await old.evaluate(node=>node.isConnected),false);assert.equal(await old.evaluate(node=>{node.dispatchEvent(new MouseEvent('click',{bubbles:true}));return document.getElementById('reload').disabled;}),false);await old.dispose();assert.equal(writes,0);assert.deepEqual(fixture.evidence(),before);
   await category.selectOption('deadline');assert.equal(await list.getByRole('heading').count(),1);assert.deepEqual(fixture.evidence(),before);const posted=page.waitForRequest(r=>r.url()===url+'/fixture/action'&&r.method()==='POST');await item('Deadline').getByRole('button',{name:'Mark read',exact:true}).click();assert.ok(await (await posted).headerValue('x-nimmee-fixture-session')===session);await status('Inbox updated.');assert.equal(writes,1);assert.equal(saved(events.deadline).read_at,initialTime);assert.equal(saved(events.deadline).ack_at,null);assert.deepEqual(await labels(),['Deadline','Reply','Next step']);assert.equal(await list.getByRole('heading').count(),0);assert.ok(await reload.evaluate(e=>e===document.activeElement));
   await filter.selectOption('all');await category.selectOption('all');assert.ok((await item('Deadline').textContent()).includes('Read UTC: '+initialTime));fixture.setNow('2026-01-01T13:00:00.000Z');await item('Deadline').getByRole('button',{name:'Acknowledge',exact:true}).click();await status('Inbox updated.');assert.equal(saved(events.deadline).read_at,initialTime);assert.equal(saved(events.deadline).ack_at,'2026-01-01T13:00:00.000Z');assert.deepEqual(await labels(),['Reply','Next step','Idea']);await filter.selectOption('acknowledged');assert.equal(await list.getByRole('heading').count(),1);assert.ok(await item('Deadline').isVisible());await filter.selectOption('all');
