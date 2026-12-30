@@ -6,6 +6,7 @@ const app = document.querySelector("#app");
 const announcements = document.querySelector("#announcements");
 let state = setTheme(createState(), document.documentElement.dataset.theme);
 let navShown = false, inspectorShown = true;
+let discardReview = null;
 const previewTime = createFixtureClock();
 let rendered = null, expiryTimer;
 const scrollByRoom = new Map();
@@ -117,6 +118,69 @@ function filterRooms() {
   const empty = app.querySelector("#no-rooms");
   if (empty) empty.hidden = shown > 0;
 }
+function discardedContent() {
+  return {
+    drafts: rooms.filter(room => state.drafts[room.id].length > 0).length,
+    notes: rooms.reduce((sum, room) => sum + state.messages[room.id].filter(item => item.local === true).length, 0),
+  };
+}
+function returnToSetup() {
+  state = backToSetup(state);
+  navShown = false;
+  render();
+  focusId("path-local");
+}
+function restoreReturnFocus() {
+  const trigger = document.getElementById("return-to-setup");
+  if (trigger?.getClientRects().length) trigger.focus({ preventScroll: true });
+  else focusId("nav-toggle");
+}
+function requestReturnToSetup(event, workspaceKey) {
+  if (state.screen !== "workspace" || state.workspaceKey !== workspaceKey || discardReview ||
+      event.currentTarget !== app.querySelector("#return-to-setup")) return;
+  const counts = discardedContent();
+  if (!counts.drafts && !counts.notes) {
+    returnToSetup();
+    return;
+  }
+  const attempt = { key: workspaceKey, drafts: state.drafts, messages: state.messages, dialog: null };
+  const active = () => discardReview === attempt && attempt.dialog?.isConnected &&
+    attempt.dialog.open && state.screen === "workspace" && state.workspaceKey === attempt.key;
+  const dismiss = (restore = true) => {
+    if (discardReview !== attempt) return;
+    discardReview = null;
+    attempt.dialog.close();
+    attempt.dialog.remove();
+    if (restore && state.screen === "workspace" && state.workspaceKey === attempt.key) restoreReturnFocus();
+  };
+  const keep = button("Keep preview", () => { if (active()) dismiss(); }, { class: "button primary", id: "keep-preview" });
+  const discard = button("Discard and return", () => {
+    if (!active()) return;
+    if (state.drafts !== attempt.drafts || state.messages !== attempt.messages) {
+      dismiss();
+      say("Preview changed. Review the current contents before returning to setup.");
+      return;
+    }
+    dismiss(false);
+    returnToSetup();
+  }, { class: "button outline" });
+  const summary = counts.drafts + (counts.drafts === 1 ? " draft" : " drafts") + " and " +
+    counts.notes + (counts.notes === 1 ? " locally added note" : " locally added notes") + ".";
+  const dialog = el("dialog", { class: "setup-panel", id: "discard-preview-dialog",
+      "aria-labelledby": "discard-preview-heading", "aria-describedby": "discard-preview-summary",
+      oncancel: event => { event.preventDefault(); if (active()) dismiss(); },
+      onclose: () => { if (discardReview === attempt) dismiss(); },
+    },
+    el("h2", { id: "discard-preview-heading" }, "Discard preview and return to setup?"),
+    el("p", { id: "discard-preview-summary" }, "Returning to setup clears this preview in every room, including " + summary),
+    el("p", { class: "muted" }, "These drafts and notes exist only in this preview. Nothing will be sent. Keeping the preview preserves them."),
+    keep, discard);
+  attempt.dialog = dialog;
+  discardReview = attempt;
+  document.body.append(dialog);
+  dialog.showModal();
+  keep.focus();
+}
 function navigation(now) {
   const workspaceKey = state.workspaceKey;
   return el("nav", { class: "navigation", id: "navigation", "aria-label": "Workspace conversations" },
@@ -133,7 +197,7 @@ function navigation(now) {
     el("div", { class: "section-label" }, "ASSISTANTS"), roomButton(rooms[1], now), roomButton(rooms[2], now),
     el("p", { id: "no-rooms", hidden: true, class: "muted" }, "No matching conversations."),
     el("div", { class: "nav-bottom" }, themePicker(),
-      button("Return to setup", () => { state = backToSetup(state); navShown = false; render(); focusId("path-local"); }, { class: "button quiet", icon: "back" })));
+      button("Return to setup", event => requestReturnToSetup(event, workspaceKey), { class: "button quiet", icon: "back", id: "return-to-setup" })));
 }
 function kv(label, value) { return el("div", { class: "facts-row" }, el("dt", {}, label), el("dd", {}, value)); }
 function timeLabel(instant) { return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(new Date(instant)) + " UTC"; }
