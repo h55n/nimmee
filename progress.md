@@ -1,4 +1,11 @@
-# Progress through 568183c
+# Progress through 07ba4ca
+
+## Integration since 568183c
+
+- #367 and #369 added browser coverage for notifications, MCP, pinned skills, workbook and provider review. #371 added discard confirmation. #377 and #382 added scoped occurrence inspection and reviewed profile duplication.
+- #375 benchmarked scoped history. #376 and #381 added bounded text codecs. #389 enforced header limits. #393–396 cover Telegram acknowledgment and history, a workbook receipt and a read-only MCP loopback.
+- #378, #383 and #402 exercised disposable PostgreSQL recovery, grant changes during admission and hold ownership. Only the prototype enforces the extra cross-path guard. #406 reads scoped usage, current allowances and unresolved holds with exact units.
+- #407–409 exercised fixed worker supervision, selected workbook opening and sandboxed browser control. [Run 52714764413](https://github.com/h55n/nimmee/actions/runs/52714764413) passed the four native paths together. No production grants, paid dispatch or shared billing migration.
 
 ## Integration since 998873d
 
