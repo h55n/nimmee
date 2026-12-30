@@ -96,6 +96,65 @@ try{
   assert.equal(await page.getByText("Code copied.",{exact:true}).count(),0);
   await draft.fill("Plain text <literal>");await draft.press("Enter");
   assert.equal(await page.locator("article.message.own").last().locator(".message-blocks > p").textContent(),"Plain text <literal>");
+  // Leaving a workspace discards every room, not only the room on screen.
+  const studioDraft="Studio retained draft",atlasDraft="Atlas retained draft",atlasNote="Atlas locally added note";
+  const returnButton=page.getByRole("button",{name:"Return to setup",exact:true});
+  const confirmation=page.getByRole("dialog",{name:"Discard preview and return to setup?",exact:true});
+  const keepPreview=confirmation.getByRole("button",{name:"Keep preview",exact:true});
+  const discardPreview=confirmation.getByRole("button",{name:"Discard and return",exact:true});
+  const nav=page.getByRole("button",{name:"Conversations",exact:true});
+  async function room(name){
+    if(await nav.isVisible()&&!(await page.locator("#navigation").isVisible()))await nav.click();
+    await page.getByRole("button",{name}).click();
+  }
+  await draft.fill(studioDraft);
+  await room(/Atlas Personal assistant/);await draft.fill(atlasNote);await draft.press("Enter");await draft.fill(atlasDraft);
+  await room(/Iris Research assistant/);assert.equal(await draft.inputValue(),"");
+  await returnButton.focus();await returnButton.press("Enter");
+  await confirmation.waitFor();assert.ok(await keepPreview.evaluate(node=>node===document.activeElement));
+  assert.equal(await confirmation.locator("#discard-preview-summary").textContent(),"Returning to setup clears this preview in every room, including 2 drafts and 3 locally added notes.");
+  for(const literal of [studioDraft,atlasDraft,atlasNote,sample])assert.ok(!(await confirmation.textContent()).includes(literal));
+  await keepPreview.press("Tab");assert.ok(await discardPreview.evaluate(node=>node===document.activeElement));
+  await discardPreview.press("Shift+Tab");assert.ok(await keepPreview.evaluate(node=>node===document.activeElement));
+  await discardPreview.evaluate(node=>{window.oldDiscardPreview=node;});
+  await keepPreview.press("Enter");assert.equal(await confirmation.count(),0);assert.ok(await returnButton.evaluate(node=>node===document.activeElement));
+  await room(/Studio planning/);assert.equal(await draft.inputValue(),studioDraft);assert.equal(await page.getByText("Plain text <literal>",{exact:true}).count(),1);
+  await room(/Atlas Personal assistant/);assert.equal(await draft.inputValue(),atlasDraft);assert.equal(await page.getByText(atlasNote,{exact:true}).count(),1);
+  await room(/Iris Research assistant/);assert.equal(await draft.inputValue(),"");
+  await returnButton.click();await confirmation.waitFor();
+  await page.evaluate(()=>window.oldDiscardPreview.click());
+  assert.ok(await confirmation.isVisible());assert.ok(await keepPreview.evaluate(node=>node===document.activeElement));
+  await page.setViewportSize({width:320,height:700});
+  await page.waitForFunction(()=>!document.getElementById("return-to-setup")?.getClientRects().length);
+  assert.ok(await confirmation.isVisible());assert.ok(await keepPreview.evaluate(node=>node===document.activeElement));
+  await page.evaluate(()=>{document.documentElement.style.fontSize="200%";});
+  assert.ok(await confirmation.evaluate(node=>{
+    const bounds=node.getBoundingClientRect();return bounds.left>=0&&bounds.right<=innerWidth&&node.scrollWidth<=node.clientWidth;
+  }));
+  await page.evaluate(()=>{document.documentElement.style.fontSize="";});
+  await keepPreview.press("Escape");assert.equal(await confirmation.count(),0);assert.ok(await nav.evaluate(node=>node===document.activeElement));
+  // Native modal Escape cancels the dialog, not the still-open mobile conversations rail.
+  await nav.click();await returnButton.waitFor();await returnButton.press("Enter");await keepPreview.press("Escape");
+  assert.equal(await confirmation.count(),0);assert.ok(await returnButton.evaluate(node=>node===document.activeElement));
+  assert.ok(await page.locator("#navigation").isVisible());
+  await returnButton.press("Enter");await discardPreview.waitFor();await discardPreview.press("Enter");
+  await page.getByRole("heading",{name:"Your work. Your workspace.",exact:true}).waitFor();
+  assert.equal(await confirmation.count(),0);assert.ok(await page.locator("#path-local").evaluate(node=>node===document.activeElement));
+  await page.getByRole("button",{name:/On this computer/}).click();await page.getByRole("button",{name:"Open workspace preview"}).click();
+  assert.equal(await draft.inputValue(),"");assert.equal(await page.getByText("Plain text <literal>",{exact:true}).count(),0);assert.equal(await page.locator("article.message.own").count(),1);
+  await room(/Atlas Personal assistant/);assert.equal(await draft.inputValue(),"");assert.equal(await page.getByText(atlasNote,{exact:true}).count(),0);
+  await nav.click();await returnButton.press("Enter");
+  await page.getByRole("heading",{name:"Your work. Your workspace.",exact:true}).waitFor();
+  assert.equal(await confirmation.count(),0);
+  // Either a note alone or an unsent (even whitespace-only) draft is at risk.
+  await page.getByRole("button",{name:/On this computer/}).click();await page.getByRole("button",{name:"Open workspace preview"}).click();
+  await draft.fill("Note without draft");await draft.press("Enter");await nav.click();await returnButton.press("Enter");
+  assert.match(await confirmation.locator("#discard-preview-summary").textContent(),/0 drafts and 1 locally added note\./u);
+  await discardPreview.press("Enter");await page.getByRole("heading",{name:"Your work. Your workspace.",exact:true}).waitFor();
+  await page.getByRole("button",{name:/On this computer/}).click();await page.getByRole("button",{name:"Open workspace preview"}).click();
+  await draft.fill("   ");await nav.click();await returnButton.press("Enter");
+  assert.match(await confirmation.locator("#discard-preview-summary").textContent(),/1 draft and 0 locally added notes\./u);
+  await keepPreview.press("Escape");await page.getByRole("button",{name:"Close conversations"}).click();assert.equal(await draft.inputValue(),"   ");
   assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
-  process.stdout.write("Actual browser fixture: semantic literal reply, exact explicit instrumented clipboard writes, denial, stale action, keyboard and responsive reflow. No system clipboard or external request.\n");
+  process.stdout.write("Actual browser fixture: semantic literal reply, exact explicit instrumented clipboard writes, denial, stale action, keyboard and responsive reflow. workspace discard confirmation, retained room drafts/notes, empty and single-content paths. No system clipboard or external request.\n");
 }finally{try{await browser?.close();}finally{if(server.exitCode===null&&server.signalCode===null)server.kill("SIGTERM");}}
