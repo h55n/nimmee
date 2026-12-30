@@ -114,6 +114,14 @@ test('raw singleton header duplicates and even empty encoding headers are refuse
   const base = ['Host', new URL(fixture.url).host, 'x-nimmee-fixture-session', fixture.session,
     'Content-Length', String(body.length), 'Connection', 'close'];
   try {
+    const atLimit = [...base, 'Origin', fixture.url, 'Content-Type', media,
+      ...Array.from({length: 18}, (_, i) => ['x-test-' + i, '1']).flat()];
+    assert.equal((await raw(fixture.url, atLimit, [body])).status, 200);
+    for (const name of ['Origin', 'x-extra']) {
+      const overflow = await raw(fixture.url, [...atLimit, name, fixture.url], [body]);
+      assert.equal(overflow.status, 403);
+      assert.deepEqual(JSON.parse(overflow.text), { code: 'unavailable' });
+    }
     for (const [expected, additions] of [
       [400, ['Origin', fixture.url, 'Content-Type', media, 'Content-Type', 'application/json']],
       [400, ['Origin', fixture.url, 'Content-Type', media, 'Content-Type', media]],

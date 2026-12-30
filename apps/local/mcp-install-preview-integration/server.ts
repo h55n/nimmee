@@ -59,7 +59,7 @@ export async function startMcpReviewFixture() {
   let host = '';
   let closing: Promise<void> | undefined;
   const review = async (request: IncomingMessage, response: ServerResponse) => {
-    const validSession = () => admitted && request.headersDistinct.host?.length === 1 && request.headers.host === host &&
+    const validSession = () => admitted && request.rawHeaders.length <= 48 && request.headersDistinct.host?.length === 1 && request.headers.host === host &&
       request.headersDistinct[sessionHeader]?.length === 1 && request.headers[sessionHeader] === session;
     if (!validSession()) {
       discard(request, response);
@@ -112,7 +112,7 @@ export async function startMcpReviewFixture() {
       if (!response.headersSent && !response.destroyed) json(response, 400, { code: 'invalid-input' });
     });
   });
-  server.maxHeadersCount = 24;
+  server.maxHeadersCount = 0;
   server.setTimeout(5_000, socket => socket.destroy());
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
