@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Usage and occurrence history · nimmee</title>
+<link rel="stylesheet" href="/style.css"><script src="/panel.js" defer></script></head>
+<body>
+<main>
+<header class="masthead"><span class="wordmark">nimmee</span><span class="badge">Private fixture</span></header>
+<h1>Usage and occurrence history</h1>
+<p class="lead">Inspect read-only workspace usage and the selected routine's recent occurrences. These separate observations do not attribute usage or cost to an individual occurrence.</p>
+<nav aria-label="Evidence views" class="views">
+<button type="button" id="usage-view" aria-pressed="true" aria-controls="usage-panel">Usage report</button>
+<button type="button" id="history-view" aria-pressed="false" aria-controls="history-panel">Occurrence history</button>
+</nav>
+<section id="usage-panel" aria-labelledby="usage-heading">
+<h2 id="usage-heading">Usage report</h2>
+<form id="range">
+<label for="start">Start date (UTC, inclusive)<input id="start" name="start" type="date" required value="2027-01-25"></label>
+<label for="end">End date (UTC, exclusive)<input id="end" name="end" type="date" required value="2027-02-03"></label>
+<button type="submit" class="primary">View usage</button>
+</form>
+<p class="context">Select up to 93 days. This range applies only to usage; funding is the current snapshot.</p>
+<section id="results" aria-label="Report results" hidden>
+<h3>Realized provider usage</h3>
+<p>By settlement time. Operator risk is not charged to the user.</p>
+<div id="realized"></div>
+<h3>Current unresolved reservations created in range</h3>
+<p>By reservation creation time, not settlement time. Held and unknown amounts are reservations, not realized spend.</p>
+<div id="reservations"></div>
+<h3>Current funding snapshot</h3>
+<p id="asof"></p><p>Original allowance windows retain late settlement. The funding snapshot is not filtered by the report date range.</p>
+<div id="funding"></div>
+</section>
+</section>
+<section id="history-panel" aria-labelledby="history-heading" hidden>
+<h2 id="history-heading">Occurrence history</h2>
+<p>Bounded recent history for the selected routine only. Usage dates do not filter this view. No costs or outcome assumptions are derived from these statuses.</p>
+<button class="primary" type="button" id="read-history">View history</button>
+<section id="history-results" aria-label="History results" hidden>
+<div id="history-rows"></div><p id="history-note"></p>
+</section>
+</section>
+<p id="status" role="status" aria-live="polite" aria-atomic="true">Select a date range and view usage.</p>
+</main></body></html>
