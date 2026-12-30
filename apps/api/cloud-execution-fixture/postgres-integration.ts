@@ -398,6 +398,13 @@ test('actual private loopback service: due, leases, lost committed response, hel
   assert.ok(results.some(Boolean));
   const reserved={...otherBeforeRevoke,accepted:1,holds:1,unknown:1,outbox:1,weekHeld:5,monthHeld:5,prepaid:10,prepaidHeld:7};
   assert.deepEqual(data(B),reserved);
+  query('UPDATE fixture_access.delegation SET enabled=false,revision=3');
+  await post(left,'admit',lease,403);
+  await post(right,'reconcile',{run:otherRun},403);
+  await assert.rejects(startPaid(),{status:403});
+  assert.equal(arrivals,2);
+  assert.deepEqual(data(B),reserved);
+  assert.deepEqual(data(A),beforeRevoke);
   await Promise.all([left.close(),right.close()]);
   hosts.delete(left);hosts.delete(right);
   const recovered=await start(paidOptions);
