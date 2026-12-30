@@ -21,6 +21,41 @@ ROUTINE_B = 'aaaaaaaa-0000-4000-8000-000000000122'
 ROUTINE_C = 'aaaaaaaa-0000-4000-8000-000000000123'
 
 
+def check_enrollment_locks(cli, env, query):
+    identity = f"workspace = '{A}' AND subject = '{OWNER_A}'"
+    updates = [
+        f"UPDATE fixture_access.member SET enabled = false WHERE {identity}",
+        f"UPDATE fixture_access.device SET active = false WHERE {identity} AND device = 1",
+    ]
+    with subprocess.Popen(cli, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as guard:
+        try:
+            guard.stdin.write(f"""BEGIN ISOLATION LEVEL SERIALIZABLE;
+                SET LOCAL idle_in_transaction_session_timeout = '30s';
+                SELECT fixture_access.require_enrollment('{A}','{OWNER_A}',1,1,1);
+                SELECT 'locked';
+            """)
+            guard.stdin.flush()
+            assert guard.stdout.readline().strip() == ''
+            assert guard.stdout.readline().strip() == 'locked'
+            for update in updates:
+                query(f"""BEGIN;
+                    SET LOCAL lock_timeout = '250ms';
+                    DO $$
+                    BEGIN
+                        {update};
+                        RAISE EXCEPTION 'Revocation unexpectedly acquired the lock';
+                    EXCEPTION WHEN lock_not_available THEN
+                        NULL;
+                    END;
+                    $$;
+                    ROLLBACK;""")
+        finally:
+            guard.communicate('ROLLBACK;\n', timeout=12)
+    assert guard.returncode == 0
+    for update in updates:
+        assert query(f'BEGIN; {update} RETURNING 1; ROLLBACK;') == '1'
+
+
 def check():
     variant = os.environ.get('NIMMEE_HOLD_VARIANT', 'baseline')
     if variant not in ('baseline', 'guarded'):
@@ -129,12 +164,15 @@ def check():
                       workspace uuid, subject uuid, device integer, revision bigint NOT NULL, active boolean NOT NULL,
                       PRIMARY KEY(workspace,subject,device),
                       FOREIGN KEY(workspace,subject) REFERENCES fixture_access.member);
-                    INSERT INTO fixture_access.member VALUES ('{A}','{OWNER_A}',1,true),('{B}','{OWNER_B}',1,true);
+                    INSERT INTO fixture_access.member VALUES ('{A}','{OWNER_A}',1,true),('{B}','{OWNER_B}',1,true),
+                      ('{A}','{OWNER_C}',1,true);
                     INSERT INTO fixture_access.device VALUES ('{A}','{OWNER_A}',1,1,true),
-                      ('{A}','{OWNER_A}',2,1,true),('{B}','{OWNER_B}',1,1,true);
+                      ('{A}','{OWNER_A}',2,1,true),('{B}','{OWNER_B}',1,1,true),('{A}','{OWNER_C}',1,1,true);
                     CREATE ROLE fixture_access_reader NOLOGIN NOSUPERUSER NOBYPASSRLS;
                     GRANT USAGE ON SCHEMA fixture_access TO fixture_access_reader;
                     GRANT SELECT ON fixture_access.member,fixture_access.device TO fixture_access_reader;""")
+                subprocess.run(cli + ['-f', str(HERE / 'authority.sql')], env=env, check=True, timeout=12)
+                check_enrollment_locks(cli, env, query)
                 subprocess.run([node, '--test', '--test-concurrency=1', str(HERE / 'postgres-integration.ts')], cwd=root,
                                env={**env, 'NIMMEE_HOLD_VARIANT': variant, 'NIMMEE_DISPOSABLE': 'cloud-execution-fixture', 'PG_BINDIR': str(BIN)}, check=True, timeout=160)
             finally:
