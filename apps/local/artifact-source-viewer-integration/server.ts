@@ -51,8 +51,16 @@ export async function startFixture(options:Readonly<{store:ArtifactIntake;artifa
     return Object.freeze({entered:entered.promise,release,finished:finished.promise});
   }
   function sessionOnly(req:IncomingMessage){if(header(req,'x-nimmee-fixture-session')!==session)return denied();}
-  const server=createServer({maxHeaderSize:4096},(req,res)=>{try{
-    if(req.rawHeaders.length>48||header(req,'host')!==hostname)return denied();const supplied=header(req,'origin');if(supplied!==undefined&&supplied!==origin)return denied();
+  const server=createServer({maxHeaderSize:4096},async(req,res)=>{try{
+    if(req.rawHeaders.length>48||header(req,'host')!==hostname)return denied();
+    if(header(req,'content-encoding')!==undefined||header(req,'trailer')!==undefined)return denied();
+    if(req.method==='GET'){
+      const length=header(req,'content-length');
+      if(header(req,'transfer-encoding')!==undefined||(length!==undefined&&length!=='0'))return denied();
+      for await(const _chunk of req)return denied();
+      if(!req.complete||req.rawTrailers.length!==0)return denied();
+    }
+    const supplied=header(req,'origin');if(supplied!==undefined&&supplied!==origin)return denied();
     const path=req.url??'',asset=assets.get(path);if(req.method==='GET'&&asset){let content=asset.body;if(path==='/'){sessionOnly(req);content=content.replace('<meta name="nimmee-fixture-session" content="">','<meta name="nimmee-fixture-session" content="'+session+'">');}res.writeHead(200,{...security,'Content-Type':asset.type,'Content-Length':Buffer.byteLength(content)}).end(content);return;}
     if(path==='/fixture/source'&&req.method==='GET'){
       sessionOnly(req);const hold=nextHold;nextHold=null;

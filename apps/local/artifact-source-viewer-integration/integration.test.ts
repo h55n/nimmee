@@ -1,3 +1,14 @@
+import {connect} from 'node:net';
+async function rawStatus(host:{url:string;session:string},target:string,headers:string,body:string){
+  const socket=connect(Number(new URL(host.url).port),'127.0.0.1');
+  socket.setTimeout(3000,()=>socket.destroy(new Error('No response')));
+  try{
+    socket.write(target+' HTTP/1.1\r\nHost: '+new URL(host.url).host+'\r\nConnection: close\r\nOrigin: '+host.url+'\r\nx-nimmee-fixture-session: '+host.session+'\r\n'+headers+'\r\n\r\n'+body);
+    let response='';
+    for await(const chunk of socket)response+=String(chunk);
+    return Number(response.split(' ')[1]);
+  }finally{socket.destroy();}
+}
 import assert from 'node:assert/strict';
 import {test,type TestContext} from 'node:test';
 import {ArtifactIntake} from '../artifact-intake/service.ts';
@@ -46,4 +57,11 @@ test('overflow is rejected before selected artifact access and does not retire t
   assert.equal(f.fixture.checks(),checks);
   assert.deepEqual(f.fixture.evidence(),before);
   assert.equal((await read(f)).text,prefix);
+});
+
+test('bodied GET never invokes selected source resolution',async t=>{
+  const f=await running(t),before=f.fixture.checks();
+  assert.ok(await rawStatus(f.host,'GET /fixture/source','Content-Length: 1','x')>=400);
+  assert.deepEqual(f.fixture.checks(),before);
+  await read(f);
 });
