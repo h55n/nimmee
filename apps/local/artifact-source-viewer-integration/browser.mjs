@@ -1,19 +1,36 @@
 import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
 import {join} from 'node:path';
 import {statfsSync} from 'node:fs';
 import {createFixture,textSource} from './fixture.ts';
 if(!process.env.PLAYWRIGHT_MODULE||!process.env.CHROMIUM_PATH)throw new Error('Use an independently installed Playwright module and sandbox-capable Chromium executable.');
 const disk=statfsSync(process.cwd(),{bigint:true});if(disk.bavail*disk.bsize<3254779904n)throw new Error('Fixture disk reserve unavailable.');
 const {chromium}=await import(process.env.PLAYWRIGHT_MODULE),fixture=await createFixture(),external=[],errors=[];
-let browser,host;
+let browser,host,probeSeen=false;
+const deny=createServer((req,res)=>{
+  if(req.url==='http://'+req.headers.host+'/isolation-probe'&&!probeSeen)probeSeen=true;
+  else external.push('Denied non-fixture request');
+  res.writeHead(403,{'Connection':'close','Content-Type':'text/plain','Content-Length':'6'}).end('Denied');
+});
+deny.on('connect',(_req,socket)=>{external.push('Denied tunnel');socket.destroy();});
+await new Promise((resolve,reject)=>{deny.once('error',reject);deny.listen(0,'127.0.0.1',resolve);});
+const blocker='http://127.0.0.1:'+deny.address().port;
 try{
   browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,headless:true,chromiumSandbox:true,args:['--disable-background-networking','--disable-component-update','--disable-dev-shm-usage','--disable-gpu','--renderer-process-limit=2']});
-  host=await fixture.start();const {url,port,session}=host,endpoint=url+'/fixture/source',before=fixture.evidence(),initialChecks=fixture.checks();const context=await browser.newContext({viewport:{width:390,height:844},reducedMotion:'reduce'});
-  await context.route('**/*',route=>{const request=route.request(),target=new URL(request.url());if(target.origin!==url){external.push('Non-fixture request');return route.abort();}if(request.isNavigationRequest()&&target.pathname==='/'&&!target.search)return route.continue({headers:{...request.headers(),'x-nimmee-fixture-session':session}});return route.continue();});
+  host=await fixture.start();const {url,port,session}=host,endpoint=url+'/fixture/source',before=fixture.evidence(),initialChecks=fixture.checks();const context=await browser.newContext({serviceWorkers:'block',proxy:{server:blocker,bypass:'127.0.0.1:'+port},viewport:{width:390,height:844},reducedMotion:'reduce'});
+  const probe=await context.newPage();
+  assert.equal((await probe.goto(blocker+'/isolation-probe',{timeout:5000})).status(),403);
+  assert.equal(probeSeen,true);
+  await probe.close();
+  const bootstrap=route=>{const request=route.request(),target=new URL(request.url());if(target.origin!==url){external.push('Non-fixture request');return route.abort();}if(request.isNavigationRequest()&&target.pathname==='/'&&!target.search)return route.continue({headers:{...request.headers(),'x-nimmee-fixture-session':session}});return route.continue();};
+  await context.route('**/*',bootstrap);
   const page=await context.newPage();page.setDefaultTimeout(5000);page.on('pageerror',()=>errors.push('Page error'));let reads=0;page.on('request',r=>{if(r.url()===endpoint&&r.method()==='GET')reads++;});
   const panel=page.getByRole('region',{name:'Selected source preview'}),source=page.locator('#source'),open=page.getByRole('button',{name:'Open selected source'}),refresh=page.getByRole('button',{name:'Refresh source'}),close=page.getByRole('button',{name:'Close preview'}),wrap=page.getByRole('checkbox',{name:'Wrap lines'});
   const status=async expected=>page.waitForFunction(value=>document.getElementById('status')?.textContent===value,expected);
-  await page.goto(url);await status('Preview closed.');assert.equal(reads,0);assert.equal(fixture.checks(),initialChecks);assert.ok(!await panel.isVisible());
+  await page.goto(url);
+  await context.unroute('**/*',bootstrap);
+  context.on('request',request=>{if(new URL(request.url()).origin!==url)external.push('Unexpected origin');});
+  await status('Preview closed.');assert.equal(reads,0);assert.equal(fixture.checks(),initialChecks);assert.ok(!await panel.isVisible());
   const firstGet=page.waitForRequest(r=>r.url()===endpoint&&r.method()==='GET');await open.click();assert.ok(await (await firstGet).headerValue('x-nimmee-fixture-session')===session);await status('Selected source loaded.');assert.equal(reads,1);assert.equal(await page.locator('#bytes').textContent(),`Showing 8190 of ${Buffer.byteLength(textSource)} source UTF-8 bytes.`);assert.equal(await page.locator('#extent').textContent(),'Truncated preview. This is not the complete artifact.');assert.ok(await source.evaluate(node=>node===document.activeElement));
   const visible=await source.textContent();for(const marker of ['U+FEFF BOM','CRLF','CR','LF','TAB','U+202E BIDI CONTROL','U+202C BIDI CONTROL','U+200B FORMAT CONTROL','U+2028 LINE SEPARATOR'])assert.ok(visible.includes('⟦'+marker+'⟧'));assert.ok(visible.includes('<script>window.syntheticSourceRan=true</script>')&&visible.includes('https://example.invalid'));assert.doesNotMatch(visible,/\p{Cf}|[\r\t\u2028\u2029]/u);assert.equal(await source.locator('script,a,section').count(),0);assert.ok(await page.evaluate(()=>globalThis.syntheticSourceRan===undefined));assert.ok(await source.locator('.control-marker').count()>0);assert.equal(await page.getByRole('button',{name:/copy|export|download|send/i}).count(),0);
   await wrap.uncheck();assert.ok(await source.evaluate(node=>node.scrollWidth>node.clientWidth));assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await wrap.check();assert.ok(await source.evaluate(node=>node.scrollWidth<=node.clientWidth));const scroll=await source.evaluate(node=>{const before=window.scrollY;node.scrollTop=node.scrollHeight;return {source:node.scrollTop,before,after:window.scrollY};});assert.ok(scroll.source>0);assert.equal(scroll.before,scroll.after);assert.deepEqual(fixture.evidence(),before);
@@ -173,4 +190,4 @@ try{
   await page.route(endpoint,r=>r.fulfill({status:200,contentType:'application/json',body:JSON.stringify({kind:'inert-text-source',contentType:'text/plain',sourceByteLength:1,previewByteLength:1,truncated:false,text:'x',artifactId:'private-response-canary'})}));await refresh.click();await status('Source unavailable. Refresh to check access.');assert.equal(await source.textContent(),'');assert.ok(!(await page.locator('body').textContent()).includes('private-response-canary'));await page.unroute(endpoint);await refresh.click();await status('Selected source loaded.');
   assert.deepEqual(fixture.evidence(),before);await host.close();await refresh.click();await status('Source unavailable. Refresh to check access.');assert.equal(await source.textContent(),'');host=await fixture.start(port,session);await refresh.click();await status('Selected source loaded.');assert.equal(await page.locator('#bytes').textContent(),`Showing 8190 of ${Buffer.byteLength(textSource)} source UTF-8 bytes.`);assert.deepEqual(fixture.evidence().rows,before.rows);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
   process.stdout.write('Actual sandboxed Chromium: admitted explicit selected source, bounded bytes/control markers, no markup/link execution, native scroll/wrap, held genuine response close and newer-refresh fences, denied/empty/not-ready/malformed, durable reopen and responsive views. No storage mutation.\n');
-}finally{try{await browser?.close();}finally{await host?.close();}}
+}finally{try{await browser?.close();}finally{try{await host?.close();}finally{deny.closeAllConnections();deny.close();}}}
