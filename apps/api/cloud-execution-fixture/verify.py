@@ -106,7 +106,7 @@ def durable_rows(query):
     tables = query("""
         SELECT format('%I.%I', schemaname, tablename)
         FROM pg_tables
-        WHERE schemaname IN ('fixture_access', 'cloud_queue', 'nimmee_billing')
+        WHERE schemaname IN ('fixture_access', 'cloud_queue', 'nimmee_billing', 'fixture_result')
         ORDER BY schemaname COLLATE "C", tablename COLLATE "C"
     """).splitlines()
     return {
@@ -210,6 +210,8 @@ def check(restart=False):
                       ('{A}','{OWNER_A}',2,1,true),('{B}','{OWNER_B}',1,1,true),('{A}','{OWNER_C}',1,1,true);""")
                 subprocess.run(cli + ['-f', str(HERE / 'authority.sql')], env=env, check=True, timeout=12)
                 subprocess.run(cli + ['-f', str(HERE / 'delegation.sql')], env=env, check=True, timeout=12)
+                for name in ('outcome.sql', 'retry.sql'):
+                    subprocess.run(cli + ['-f', str(HERE / name)], env=env, check=True, timeout=12)
                 test_env = {**env, 'NIMMEE_HOLD_VARIANT': variant, 'NIMMEE_DISPOSABLE': 'cloud-execution-fixture',
                             'PG_BINDIR': str(BIN)}
                 if restart:

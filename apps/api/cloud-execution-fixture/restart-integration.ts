@@ -1,3 +1,5 @@
+import {verifyFailure} from './outcome-proof.ts';
+import {prepareRetry,verifyRetry} from './retry-proof.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {now as base} from '../billing/scheduler-fixture.ts';
@@ -10,6 +12,8 @@ test('fresh process recovers a persisted split hold only after independent verif
   assert.equal(process.env.NIMMEE_PENDING_RESTART,'1');
   assert.equal(query('SHOW listen_addresses'),'');
   assert.equal(query('SHOW unix_socket_permissions'),'0700');
+  verifyFailure();
+  prepareRetry();
   const untouched=data(A);
   const pending={
     occurrences:1,accepted:1,commands:1,holds:1,unknown:1,outbox:1,receipts:0,settlements:0,
@@ -39,6 +43,8 @@ test('fresh process recovers a persisted split hold only after independent verif
   assert.deepEqual(await recoverPending(await open(true)),{settled:0,replayed:0,pending:0,more:false});
   assert.deepEqual(data(B),{...pending,unknown:0,receipts:1,settlements:1,weekUsed:5,weekHeld:0,monthUsed:5,monthHeld:0,prepaid:7,prepaidHeld:0});
   assert.equal(query(`SELECT prepaid_used,prepaid_held FROM nimmee_billing.allowance WHERE workspace_id='${B}' AND kind='month'`),'3|0');
+  verifyRetry();
+  verifyFailure();
   assert.equal(lease(),accepted);
   assert.deepEqual(data(A),untouched);
 });
