@@ -372,6 +372,7 @@ test('actual private loopback service: due, leases, lost committed response, hel
     const stale=await start({...paidOptions,enrollment});
     await page(stale,null,1,403);
     await assert.rejects(recoverPending(stale));
+    await post(stale,'reconcile',{run:otherRun},403);
     assert.deepEqual(data(B),{...reserved,receipts:1});
     assert.deepEqual(data(A),beforeRevoke);
     assert.equal(arrivals,2);
@@ -388,7 +389,17 @@ test('actual private loopback service: due, leases, lost committed response, hel
   await checkDenied(renewedMember);
   const refreshedOptions={...paidOptions,enrollment:{...renewedMember,deviceRevision:3}};
   const afterRestart=await start(refreshedOptions);
-  assert.deepEqual(await recoverPending(afterRestart),{settled:1,replayed:0,pending:0,more:false});
+  const simultaneous=await start(refreshedOptions);
+  const sweeps=await Promise.all([recoverPending(afterRestart),recoverPending(simultaneous)]);
+  const winner=sweeps.find(result=>result.settled===1);
+  assert.deepEqual(winner,{settled:1,replayed:0,pending:0,more:false});
+  const follower=sweeps.find(result=>result!==winner);
+  assert.ok(follower);
+  assert.equal(follower.settled,0);
+  assert.equal(follower.more,false);
+  assert.ok(follower.pending+follower.replayed<=1);
+  await post(other,'reconcile',{run:otherRun},403);
+  await simultaneous.close();hosts.delete(simultaneous);
   assert.deepEqual(await recoverPending(afterRestart),{settled:0,replayed:0,pending:0,more:false});
   assert.equal(arrivals,2);
   const replayHost=await start(refreshedOptions);
