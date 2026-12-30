@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Routine history · Nimmee fixture</title><link rel="stylesheet" href="/panel.css"><script type="module" src="/panel.mjs"></script></head>
+<body><main><p class="eyebrow">Nimmee / Integration lab</p><h1>Routine occurrence history</h1>
+<p>Review the schedule that recorded each occurrence. Queued work is not proof of execution. Synthetic read-only fixture.</p>
+<button id="open" type="button">Open history</button><section id="history" aria-labelledby="history-title" hidden>
+<h2 id="history-title" tabindex="-1">Selected routine</h2><div class="controls"><button id="refresh" type="button">Refresh history</button><button id="close" type="button">Close history</button></div>
+<ul id="rows" aria-label="Occurrence history"></ul><button id="older" type="button" hidden>More occurrences</button>
+<section id="detail" aria-labelledby="detail-title" hidden><h2 id="detail-title" tabindex="-1">Original schedule</h2><dl id="fields"></dl></section>
+</section><p role="status" id="status">History closed.</p></main></body></html>
