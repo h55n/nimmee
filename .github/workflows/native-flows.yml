@@ -60,6 +60,16 @@ jobs:
           node --test apps/api/usage-export-fixture/server.test.ts
           node apps/api/usage-export-fixture/browser-peer.mjs
           python3 -B apps/api/usage-export-fixture/native.py --browser
+      - name: Verify the private usage status against the ledger
+        env:
+          PG_BINDIR: /usr/lib/postgresql/16/bin
+        run: |
+          set -euo pipefail
+          export PLAYWRIGHT_MODULE="file://$PWD/tools/journal-browser/node_modules/playwright-core/index.mjs"
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          node --test apps/api/usage-status-fixture/server.test.ts
+          node apps/api/usage-status-fixture/browser-peer.mjs
+          python3 -B apps/api/usage-status-fixture/native.py --browser
   pinned-driver:
     if: github.event.repository.visibility == 'public' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-22.04
