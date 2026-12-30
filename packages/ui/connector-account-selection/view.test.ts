@@ -15,3 +15,13 @@ test('account renderer copies literal bounded broker fields and rejects competin
   assert.deepEqual(parseAccountView({status:'refresh-required',localRevision:0,brokerRevision:1}),{status:'refresh-required',localRevision:0,brokerRevision:1});
   assert.deepEqual(parseAccountView({status:'denied'}),{status:'denied'});
 });
+
+test('account snapshot decoder rejects sparse or active arrays and preserves exact label boundaries',()=>{
+  const sparse=Array<unknown>(1);assert.throws(()=>parseAccountView({...snapshot,accounts:sparse}));
+  let reads=0;const active=Array<unknown>(1);Object.defineProperty(active,'0',{enumerable:true,get(){reads++;return a;}});
+  assert.throws(()=>parseAccountView({...snapshot,accounts:active}));assert.equal(reads,0);
+  const augmented=[a];Object.defineProperty(augmented,'extra',{value:true,enumerable:true});assert.throws(()=>parseAccountView({...snapshot,accounts:augmented}));
+  const exact='é'.repeat(64);const valid=parseAccountView({...snapshot,accounts:[{...a,label:exact}]});assert.equal(valid.status,'snapshot');if(valid.status!=='snapshot')return assert.fail();assert.equal(valid.accounts[0].label,exact);
+  for(const label of ['é'.repeat(65),'x\u202ey','x\u2066y','x\ud800','x\u0085y'])assert.throws(()=>parseAccountView({...snapshot,accounts:[{...a,label}]}));
+  for(const id of ['a\n','a\u2028','a b','a'.repeat(97)])assert.throws(()=>parseAccountView({...snapshot,accounts:[{...a,id}],choice:{state:'single-available',accountId:id}}));
+});
