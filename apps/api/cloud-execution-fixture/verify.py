@@ -21,39 +21,69 @@ ROUTINE_B = 'aaaaaaaa-0000-4000-8000-000000000122'
 ROUTINE_C = 'aaaaaaaa-0000-4000-8000-000000000123'
 
 
-def check_enrollment_locks(cli, env, query):
-    identity = f"workspace = '{A}' AND subject = '{OWNER_A}'"
-    updates = [
-        f"UPDATE fixture_access.member SET enabled = false WHERE {identity}",
-        f"UPDATE fixture_access.device SET active = false WHERE {identity} AND device = 1",
-    ]
-    with subprocess.Popen(cli, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as guard:
-        try:
-            guard.stdin.write(f"""BEGIN ISOLATION LEVEL SERIALIZABLE;
-                SET LOCAL idle_in_transaction_session_timeout = '30s';
-                SELECT fixture_access.require_enrollment('{A}','{OWNER_A}',1,1,1);
-                SELECT 'locked';
-            """)
-            guard.stdin.flush()
-            assert guard.stdout.readline().strip() == ''
-            assert guard.stdout.readline().strip() == 'locked'
-            for update in updates:
+def check_delegation_locks(cli, env, query):
+    issuer = 'https://locks.example.invalid'
+    for index, table in enumerate(('member', 'device', 'identity_link', 'delegation'), start=1):
+        subject = f'aaaaaaaa-0000-4000-8000-{index:012d}'
+        external_subject = f'lock-{table}'
+        identity = f"workspace = '{A}' AND subject = '{subject}'"
+        exact_row = {
+            'member': identity,
+            'device': f'{identity} AND device = 1',
+            'identity_link': f"issuer = '{issuer}' AND external_subject = '{external_subject}'",
+            'delegation': f"{identity} AND device = 1 AND routine = '{ROUTINE_A}' AND worker = '{subject}'",
+        }[table]
+        query(f"""INSERT INTO fixture_access.member VALUES ('{A}','{subject}',1,true);
+            INSERT INTO fixture_access.device VALUES ('{A}','{subject}',1,1,true);
+            INSERT INTO fixture_access.identity_link VALUES ('{issuer}','{external_subject}','{subject}',1,true);
+            INSERT INTO fixture_access.delegation VALUES
+                ('{issuer}','{external_subject}','{A}','{subject}',1,'{ROUTINE_A}','{subject}',1,1,1,1,1,1,2,0,true);""")
+        check_authority = f"""
+            PERFORM fixture_access.require_enrollment('{A}','{subject}',1,1,1);
+            PERFORM fixture_access.require_delegation(jsonb_build_object(
+                'issuer','{issuer}','externalSubject','{external_subject}','workspace','{A}',
+                'subject','{subject}','device',1,'routine','{ROUTINE_A}','worker','{subject}',
+                'linkRevision',1,'memberRevision',1,'deviceRevision',1,'epoch',1,'grantRevision',1,
+                'delegationRevision',1,'nowMs',1,'maximum',0));
+        """
+        update = f'UPDATE fixture_access.{table} SET revision = 2 WHERE {exact_row} AND revision = 1'
+        with subprocess.Popen(cli, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as guard:
+            try:
+                guard.stdin.write(f"""BEGIN ISOLATION LEVEL SERIALIZABLE;
+                    SET LOCAL statement_timeout = '10s';
+                    SET LOCAL idle_in_transaction_session_timeout = '30s';
+                    DO $$ BEGIN {check_authority} END; $$;
+                    SELECT 'locked';
+                """)
+                guard.stdin.flush()
+                assert guard.stdout.readline().strip() == 'locked', table
                 query(f"""BEGIN;
                     SET LOCAL lock_timeout = '250ms';
                     DO $$
                     BEGIN
                         {update};
-                        RAISE EXCEPTION 'Revocation unexpectedly acquired the lock';
+                        RAISE EXCEPTION 'Revision update unexpectedly acquired the lock on {table}';
                     EXCEPTION WHEN lock_not_available THEN
                         NULL;
                     END;
                     $$;
                     ROLLBACK;""")
-        finally:
-            guard.communicate('ROLLBACK;\n', timeout=12)
-    assert guard.returncode == 0
-    for update in updates:
-        assert query(f'BEGIN; {update} RETURNING 1; ROLLBACK;') == '1'
+            finally:
+                guard.communicate('COMMIT;\n', timeout=12)
+        assert guard.returncode == 0, table
+        assert query(f'BEGIN; {update} RETURNING revision; COMMIT;') == '2', table
+        query(f"""BEGIN ISOLATION LEVEL SERIALIZABLE;
+            DO $$
+            BEGIN
+                {check_authority}
+                RAISE EXCEPTION 'Stale authority unexpectedly passed after revision change on {table}';
+            EXCEPTION WHEN raise_exception THEN
+                IF SQLERRM <> 'fixture_authority_denied' THEN
+                    RAISE;
+                END IF;
+            END;
+            $$;
+            ROLLBACK;""")
 
 
 def check():
@@ -163,9 +193,9 @@ def check():
                       ('{A}','{OWNER_A}',2,1,true),('{B}','{OWNER_B}',1,1,true),('{A}','{OWNER_C}',1,1,true);""")
                 subprocess.run(cli + ['-f', str(HERE / 'authority.sql')], env=env, check=True, timeout=12)
                 subprocess.run(cli + ['-f', str(HERE / 'delegation.sql')], env=env, check=True, timeout=12)
-                check_enrollment_locks(cli, env, query)
                 subprocess.run([node, '--test', '--test-concurrency=1', str(HERE / 'postgres-integration.ts')], cwd=root,
                                env={**env, 'NIMMEE_HOLD_VARIANT': variant, 'NIMMEE_DISPOSABLE': 'cloud-execution-fixture', 'PG_BINDIR': str(BIN)}, check=True, timeout=160)
+                check_delegation_locks(cli, env, query)
             finally:
                 if server.poll() is None:
                     server.send_signal(signal.SIGINT)
