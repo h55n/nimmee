@@ -1,9 +1,18 @@
 const form=document.getElementById("range"),status=document.getElementById("status"),results=document.getElementById("results"),historyResults=document.getElementById("history-results");
 const usagePanel=document.getElementById("usage-panel"),historyPanel=document.getElementById("history-panel"),usageView=document.getElementById("usage-view"),historyView=document.getElementById("history-view");
-let selection="usage",generation=0,controller=null;
+const viewUsage=form.querySelector('button[type="submit"]'),viewHistory=document.getElementById("read-history"),historyFilter=document.getElementById("history-filter");
+const offlineMessage="Offline. Reconnect, then view current evidence again.",reconnectMessage="Connection restored. View current evidence again.",changedMessage="Date range changed. View usage again.";
+let selection="usage",generation=0,controller=null,historyData=null,online=navigator.onLine,pageActive=true;
+function canRead(){return pageActive&&online&&navigator.onLine}
+function focusView(){(selection==="usage"?usageView:historyView).focus()}
+function syncRead(){const focused=document.activeElement,disabled=!canRead();viewUsage.disabled=disabled;viewHistory.disabled=disabled;if(disabled&&(focused===viewUsage||focused===viewHistory))focusView()}
+function unavailableStatus(){status.textContent=online&&navigator.onLine?"View current evidence again.":offlineMessage}
+
 function clear(){
-  results.hidden=true;historyResults.hidden=true;
+  const focused=document.activeElement,restore=results.contains(focused)||historyResults.contains(focused);
+  results.hidden=true;historyResults.hidden=true;historyData=null;historyFilter.value="all";historyFilter.disabled=true;
   for(const id of ["realized","reservations","funding","asof","history-rows","history-note"]) document.getElementById(id).replaceChildren();
+  if(restore)focusView();
 }
 function invalidate(){
   generation++;controller?.abort();controller=null;clear();
@@ -17,21 +26,22 @@ function exact(value,keys){
   requireValue(actual.length===keys.length&&keys.every(k=>Object.hasOwn(value,k)&&Object.getOwnPropertyDescriptor(value,k)?.enumerable===true&&Object.hasOwn(Object.getOwnPropertyDescriptor(value,k),"value")));
 }
 function integer(value){
-  requireValue(typeof value==="string"&&/^(0|[1-9]\d{0,41})$/.test(value));
+  requireValue(typeof value==="string"&&/^(0|[1-9]\d{0,41})(?![\s\S])/u.test(value));
   return BigInt(value);
 }
 function day(value){
-  requireValue(typeof value==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(value));
+  requireValue(typeof value==="string"&&/^\d{4}-\d{2}-\d{2}(?![\s\S])/u.test(value));
   const instant=new Date(value+"T00:00:00Z");
   requireValue(Number.isFinite(instant.getTime())&&instant.toISOString().slice(0,10)===value);
   return instant.getTime();
 }
 function time(value){
-  requireValue(typeof value==="string"&&/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{1,6})?\+00$/.test(value));
-  const [date,clock]=value.split(" ");
-  const millis=Date.parse(date+"T"+clock.replace(/\+00$/,"Z"));
-  requireValue(Number.isFinite(millis)&&day(date)<=millis&&millis<day(date)+86400000);
-  return millis;
+  requireValue(typeof value==="string");
+  const match=/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?\+00(?![\s\S])/u.exec(value);
+  requireValue(match);
+  const [,date,clock,fraction=""]=match,base=day(date),millis=Date.parse(date+"T"+clock+"Z");
+  requireValue(Number.isFinite(millis)&&base<=millis&&millis<base+86400000&&new Date(millis).toISOString().slice(0,19)===date+"T"+clock);
+  return BigInt(millis)*1000n+BigInt(fraction.padEnd(6,"0"));
 }
 function validateTotals(rows,keys,total){
   exact(total,keys);
@@ -40,7 +50,7 @@ function validateTotals(rows,keys,total){
 function validateReport(d,start,end){
   exact(d,["start","end","asOf","realized","reservations","wallet","allowances","realizedTotal","heldTotal","unknownTotal"]);
   requireValue(d.start===start&&d.end===end&&day(end)-day(start)>=86400000&&day(end)-day(start)<=93*86400000);
-  const clock=day(d.asOf);
+  const clock=BigInt(day(d.asOf))*1000n;
   const realizedKeys=["count","included","prepaid","risk","reported"],holdKeys=["count","included","prepaid","maximum"];
   requireValue(Array.isArray(d.realized)&&d.realized.length<=100&&Array.isArray(d.reservations)&&d.reservations.length<=100);
   const realizedProviders=new Set(),reservations=new Set();
@@ -67,7 +77,7 @@ function validateReport(d,start,end){
     const a=time(row.starts),b=time(row.ends);requireValue(a<=clock&&clock<b);
     for(const key of ["included","prepaid"])requireValue(integer(row[key+"_used"])+integer(row[key+"_held"])<=integer(row[key+"_limit"]));
     if(row.kind==="week"){
-      requireValue(new Date(a).getUTCDay()===1&&a===day(row.starts.slice(0,10))&&b-a===7*86400000);
+      requireValue(new Date(Number(a/1000n)).getUTCDay()===1&&a===BigInt(day(row.starts.slice(0,10)))*1000n&&b-a===604800000000n);
       requireValue(["prepaid_limit","prepaid_used","prepaid_held"].every(k=>integer(row[k])===0n));
     }
   }
@@ -99,7 +109,7 @@ async function readBounded(response,signal,cap=maxReportBytes){
   }
 }
 function currency(value){
-  if(typeof value!=="string"||!/^(0|[1-9]\d{0,42})$/.test(value))throw Error("Unavailable");
+  if(typeof value!=="string"||!/^(0|[1-9]\d{0,42})(?![\s\S])/u.test(value))throw Error("Unavailable");
   const units=BigInt(value);
   return "$"+(units/1000000n).toString()+"."+(units%1000000n).toString().padStart(6,"0");
 }
@@ -151,30 +161,36 @@ function validateHistory(d){
   return d;
 }
 function renderHistory(d){
-  const rows=document.getElementById("history-rows"),note=document.getElementById("history-note");
-  if(d.rows.length===0){const p=document.createElement("p");p.textContent="No recent occurrences are available for the selected routine.";rows.append(p)}
-  else table(rows,"Recent occurrences (UTC)",["Scheduled time (UTC)","Status"],d.rows.map(r=>[r.due,statuses.get(r.status)]));
-  note.textContent=d.more?"Additional occurrences exist. This bounded view does not load older pages.":"This observation is limited to the current authorized recent history.";
+  historyData=d;historyFilter.disabled=false;
+  const rows=document.getElementById("history-rows"),note=document.getElementById("history-note"),filter=historyFilter.value;
+  if(rows.contains(document.activeElement))historyFilter.focus();
+  rows.replaceChildren();
+  const visible=filter==="all"?d.rows:d.rows.filter(r=>r.status===filter);
+  if(!visible.length){const p=document.createElement("p");p.textContent=d.rows.length&&filter!=="all"?"No matching status in the loaded recent history.":"No recent occurrences are available for the selected routine.";rows.append(p)}
+  else table(rows,"Recent occurrences (UTC)",["Scheduled time (UTC)","Status"],visible.map(r=>[r.due,statuses.get(r.status)]));
+  note.textContent="Showing "+visible.length+" of "+d.rows.length+" loaded occurrences. "+(d.more?"Additional occurrences exist. This bounded view does not load older pages.":"This observation is limited to the current authorized recent history.");
 }
 function select(view){
   if(selection===view)return;
-  invalidate();selection=view;
+  const previous=selection==="usage"?usagePanel:historyPanel,restore=previous.contains(document.activeElement);selection=view;invalidate();
   const usage=view==="usage";
   usagePanel.hidden=!usage;historyPanel.hidden=usage;
   usageView.setAttribute("aria-pressed",String(usage));historyView.setAttribute("aria-pressed",String(!usage));
-  status.textContent=usage?"Select a date range and view usage.":"Select View history to read current occurrences.";
+  if(restore)focusView();if(!canRead())unavailableStatus();else status.textContent=usage?"Select a date range and view usage.":"Select View history to read current occurrences.";
 }
 async function load(view){
   if(selection!==view)return;
+  if(!canRead()){invalidate();syncRead();unavailableStatus();return}
   invalidate();const mine=generation,request=new AbortController();controller=request;
   const timer=setTimeout(()=>request.abort(),12000);
-  const current=()=>mine===generation&&selection===view&&controller===request;
   const usage=view==="usage",label=usage?"Usage report":"Occurrence history";
+  const start=form.elements.start.value,end=form.elements.end.value;
+  const sameRange=()=>!usage||form.elements.start.value===start&&form.elements.end.value===end;
+  const current=()=>canRead()&&mine===generation&&selection===view&&controller===request&&sameRange();
   status.textContent=usage?"Loading usage report…":"Loading occurrence history…";
   try{
-    let path="/fixture/history",start,end;
+    let path="/fixture/history";
     if(usage){
-      start=form.elements.start.value;end=form.elements.end.value;
       requireValue(day(end)-day(start)>=86400000&&day(end)-day(start)<=93*86400000);
       path="/fixture/usage?"+new URLSearchParams({start,end});
     }
@@ -189,12 +205,17 @@ async function load(view){
     if(!current())return;
     clear();
     status.textContent=label+" unavailable. Check current access or connection and view again.";
-  }finally{clearTimeout(timer);if(current())controller=null}
+  }finally{clearTimeout(timer);if(controller===request){controller=null;if(mine===generation&&pageActive){if(!canRead()){clear();syncRead();unavailableStatus();}else if(!sameRange()){clear();status.textContent=changedMessage;}}}}
 }
 usageView.addEventListener("click",()=>select("usage"));
 historyView.addEventListener("click",()=>select("history"));
 form.addEventListener("submit",e=>{e.preventDefault();void load("usage")});
-form.addEventListener("input",()=>{if(selection==="usage"){invalidate();status.textContent="Date range changed. View usage again."}});
-document.getElementById("read-history").addEventListener("click",()=>void load("history"));
-window.addEventListener("offline",()=>{invalidate();status.textContent="Offline. Reconnect, then view current evidence again."});
-window.addEventListener("pagehide",()=>{invalidate();status.textContent="View current evidence again."});
+function rangeChanged(){if(selection==="usage"){invalidate();if(canRead())status.textContent=changedMessage;else unavailableStatus()}}
+form.addEventListener("input",rangeChanged);form.addEventListener("change",rangeChanged);
+viewHistory.addEventListener("click",()=>void load("history"));
+historyFilter.addEventListener("change",()=>{if(!canRead()){invalidate();syncRead();unavailableStatus();return}if(selection==="history"&&historyData&&!historyResults.hidden&&(historyFilter.value==="all"||statuses.has(historyFilter.value)))renderHistory(historyData)});
+window.addEventListener("offline",()=>{online=false;invalidate();syncRead();unavailableStatus()});
+window.addEventListener("online",()=>{online=navigator.onLine;invalidate();syncRead();if(canRead())status.textContent=reconnectMessage;else unavailableStatus()});
+window.addEventListener("pagehide",()=>{pageActive=false;invalidate();syncRead();unavailableStatus()});
+window.addEventListener("pageshow",e=>{if(!pageActive||e.persisted||online!==navigator.onLine){pageActive=true;online=navigator.onLine;invalidate();syncRead();if(canRead())status.textContent=reconnectMessage;else unavailableStatus()}});
+syncRead();if(!canRead())unavailableStatus();
