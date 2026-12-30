@@ -20,7 +20,7 @@ export async function startFixture(options:Readonly<{path:string;scope:Subject;d
   function state():State{const result=store.drafts.read(scope,draftId);if(result.status==='missing'||result.status==='invalid')return denied();if(result.status!=='found'||result.id!==draftId)throw new Refused(503,'unavailable');const c=result.content;if(c.attachments.length!==0)return denied();return parseState({revision:result.revision,content:{to:c.to,cc:c.cc,bcc:c.bcc,subject:c.subject,body:c.body}});}
   function authorized(req:IncomingMessage){if(header(req,'x-nimmee-fixture-session')!==session)return denied();}
   const server=createServer({maxHeaderSize:4096},(req,res)=>{void(async()=>{try{
-    if(header(req,'host')!==hostname)return denied();const supplied=header(req,'origin');if((supplied!==undefined&&supplied!==origin)||(req.method==='POST'&&supplied!==origin))return denied();
+    if(req.rawHeaders.length>48||header(req,'host')!==hostname)return denied();const supplied=header(req,'origin');if((supplied!==undefined&&supplied!==origin)||(req.method==='POST'&&supplied!==origin))return denied();
     const path=req.url??'',asset=assets.get(path);if(req.method==='GET'&&asset){let html=asset.body;if(path==='/'){authorized(req);html=html.replace('<meta name="nimmee-fixture-session" content="">','<meta name="nimmee-fixture-session" content="'+session+'">');}res.writeHead(200,{...security,'Content-Type':asset.type,'Content-Length':Buffer.byteLength(html)}).end(html);return;}
     if(path==='/fixture/draft'&&req.method==='GET'){authorized(req);json(res,200,state());return;}
     if(path==='/fixture/draft'&&req.method==='POST'){
@@ -34,7 +34,7 @@ export async function startFixture(options:Readonly<{path:string;scope:Subject;d
     }
     throw new Refused(404,'unavailable');
   }catch(error){const result=error instanceof Refused?{status:error.status,code:error.code}:{status:503,code:'unavailable'};if(!res.headersSent&&!res.destroyed)json(res,result.status,{code:result.code});}})();});
-  server.requestTimeout=5000;server.headersTimeout=5000;server.keepAliveTimeout=500;server.maxHeadersCount=24;
+  server.requestTimeout=5000;server.headersTimeout=5000;server.keepAliveTimeout=500;server.maxHeadersCount=0;
   try{await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(options.port??0,'127.0.0.1',resolve);});}catch(error){store.close();throw error;}
   const address=server.address();if(!address||typeof address==='string'){server.close();store.close();throw new Error('Fixture unavailable');}hostname=`127.0.0.1:${address.port}`;origin=`http://${hostname}`;
   return {url:origin,port:address.port,session,omitNextSaveBody(){omitBody=true;},async close(){if(closed)return;closed=true;try{await new Promise<void>((resolve,reject)=>{server.close(error=>error?reject(error):resolve());server.closeAllConnections();});}finally{store.close();}}};

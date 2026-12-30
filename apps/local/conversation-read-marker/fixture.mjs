@@ -22,7 +22,7 @@ export async function startFixture(manualUnread){
   function send(res,status,type,body){if(res.destroyed||res.writableEnded)return;res.writeHead(status,{'Content-Type':type,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer'});res.end(body);}
   function reject(res,status=404){send(res,status,'application/json; charset=utf-8','{"kind":"unavailable"}');}
   async function handle(req,res){
-    if(!one(req,'host',host)||!one(req,'x-nimmee-fixture-session',token)){reject(res);return;}
+    if(req.rawHeaders.length>64||!one(req,'host',host)||!one(req,'x-nimmee-fixture-session',token)){reject(res);return;}
     if(req.method==='GET'&&files.has(req.url)){const [type,body]=files.get(req.url);send(res,200,type,body);return;}
     if(req.method!=='POST'||(req.url!=='/fixture/refresh'&&req.url!=='/fixture/mark')){reject(res);return;}
     if(!one(req,'origin',origin)||!one(req,'content-type','application/json')||!one(req,'content-length','2')||req.headers['transfer-encoding']!==undefined){reject(res,400);return;}
@@ -34,7 +34,7 @@ export async function startFixture(manualUnread){
     send(res,200,'application/json; charset=utf-8',lose&&result.kind==='marked'?'':JSON.stringify(result));
   }
   const server=createServer((req,res)=>{void handle(req,res).catch(()=>reject(res,400));});
-  server.requestTimeout=5000;server.headersTimeout=5000;server.keepAliveTimeout=1000;server.maxHeadersCount=32;
+  server.requestTimeout=5000;server.headersTimeout=5000;server.keepAliveTimeout=1000;server.maxHeadersCount=0;
   server.listen(0,'127.0.0.1');await once(server,'listening');
   const address=server.address();if(!address||typeof address==='string'){server.close();f.close();throw new Error('Fixture address unavailable.');}
   host='127.0.0.1:'+address.port;origin='http://'+host;

@@ -61,7 +61,7 @@ export async function startFixture(options:Readonly<{path:string;mode:'create-ne
   }
   const server=createServer({maxHeaderSize:4096},(req,res)=>{void(async()=>{
     try{
-      if(header(req,'host')!==hostname)return forbidden();
+      if(req.rawHeaders.length>48||header(req,'host')!==hostname)return forbidden();
       const supplied=header(req,'origin');if((supplied!==undefined&&supplied!==origin)||(req.method==='POST'&&supplied!==origin))return forbidden();
       const path=req.url??'',asset=assets.get(path);
       if(req.method==='GET'&&asset){res.writeHead(200,{...security,'Content-Type':asset.type,'Content-Length':Buffer.byteLength(asset.body)}).end(asset.body);return;}
@@ -76,7 +76,7 @@ export async function startFixture(options:Readonly<{path:string;mode:'create-ne
       throw new Refused(404,'unavailable');
     }catch(error){const result=errorResult(error);if(!res.headersSent&&!res.destroyed)json(res,result.status,{code:result.code});}
   })();});
-  server.requestTimeout=5000;server.headersTimeout=5000;server.keepAliveTimeout=500;server.maxHeadersCount=24;
+  server.requestTimeout=5000;server.headersTimeout=5000;server.keepAliveTimeout=500;server.maxHeadersCount=0;
   try{await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(options.port??0,'127.0.0.1',resolve);});}
   catch(error){store.close();throw error;}
   const address=server.address();if(!address||typeof address==='string'){server.close();store.close();throw new Error('Fixture unavailable');}

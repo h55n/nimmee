@@ -8,7 +8,25 @@ for (const file of files) {
   const source = readFileSync(file, 'utf8')
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true)
   const ranges = new Map()
+  function checksHeaderCount(node) {
+    if (ts.isBinaryExpression(node) && ts.isPropertyAccessExpression(node.left) &&
+        node.left.name.text === 'length' && ts.isPropertyAccessExpression(node.left.expression) &&
+        node.left.expression.name.text === 'rawHeaders' &&
+        [ts.SyntaxKind.GreaterThanToken, ts.SyntaxKind.LessThanEqualsToken].includes(node.operatorToken.kind)) return true
+    return ts.forEachChild(node, checksHeaderCount)
+  }
   function visit(node) {
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        ts.isPropertyAccessExpression(node.left) && node.left.name.text === 'maxHeadersCount') {
+      const value = node.right
+      const sentinel = ts.isBinaryExpression(value) && value.operatorToken.kind === ts.SyntaxKind.PlusToken &&
+        ts.isNumericLiteral(value.right) && value.right.text === '1'
+      if ((!sentinel && !(ts.isNumericLiteral(value) && value.text === '0')) || !checksHeaderCount(tree)) {
+        const line = tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1
+        console.error(file + ':' + line + ' Check raw header count explicitly and preserve overflow with zero or limit + 1.')
+        process.exitCode = 1
+      }
+    }
     for (const range of [...ts.getLeadingCommentRanges(source, node.pos) ?? [],
                          ...ts.getTrailingCommentRanges(source, node.end) ?? []]) {
       ranges.set(range.pos, range.end)
