@@ -14,7 +14,7 @@ export function prepareRetry(){
   assert.match(parent,/^[a-f0-9-]{36}$/);
   query(`INSERT INTO fixture_result.effect_review VALUES ('${B}','${parent}','${effect}',1,true);
     INSERT INTO fixture_result.permission VALUES
-    ('${B}','${parent}','${ownerB}',1,1,2,'${stale}',1,'${effect}',200,true);`);
+    ('${B}','${parent}','${ownerB}',1,1,2,'${stale}',1,'${effect}',200,true,'duplicate-effects-v1',1,1,1);`);
   query(request(key,stale),'retry_unresolved');
   assert.equal(query('SELECT count(*) FROM fixture_result.retry'),'0');
 }
@@ -32,10 +32,18 @@ export function verifyRetry(){
   query('UPDATE fixture_result.effect_review SET resolved=true,revision=2');
   query(request(key,stale),'retry_unresolved');
   query(`INSERT INTO fixture_result.permission VALUES
-    ('${B}','${parent}','${ownerB}',1,1,2,'${review}',2,'${effect}',200,true),
-    ('${B}','${parent}','${ownerB}',1,1,2,'${otherReview}',2,'${effect}',200,true);`);
+    ('${B}','${parent}','${ownerB}',1,1,2,'${review}',2,'${effect}',200,true,'duplicate-effects-v1',1,1,1),
+    ('${B}','${parent}','${ownerB}',1,1,2,'${otherReview}',2,'${effect}',200,true,'duplicate-effects-v1',1,1,1);`);
   query(request(key,stale),'retry_unresolved');
   assert.equal(query('SELECT count(*) FROM fixture_result.retry'),'0');
+  for(const [condition,reason] of [
+    ["UPDATE fixture_result.permission SET warning_version='retired'",'retry_denied'],
+    ['UPDATE fixture_result.permission SET grant_revision=2','retry_denied'],
+    ['UPDATE fixture_result.permission SET authority_epoch=2','retry_denied'],
+    ["UPDATE fixture_access.device SET active=false",'fixture_authority_denied']
+  ]){
+    query(request().replace('SELECT fixture_result',condition+'; SELECT fixture_result'),reason);
+  }
   const child=query(request());
   assert.match(child,/^[a-f0-9-]{36}$/);
   assert.notEqual(child,run());

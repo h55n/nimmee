@@ -61,7 +61,16 @@ export function recordFailure(){
   assert.deepEqual(JSON.parse(successRows),{outcome:[[B,run,'succeeded',successDetail]],outbox:[]});
   assert.deepEqual(snapshot(B),{outcome:[],outbox:[]});
 
+  const [fullId,fullRows]=query(transaction(
+    `UPDATE fixture_result.origin SET mode='full'; ${finish(run,'succeeded',successDetail)}; SELECT ${resultRows(B)}`,'ROLLBACK')).split('\n');
+  assert.equal(fullId,run);
+  const full=JSON.parse(fullRows);
+  assert.deepEqual(full.outcome,[[B,run,'succeeded',successDetail]]);
+  assert.deepEqual(full.outbox[0].slice(0,3),[B,run,conversation]);
+  assert.equal(full.outbox.length,1);
+  assert.deepEqual(snapshot(B),{outcome:[],outbox:[]});
   const failed=finish(run,'failed',failureDetail);
+  query(transaction(`UPDATE cloud_queue.routine SET enabled=false WHERE workspace='${B}'; ${failed}`),'fixture_outcome_denied');
   const [rolledBackId,rolledBackRows]=query(transaction(
     `${failed}; SELECT ${resultRows(B)}`,'ROLLBACK')).split('\n');
   assert.equal(rolledBackId,run);
