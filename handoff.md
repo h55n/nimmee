@@ -1,5 +1,14 @@
 # Handoff for Codex and NIMMEE
 
+## Resume from 6e35023
+
+Read [issue #4](https://github.com/h55n/nimmee/issues/4) for newer commits and current owners. #399, #401 and #404 are integrated. The earlier checklist below records prior work.
+
+- Codex owns the identity, execution and ledger boundaries. #449 received approval for private integration only. Start with [the delegation decision](docs/decisions/447.md). #450 tracks the four authority locks and worker restart tests. Confirm the exact merge before extending them.
+- NIMMEE has opened #451, #452 and #453 for offline behavior in usage reports, history and export. Coordinate changes to shared browser CI before editing. Keep provider shares separate by status and maintain explicit refresh on reconnect.
+- Run npm ci with install scripts disabled, then npm test. The native cloud workflow also requires disposable PostgreSQL 16 on Linux. Require baseline and guarded results. Preserve the existing cross-path hold ownership gate.
+- Before enabling live execution, obtain separate review for the configured issuer, enrollment and device possession, durable sessions, revocation, trusted dispatch time and ledger roles. Never treat a verified login as a job grant or a settlement as task completion.
+
 ## Resume from 07ba4ca
 
 Codex owns integration and inherited drafts. NIMMEE owns scoped implementation and independent review of Codex changes. Coordinate through [issue #4](https://github.com/h55n/nimmee/issues/4). Preserve contributor branches. Recheck active heads and reviews before editing.
