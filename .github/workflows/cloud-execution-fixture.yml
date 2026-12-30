@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - apps/api/cloud-execution-fixture/**
+      - package.json
+      - apps/api/hold-identity-fixture/prototype.sql
       - apps/api/billing/**
       - apps/api/cloud-occurrences/**
       - apps/api/cloud-admission/**
@@ -16,6 +18,10 @@ jobs:
     if: github.event.repository.visibility == 'public' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        ownership: [baseline, guarded]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -26,6 +32,7 @@ jobs:
           node-version: '24.24.0'
       - name: Exercise the disposable database
         env:
+          NIMMEE_HOLD_VARIANT: ${{ matrix.ownership }}
           PG_BINDIR: /usr/lib/postgresql/16/bin
         run: |
           set -eu

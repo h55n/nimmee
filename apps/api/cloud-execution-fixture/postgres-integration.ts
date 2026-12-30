@@ -56,13 +56,21 @@ const isRun=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]
 test('actual private loopback service: due, leases, lost committed response, held unknown, independently verified receipt and scoped reconnect',async t=>{
   assert.equal(query('SHOW listen_addresses'),'');assert.equal(query('SHOW unix_socket_permissions'),'0700');
   let now=base-1,schedule=first('a');let grantPatch:Partial<Grant>={};let holdRefresh=false,advanceOnRead=0;
+  let drift:Partial<Grant>|undefined;
+  async function refreshWithDrift(command:CloudAttempt,at:number){
+    const observed=refresh(command,at);
+    await Promise.resolve();
+    if(drift){grantPatch=drift;drift=undefined;}
+    return observed;
+  }
   const grantFor=(scope:Scope):Grant=>({...scope,expiresAtMs:now+10000,canWake:true,canAdmit:true,canRead:true,canReconcile:true});
-  const options=(scope:Scope,scheduled:()=>Schedule,patch=false)=>({psql,socketDirectory,scope,now:()=>{if(patch&&advanceOnRead>0&&--advanceOnRead===0)now+=10000;return now;},grant:()=>({...grantFor(scope),...(patch?grantPatch:{})}),schedule:scheduled,refresh:(command:CloudAttempt,at:number)=>holdRefresh&&patch?new Promise<never>(()=>{}):refresh(command,at)});
+  const options=(scope:Scope,scheduled:()=>Schedule,patch=false)=>({psql,socketDirectory,scope,now:()=>{if(patch&&advanceOnRead>0&&--advanceOnRead===0)now+=10000;return now;},grant:()=>({...grantFor(scope),...(patch?grantPatch:{})}),schedule:scheduled,refresh:(command:CloudAttempt,at:number)=>holdRefresh&&patch?new Promise<never>(()=>{}):patch?refreshWithDrift(command,at):refresh(command,at)});
   type Host=Awaited<ReturnType<typeof startCloudExecutionFixture>>;
   const hosts=new Set<Host>();t.after(async()=>{for(const item of hosts)await item.close();});
   async function start(opts:ReturnType<typeof options>){const host=await startCloudExecutionFixture(opts);hosts.add(host);return host;}
   const opts=options(scopeA,()=>schedule,true);let host=await start(opts);
-  const other=await start(options(scopeB,()=>first('b'))),sibling=await start(options(scopeC,()=>first('c')));
+  let siblingSchedule=first('c');
+  const other=await start(options(scopeB,()=>first('b'))),sibling=await start(options(scopeC,()=>siblingSchedule));
   async function post(h:Host,path:string,body:unknown,expected=200,headers:Record<string,string>={}){
     const res=await fetch(h.url+'/fixture/'+path,{method:'POST',headers:{[sessionHeader]:h.session,origin:h.url,'content-type':'application/json; charset=utf-8',...headers},body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(15000)});
     assert.equal(res.status,expected,path);const result=await res.json();
@@ -78,6 +86,15 @@ test('actual private loopback service: due, leases, lost committed response, hel
   assert.deepEqual(data(A),initial);
   const firstWake=await post(host,'wake',{});assert.deepEqual(Object.keys(firstWake),['run']);assert.ok(isRun(firstWake.run));const run=firstWake.run;
   assert.deepEqual(await post(host,'wake',{}),{run});assert.deepEqual(data(A),{...initial,occurrences:1,commands:1});
+  if(process.env.NIMMEE_HOLD_VARIANT==='guarded'){
+    siblingSchedule={...first('c'),hold:schedule.hold};
+    const before=data(A);
+    await post(sibling,'wake',{},409);
+    assert.deepEqual(data(A),before);
+    assert.deepEqual((await page(sibling)).rows,[]);
+    assert.deepEqual(await post(host,'wake',{}),{run});
+    siblingSchedule=first('c');
+  }
   const row=(status:string)=>({run,status,due:'2027-02-01T00:00:00.000000Z'});
   assert.deepEqual(await page(),{rows:[row('queued')],next:null});assert.deepEqual(await page(sibling),{rows:[],next:null});assert.deepEqual(await page(other),{rows:[],next:null});
   const claimed=await post(host,'claim',{});assert.equal(claimed.offer.run,run);assert.equal(claimed.offer.generation,1);assert.deepEqual(await post(host,'claim',{}),{offer:null});
@@ -85,6 +102,15 @@ test('actual private loopback service: due, leases, lost committed response, hel
   const reclaimed=await post(host,'claim',{});assert.equal(reclaimed.offer.run,run);assert.equal(reclaimed.offer.generation,2);
   const offer={run,generation:2};await post(host,'admit',{...offer,generation:1},409);await post(host,'admit',{...offer,hold:'arbitrary'},400);
   grantPatch={canAdmit:false};await post(host,'admit',offer,403);grantPatch={grantRevision:'2'};await post(host,'admit',offer,403);grantPatch={};
+  for(const changed of [{owner:ownerC},{generation:'replacement'},{canAdmit:false},{expiresAtMs:now}]){
+    drift=changed;
+    await post(host,'admit',offer,403);
+    assert.equal(drift,undefined);
+    grantPatch={};
+    assert.deepEqual(data(A),{...initial,occurrences:1,commands:1});
+    assert.deepEqual(data(B),foreignInitial);
+    assert.deepEqual((await page()).rows,[row('leased')]);
+  }
   assert.deepEqual(data(A),{...initial,occurrences:1,commands:1});holdRefresh=true;await post(host,'admit',offer,503);holdRefresh=false;assert.deepEqual(data(A),{...initial,occurrences:1,commands:1});host.loseNextAdmissionResponse();await assert.rejects(post(host,'admit',offer),error=>error instanceof TypeError);
   const held={...initial,occurrences:1,commands:1,accepted:1,holds:1,unknown:1,outbox:1,weekHeld:12,monthHeld:12};
   assert.deepEqual(data(A),held);assert.deepEqual(data(B),foreignInitial);assert.equal(query(`SELECT max_cost,state,account_id FROM nimmee_billing.usage_hold WHERE workspace_id='${A}'`),'12|unknown|account0');
