@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Usage evidence</title><link rel="stylesheet" href="/report.css"><script src="/report.js" defer></script></head>
+<body><main>
+<h1>Usage report</h1>
+<p>Private disposable ledger evidence. No live provider or payment activity.</p>
+<form id="range">
+<label for="start">Start date (UTC, inclusive)</label><input id="start" name="start" type="date" required value="2027-01-25">
+<label for="end">End date (UTC, exclusive)</label><input id="end" name="end" type="date" required value="2027-02-03">
+<button type="submit">View usage</button>
+</form>
+<p id="status" role="status" aria-live="polite">Select a date range.</p>
+<section id="results" aria-label="Report results" hidden>
+<h2>Realized provider usage</h2>
+<p>By settlement time. Operator risk is not charged to the user.</p>
+<div id="realized"></div>
+<h2>Current unresolved reservations created in range</h2>
+<p>By reservation creation time, not settlement time. Held and unknown amounts are reservations, not realized spend.</p>
+<div id="reservations"></div>
+<h2>Current funding snapshot</h2>
+<p id="asof"></p><p>Original allowance windows retain late settlement. The funding snapshot is not filtered by the report date range.</p>
+<div id="funding"></div>
+</section>
+</main></body></html>
