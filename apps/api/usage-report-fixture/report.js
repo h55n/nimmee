@@ -1,7 +1,13 @@
 const form=document.querySelector("#range"),status=document.querySelector("#status"),results=document.querySelector("#results");
-let generation=0, controller=null;
+const view=form.querySelector("button[type=submit]"),offlineMessage="Offline. Reconnect, then view usage again.",onlineMessage="Connection restored. View usage again.",changedMessage="Date range changed. View usage again.";
+let generation=0,controller=null,closed=false,online=navigator.onLine;
+function available(){return !closed&&online&&navigator.onLine}
+function focusRange(){form.elements.start.focus()}
+function syncView(){const focused=document.activeElement===view;view.disabled=!available();if(view.disabled&&focused)focusRange()}
+function invalidate(){generation++;controller?.abort();controller=null;clear()}
+function connectionChanged(){online=navigator.onLine;if(closed){syncView();return}invalidate();syncView();status.textContent=available()?onlineMessage:offlineMessage}
 function clear(){
-  results.hidden=true;
+  const focused=results.contains(document.activeElement);results.hidden=true;if(focused)focusRange();
   for(const id of ["realized","reservations","funding","asof"]) document.getElementById(id).replaceChildren();
 }
 const providerLabels=new Set(["Synthetic","Synthetic secondary"]);
@@ -13,21 +19,22 @@ function exact(value,keys){
   requireValue(actual.length===keys.length&&keys.every(k=>Object.hasOwn(value,k)&&Object.getOwnPropertyDescriptor(value,k)?.enumerable===true&&Object.hasOwn(Object.getOwnPropertyDescriptor(value,k),"value")));
 }
 function integer(value){
-  requireValue(typeof value==="string"&&/^(0|[1-9]\d{0,41})$/.test(value));
+  requireValue(typeof value==="string"&&/^(0|[1-9]\d{0,41})(?![\s\S])/u.test(value));
   return BigInt(value);
 }
 function day(value){
-  requireValue(typeof value==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(value));
+  requireValue(typeof value==="string"&&/^\d{4}-\d{2}-\d{2}(?![\s\S])/u.test(value));
   const instant=new Date(value+"T00:00:00Z");
   requireValue(Number.isFinite(instant.getTime())&&instant.toISOString().slice(0,10)===value);
   return instant.getTime();
 }
 function time(value){
-  requireValue(typeof value==="string"&&/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{1,6})?\+00$/.test(value));
-  const [date,clock]=value.split(" ");
-  const millis=Date.parse(date+"T"+clock.replace(/\+00$/,"Z"));
-  requireValue(Number.isFinite(millis)&&day(date)<=millis&&millis<day(date)+86400000);
-  return millis;
+  requireValue(typeof value==="string");
+  const match=/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?\+00(?![\s\S])/u.exec(value);
+  requireValue(match);
+  const [,date,clock,fraction=""]=match,base=day(date),millis=Date.parse(date+"T"+clock+"Z");
+  requireValue(Number.isFinite(millis)&&base<=millis&&millis<base+86400000&&new Date(millis).toISOString().slice(0,19)===date+"T"+clock);
+  return BigInt(millis)*1000n+BigInt(fraction.padEnd(6,"0"));
 }
 function validateTotals(rows,keys,total){
   exact(total,keys);
@@ -36,7 +43,7 @@ function validateTotals(rows,keys,total){
 function validateReport(d,start,end){
   exact(d,["start","end","asOf","realized","reservations","wallet","allowances","realizedTotal","heldTotal","unknownTotal"]);
   requireValue(d.start===start&&d.end===end&&day(end)-day(start)>=86400000&&day(end)-day(start)<=93*86400000);
-  const clock=day(d.asOf);
+  const clock=BigInt(day(d.asOf))*1000n;
   const realizedKeys=["count","included","prepaid","risk","reported"],holdKeys=["count","included","prepaid","maximum"];
   requireValue(Array.isArray(d.realized)&&d.realized.length<=100&&Array.isArray(d.reservations)&&d.reservations.length<=100);
   const realizedProviders=new Set(),reservations=new Set();
@@ -63,17 +70,17 @@ function validateReport(d,start,end){
     const a=time(row.starts),b=time(row.ends);requireValue(a<=clock&&clock<b);
     for(const key of ["included","prepaid"])requireValue(integer(row[key+"_used"])+integer(row[key+"_held"])<=integer(row[key+"_limit"]));
     if(row.kind==="week"){
-      requireValue(new Date(a).getUTCDay()===1&&a===day(row.starts.slice(0,10))&&b-a===7*86400000);
+      requireValue(new Date(Number(a/1000n)).getUTCDay()===1&&a===BigInt(day(row.starts.slice(0,10)))*1000n&&b-a===604800000000n);
       requireValue(["prepaid_limit","prepaid_used","prepaid_held"].every(k=>integer(row[k])===0n));
     }
   }
   return d;
 }
 async function readBounded(response,signal){
-  requireValue(response.ok&&response.headers.get("content-type")==="application/json; charset=utf-8"&&response.body!==null);
+  requireValue(response.status===200&&response.headers.get("content-type")==="application/json; charset=utf-8"&&response.headers.get("content-encoding")===null&&response.headers.get("transfer-encoding")===null&&response.headers.get("trailer")===null&&response.body!==null);
   const advertised=response.headers.get("content-length");
-  if(advertised!==null)requireValue(/^(0|[1-9]\d{0,5})$/.test(advertised)&&Number(advertised)<=maxReportBytes);
-  const reader=response.body.getReader(),decoder=new TextDecoder("utf-8",{fatal:true});
+  requireValue(advertised!==null&&/^(0|[1-9]\d{0,5})(?![\s\S])/u.test(advertised)&&Number(advertised)<=maxReportBytes);
+  const reader=response.body.getReader(),decoder=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
   let bytes=0,text="",complete=false;
   try{
     while(true){
@@ -85,13 +92,13 @@ async function readBounded(response,signal){
     }
     signal.throwIfAborted();
     text+=decoder.decode();
-    return JSON.parse(text);
+    requireValue(bytes===Number(advertised));const parsed=JSON.parse(text);requireValue(JSON.stringify(parsed)===text);return parsed;
   }finally{
-    if(!complete)void reader.cancel().catch(()=>{});
+    if(!complete)void reader.cancel().catch(()=>{});reader.releaseLock();
   }
 }
 function currency(value){
-  if(typeof value!=="string"||!/^(0|[1-9]\d{0,42})$/.test(value))throw Error("Unavailable");
+  if(typeof value!=="string"||!/^(0|[1-9]\d{0,42})(?![\s\S])/u.test(value))throw Error("Unavailable");
   const units=BigInt(value);
   return "$"+(units/1000000n).toString()+"."+(units%1000000n).toString().padStart(6,"0");
 }
@@ -115,6 +122,7 @@ function table(parent, caption, columns, rows){
 const amountKeys=["included","prepaid","risk","reported"];
 const holdKeys=["included","prepaid","maximum"];
 const values=(x,keys)=>keys.map(k=>currency(x[k]));
+function remaining(row,key){return currency((integer(row[key+"_limit"])-integer(row[key+"_used"])-integer(row[key+"_held"])).toString())}
 function render(d){
   const realized=document.querySelector("#realized"),reservations=document.querySelector("#reservations"),funding=document.querySelector("#funding");
   if(!d.realized.length){const p=document.createElement("p");p.textContent="No settled usage in this range.";realized.append(p)}
@@ -125,25 +133,34 @@ function render(d){
     [...d.reservations.map(r=>[r.provider,r.state,r.count,...values(r,holdKeys)]),["Total","held",d.heldTotal.count,...values(d.heldTotal,holdKeys)],["Total","unknown",d.unknownTotal.count,...values(d.unknownTotal,holdKeys)]]);
   document.querySelector("#asof").textContent="Current ledger snapshot at fixture clock "+d.asOf+" 00:00:00 UTC.";
   table(funding,"Prepaid wallet (USD)",["Funding","Balance","Held","Available"],[["Prepaid",...values(d.wallet,["balance","held","available"])]]);
-  table(funding,"Active allowance windows (USD)",["Window","Start UTC","End UTC","Included limit","Included used","Included reserved","Prepaid limit","Prepaid used","Prepaid reserved"],
-    d.allowances.map(r=>[r.kind,r.starts,r.ends,...values(r,["included_limit","included_used","included_held"]),...(r.kind==="week"?["Not applicable","Not applicable","Not applicable"]:values(r,["prepaid_limit","prepaid_used","prepaid_held"]))]));
+  table(funding,"Active allowance windows (USD)",["Window","Start UTC","End / reset UTC","Included limit","Included used","Included reserved","Included remaining","Prepaid limit","Prepaid used","Prepaid reserved","Prepaid remaining"],
+    d.allowances.map(r=>[r.kind,r.starts,r.ends,...values(r,["included_limit","included_used","included_held"]),remaining(r,"included"),...(r.kind==="week"?["Not applicable","Not applicable","Not applicable","Not applicable"]:[...values(r,["prepaid_limit","prepaid_used","prepaid_held"]),remaining(r,"prepaid")])]));
 }
 async function load(){
-  const mine=++generation;controller?.abort();const request=new AbortController();controller=request;
-  const timer=setTimeout(()=>request.abort(),12000);
-  clear();status.textContent="Loading usage report…";
+  if(closed)return;
+  if(!available()){invalidate();syncView();status.textContent=offlineMessage;return}
   const start=form.elements.start.value,end=form.elements.end.value;
+  try{requireValue(day(end)-day(start)>=86400000&&day(end)-day(start)<=93*86400000)}catch{invalidate();status.textContent="Choose a valid UTC date range of 1–93 days.";return}
+  invalidate();const mine=generation,request=new AbortController();controller=request;
+  const sameRange=()=>form.elements.start.value===start&&form.elements.end.value===end;
+  const current=()=>available()&&mine===generation&&controller===request&&sameRange();
+  const timer=setTimeout(()=>request.abort(),12000);
+  status.textContent="Loading usage report…";
   try{
-    const response=await fetch("/report?"+new URLSearchParams({start,end}),{signal:request.signal,cache:"no-store"});
+    const response=await fetch("/report?"+new URLSearchParams({start,end}),{signal:request.signal,cache:"no-store",redirect:"error",credentials:"same-origin"});
     const data=validateReport(await readBounded(response,request.signal),start,end);
-    if(mine!==generation)return;
+    request.signal.throwIfAborted();if(!current())return;
     render(data);results.hidden=false;status.textContent="Usage report loaded.";
-  }catch(e){
-    if(mine!==generation)return;
+  }catch{
+    if(!current())return;
     clear();status.textContent="Usage report unavailable. Check the range or current access and try again.";
-  }finally{clearTimeout(timer)}
+  }finally{clearTimeout(timer);if(controller===request){controller=null;if(mine===generation&&!closed){if(!available()){clear();syncView();status.textContent=offlineMessage;}else if(!sameRange()){clear();status.textContent=changedMessage;}}}}
 }
 form.addEventListener("submit",e=>{e.preventDefault();void load()});
-form.addEventListener("input",()=>{generation++;controller?.abort();clear();status.textContent="Date range changed. View usage again."});
-window.addEventListener("pagehide",()=>{generation++;controller?.abort();clear()});
-void load();
+function rangeChanged(){invalidate();status.textContent=available()?changedMessage:offlineMessage}
+form.addEventListener("input",rangeChanged);form.addEventListener("change",rangeChanged);
+window.addEventListener("pagehide",()=>{closed=true;invalidate();syncView();status.textContent="View the current report again."});
+window.addEventListener("pageshow",event=>{const restored=closed||event.persisted;closed=false;if(restored||online!==navigator.onLine)connectionChanged();else syncView()});
+window.addEventListener("offline",connectionChanged);
+window.addEventListener("online",connectionChanged);
+syncView();if(!online)status.textContent=offlineMessage;
