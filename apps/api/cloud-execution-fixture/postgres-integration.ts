@@ -200,4 +200,63 @@ test('actual private loopback service: due, leases, lost committed response, hel
   await page(host,null,1,409);await page(host,revokingCursor,1,409);await post(host,'wake',{},409);await post(host,'admit',offer,409);await post(host,'reconcile',{run},409);
   assert.deepEqual(data(A),beforeRevoke);assert.deepEqual(data(B),otherBeforeRevoke);assert.deepEqual(beforeRevoke,{...settled,occurrences:3,commands:3});assert.deepEqual(otherBeforeRevoke,{...foreignInitial,occurrences:1,commands:1});
   assert.deepEqual((await page(sibling)).rows.map((r:{run:string})=>r.run),[siblingRun]);
+  const candidate=(await post(other,'claim',{})).offer;
+  assert.equal(candidate.run,otherRun);
+  const lease={run:otherRun,generation:candidate.generation};
+  function configure(consent:boolean,cap:number,balance:number,included=5){
+    query(`BEGIN;
+      UPDATE nimmee_billing.wallet SET allow_prepaid=${consent},prepaid_balance=${balance} WHERE workspace_id='${B}';
+      UPDATE nimmee_billing.allowance SET included_limit=${included},prepaid_limit=CASE WHEN kind='month' THEN ${cap} ELSE 0 END WHERE workspace_id='${B}';
+      COMMIT;`);
+  }
+  let change:(()=>void)|undefined,arrivals=0;
+  let release!:()=>void;
+  const barrier=new Promise<void>(resolve=>{release=resolve;});
+  const paidOptions={...options(scopeB,()=>first('b')),refresh:async(command:CloudAttempt,at:number)=>{
+    const snapshot=refresh(command,at),usage=snapshot.usage;
+    if(change)change();
+    else{
+      if(++arrivals===2)release();
+      await barrier;
+    }
+    return {...snapshot,usage:{...usage,week:{...usage.week,limit:5},month:{...usage.month,limit:5},
+      wallet:{...usage.wallet,consent:true,balance:10,monthCap:7}}};
+  }};
+  const left=await start(paidOptions),right=await start(paidOptions);
+  for(const [consent,cap,balance,included] of [[false,7,10,5],[true,6,10,5],[true,7,6,5],[true,7,10,6]] as const){
+    configure(true,7,10);
+    let changed=false;
+    change=()=>{configure(consent,cap,balance,included);changed=true;};
+    await post(left,'admit',lease,409);
+    assert.ok(changed);
+    assert.deepEqual(data(B),{...otherBeforeRevoke,prepaid:balance});
+    assert.equal((await page(right)).rows[0].status,'leased');
+    assert.deepEqual(data(A),beforeRevoke);
+  }
+  change=undefined;
+  configure(true,7,10);
+  const race=async(h:Host)=>{
+    const response=await fetch(h.url+'/fixture/admit',{method:'POST',headers:{[sessionHeader]:h.session,origin:h.url,'content-type':'application/json; charset=utf-8'},body:JSON.stringify(lease),redirect:'error',signal:AbortSignal.timeout(15000)});
+    if(response.status===409){assert.deepEqual(await response.json(),{code:'conflict'});return false;}
+    assert.equal(response.status,200);
+    assert.deepEqual(await response.json(),{state:'unknown',dispatch:false});
+    return true;
+  };
+  const results=await Promise.all([race(left),race(right)]);
+  assert.equal(arrivals,2);
+  assert.ok(results.some(Boolean));
+  const reserved={...otherBeforeRevoke,accepted:1,holds:1,unknown:1,outbox:1,weekHeld:5,monthHeld:5,prepaid:10,prepaidHeld:7};
+  assert.deepEqual(data(B),reserved);
+  await Promise.all([left.close(),right.close()]);
+  hosts.delete(left);hosts.delete(right);
+  const recovered=await start(paidOptions);
+  assert.deepEqual(await post(recovered,'admit',lease),{state:'unknown',dispatch:false});
+  assert.equal(arrivals,2);
+  assert.deepEqual(data(B),reserved);
+  query(tx(B,`SELECT nimmee_billing.bind_charge('fixture-hold-b','synthetic','account0','synthetic-split-receipt',8)`,'receipt_verifier'));
+  assert.deepEqual(await post(recovered,'reconcile',{run:otherRun}),{state:'settled',replay:false});
+  assert.deepEqual(await post(other,'reconcile',{run:otherRun}),{state:'settled',replay:true});
+  assert.deepEqual(data(B),{...reserved,unknown:0,receipts:1,settlements:1,weekHeld:0,monthHeld:0,weekUsed:5,monthUsed:5,prepaid:7,prepaidHeld:0});
+  assert.equal(query(`SELECT prepaid_used,prepaid_held FROM nimmee_billing.allowance WHERE workspace_id='${B}' AND kind='month'`),'3|0');
+  assert.deepEqual(data(A),beforeRevoke);
 });
