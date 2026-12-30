@@ -22,6 +22,8 @@ export type NormalizedEvent = Readonly<{
   chatKind: 'private' | 'group' | 'supergroup'; topicId: string | null; text: string;
 }>;
 export type Result = Readonly<{kind: 'normalized'; event: NormalizedEvent}> | Readonly<{kind: 'denied' | 'invalid' | 'unsupported'}>;
+export type HistoryNormalizedEvent = NormalizedEvent & Readonly<{sentAtMs: number}>;
+type HistoryResult = Readonly<{kind: 'normalized'; event: HistoryNormalizedEvent}> | Exclude<Result, {kind: 'normalized'}>;
 const result = <K extends 'denied' | 'invalid' | 'unsupported'>(kind: K) => Object.freeze({kind});
 
 function own(raw: object, key: string): unknown {
@@ -157,7 +159,7 @@ function bodyText(raw: unknown): string {
   if (source.startsWith('\uFEFF')) return invalid();
   return source;
 }
-export function normalizeTelegramWebhook(rawScope: unknown, expectedSecret: unknown, rawHeaders: unknown, rawBody: unknown): Result {
+function normalizeWithTime(rawScope: unknown, expectedSecret: unknown, rawHeaders: unknown, rawBody: unknown): HistoryResult {
   let scope: InstallationScope;
   try {
     scope = selectedScope(rawScope);
@@ -168,7 +170,7 @@ export function normalizeTelegramWebhook(rawScope: unknown, expectedSecret: unkn
     const externalEventId = whole(update.update_id);
     const message = record(update.message, ['message_id', 'date', 'chat', 'from', 'text'], ['message_thread_id', 'is_topic_message', 'entities']);
     const messageId = whole(message.message_id);
-    whole(message.date, false, MAX_DATE);
+    const sentAtMs = Number(BigInt(whole(message.date, false, MAX_DATE)) * 1000n);
     if (Object.hasOwn(message, 'entities') && (!Array.isArray(message.entities) || message.entities.length !== 0)) return unsupported();
     const sender = record(message.from, ['id', 'is_bot', 'first_name'], ['last_name', 'username', 'language_code', 'is_premium', 'added_to_attachment_menu']);
     if (sender.is_bot !== false) return unsupported();
@@ -193,7 +195,18 @@ export function normalizeTelegramWebhook(rawScope: unknown, expectedSecret: unkn
     if (typeof text !== 'string' || text.length === 0 || text.length > 8192 || [...text].length > 4096 ||
         /[\u0000-\u0008\u000B-\u001F\u007F]/u.test(text)) return invalid();
     if (text.trimStart().startsWith('/')) return unsupported();
-    const event = Object.freeze({scope, externalEventId, chatId, senderId, messageId, chatKind, topicId, text});
+    const event = Object.freeze({scope, externalEventId, chatId, senderId, messageId, chatKind, topicId, text, sentAtMs});
     return Object.freeze({kind: 'normalized', event});
   } catch (error) { return result(error instanceof Unsupported ? 'unsupported' : 'invalid'); }
+}
+
+export function normalizeTelegramHistoryIngress(rawScope: unknown, expectedSecret: unknown, rawHeaders: unknown, rawBody: unknown): HistoryResult {
+  return normalizeWithTime(rawScope, expectedSecret, rawHeaders, rawBody);
+}
+
+export function normalizeTelegramWebhook(rawScope: unknown, expectedSecret: unknown, rawHeaders: unknown, rawBody: unknown): Result {
+  const observation = normalizeWithTime(rawScope, expectedSecret, rawHeaders, rawBody);
+  if (observation.kind !== 'normalized') return observation;
+  const {sentAtMs: _sentAtMs, ...event} = observation.event;
+  return Object.freeze({kind: 'normalized', event: Object.freeze(event)});
 }
