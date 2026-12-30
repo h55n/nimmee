@@ -47,6 +47,57 @@ try{
   async function capCleared(id,...slots){const until=Math.min(...slots.map(s=>s.deadline));await within('application pending cap cleared',page.waitForFunction(id=>document.getElementById(id)?.disabled===false,id,{timeout:left(until)}),until);assert.ok(performance.now()<until);for(const slot of slots)noFailure(slot);}
   const state=()=>page.evaluate(()=>({status:document.getElementById('status').textContent,type:document.getElementById('type').textContent,text:document.getElementById('source').textContent,hidden:document.getElementById('source').hidden}));
   async function loaded(slot){await within(slot.label+' rendered source',status('Selected source loaded.'),slot.deadline);phase(slot,'rendered');noFailure(slot);}
+    await page.evaluate(()=>{
+      const original={parse:JSON.parse,add:document.addEventListener,remove:document.removeEventListener};
+      const descriptors={parse:Object.getOwnPropertyDescriptor(JSON,'parse'),add:Object.getOwnPropertyDescriptor(document,'addEventListener'),remove:Object.getOwnPropertyDescriptor(document,'removeEventListener')};
+      if(Object.hasOwn(globalThis,'__sourceWitness'))throw new Error('Unexpected existing source witness');
+      const entries=[],parses=[];
+      document.addEventListener=function(type,listener,...options){
+        const result=Reflect.apply(original.add,this,[type,listener,...options]);
+        if(type==='focusin'&&listener?.name==='observeFocus')entries.push({listener,removed:0});
+        return result;
+      };
+      document.removeEventListener=function(type,listener,...options){
+        const result=Reflect.apply(original.remove,this,[type,listener,...options]);
+        if(type==='focusin')for(const entry of entries)if(entry.listener===listener)entry.removed++;
+        return result;
+      };
+      JSON.parse=function(...args){
+        const result=Reflect.apply(original.parse,this,args);
+        if(result?.kind==='inert-text-source'&&typeof args[0]==='string')parses.push(args[0]);
+        return result;
+      };
+      globalThis.__sourceWitness={
+        reset(){entries.length=0;parses.length=0;},
+        snapshot:()=>({removed:entries.map(entry=>entry.removed),parses:[...parses]}),
+        restore(){
+          Object.defineProperty(JSON,'parse',descriptors.parse);
+          for(const [name,descriptor] of [['addEventListener',descriptors.add],['removeEventListener',descriptors.remove]]){if(descriptor)Object.defineProperty(document,name,descriptor);else delete document[name];}
+          delete globalThis.__sourceWitness;
+        }
+      };
+    });
+  const completedRequests=new Set();
+  const onFinished=request=>{if(request.url()===endpoint)completedRequests.add(request);};
+  page.on('requestfinished',onFinished);
+  async function verifyTransport(slots){
+    const snapshot=await page.evaluate(()=>globalThis.__sourceWitness.snapshot());
+    const expected=[];
+    for(const slot of slots){
+      assert.ok(completedRequests.has(slot.request),slot.label+' missing requestfinished');
+      const response=await within(slot.label+' response',slot.request.response(),slot.deadline);
+      assert.ok(response);
+      const bytes=await within(slot.label+' browser bytes',response.body(),slot.deadline);
+      const prepared=await slot.gate.entered;
+      assert.ok(bytes.equals(Buffer.from(prepared.body)));
+      expected.push(prepared.body);
+      noFailure(slot);
+    }
+    assert.equal(snapshot.parses.length,expected.length);
+    expected.sort();
+    assert.ok(snapshot.parses.sort().every((value,i)=>value===expected[i]));
+    assert.ok(snapshot.removed.every(n=>n===1));
+  }
   try{
     const a=await hold(refresh,'A old refresh','text/plain');assert.ok(!await source.isVisible());assert.equal(await source.textContent(),'');
     await within('close first pending',close.click(),a.deadline);assert.ok(!await panel.isVisible());assert.ok(await open.evaluate(node=>node===document.activeElement));
@@ -71,35 +122,8 @@ try{
     assert.deepEqual(await state(),{status:'Loading selected source.',type:'',text:'',hidden:true});
     await deliver(probe);await loaded(probe);assert.equal(await page.locator('#type').textContent(),'Declared type: application/json');assert.ok((await source.textContent()).includes('<script>synthetic()</script>'));assert.ok(!(await source.textContent()).includes('window.syntheticSourceRan'));
     assert.equal(holds.length,6);assert.ok(holds.every(slot=>slot.terminal==='sent'));assert.equal(failedRequests.size,0);
-    await page.evaluate(()=>{
-      const original={parse:JSON.parse,add:document.addEventListener,remove:document.removeEventListener};
-      const descriptors={parse:Object.getOwnPropertyDescriptor(JSON,'parse'),add:Object.getOwnPropertyDescriptor(document,'addEventListener'),remove:Object.getOwnPropertyDescriptor(document,'removeEventListener')};
-      if(Object.hasOwn(globalThis,'__sourceWitness'))throw new Error('Unexpected existing source witness');
-      const entries=[],parses=[];
-      document.addEventListener=function(type,listener,...options){
-        const result=Reflect.apply(original.add,this,[type,listener,...options]);
-        if(type==='focusin'&&listener?.name==='observeFocus')entries.push({listener,removed:0});
-        return result;
-      };
-      document.removeEventListener=function(type,listener,...options){
-        const result=Reflect.apply(original.remove,this,[type,listener,...options]);
-        if(type==='focusin')for(const entry of entries)if(entry.listener===listener)entry.removed++;
-        return result;
-      };
-      JSON.parse=function(...args){
-        const result=Reflect.apply(original.parse,this,args);
-        if(result?.kind==='inert-text-source'&&typeof args[0]==='string')parses.push(args[0]);
-        return result;
-      };
-      globalThis.__sourceWitness={
-        snapshot:()=>({removed:entries.map(entry=>entry.removed),parses:[...parses]}),
-        restore(){
-          Object.defineProperty(JSON,'parse',descriptors.parse);
-          for(const [name,descriptor] of [['addEventListener',descriptors.add],['removeEventListener',descriptors.remove]]){if(descriptor)Object.defineProperty(document,name,descriptor);else delete document[name];}
-          delete globalThis.__sourceWitness;
-        }
-      };
-    });
+    await verifyTransport([a,b,c,latest,old,probe]);
+    await page.evaluate(()=>globalThis.__sourceWitness.reset());
     async function fullyDelivered(slot){
       const finished=page.waitForEvent('requestfinished',{predicate:r=>r===slot.request,timeout:left(slot.deadline)}).then(value=>({value}),error=>({error}));
       await deliver(slot);
@@ -112,7 +136,7 @@ try{
       assert.deepEqual(body,Buffer.from(prepared.body,'utf8'));noFailure(slot);
       return prepared.body;
     }
-    try{
+    {
       fixture.select(fixture.ids.text.id);
       const g=await hold(refresh,'G stale body consumption','text/plain');
       fixture.select(fixture.ids.json.id);
@@ -132,8 +156,18 @@ try{
       assert.ok(performance.now()<until);noFailure(g);noFailure(h);
       assert.equal(holds.length,8);assert.ok(holds.every(slot=>slot.terminal==='sent'));assert.equal(failedRequests.size,0);
       process.stdout.write('Actual G/H stale response: matched requestfinished, exact body, application parse and settled finally before next click; newer JSON unchanged.\n');
-    }finally{await page.evaluate(()=>globalThis.__sourceWitness.restore());}
-  }finally{for(const slot of holds)phase(slot,failedRequests.has(slot.request)?'failed':'end');page.off('requestfailed',onFailed);}
+    }
+  }catch(error){
+    const stats=await page.evaluate(()=>{
+      const {parses,removed}=globalThis.__sourceWitness.snapshot();
+      return {parsed:parses.length,settled:removed.filter(n=>n===1).length};
+    });
+    process.stdout.write(JSON.stringify({...stats,transport:holds.map(slot=>({label:slot.label,finished:completedRequests.has(slot.request),failed:failedRequests.has(slot.request),sent:slot.terminal==='sent'}))})+'\n');
+    throw error;
+  }finally{
+    page.off('requestfinished',onFinished);
+    await page.evaluate(()=>globalThis.__sourceWitness.restore());
+    for(const slot of holds)phase(slot,failedRequests.has(slot.request)?'failed':'end');page.off('requestfailed',onFailed);}
   fixture.setPreview(false);await refresh.click();await status('Source unavailable. Refresh to check access.');assert.ok(!await source.isVisible());assert.equal(await source.textContent(),'');fixture.setPreview(true);await refresh.click();await status('Selected source loaded.');fixture.select(fixture.ids.empty.id);await refresh.click();await status('Selected source loaded.');assert.equal(await page.locator('#empty').textContent(),'Empty source (0 UTF-8 bytes).');assert.ok(await page.locator('#empty').isVisible());assert.ok(!await source.isVisible());fixture.select(fixture.ids.reserved.id);await refresh.click();await status('Source unavailable. Refresh to check access.');assert.ok(!await source.isVisible());
   fixture.select(fixture.ids.text.id);await refresh.click();await status('Selected source loaded.');for(const width of [320,390,1440]){await page.setViewportSize({width,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));if(process.env.SCREENSHOT_DIR&&width!==320)await page.screenshot({path:join(process.env.SCREENSHOT_DIR,`source-${width}.png`),fullPage:true});}
   await page.route(endpoint,r=>r.fulfill({status:200,contentType:'application/json',body:JSON.stringify({kind:'inert-text-source',contentType:'text/plain',sourceByteLength:1,previewByteLength:1,truncated:false,text:'x',artifactId:'private-response-canary'})}));await refresh.click();await status('Source unavailable. Refresh to check access.');assert.equal(await source.textContent(),'');assert.ok(!(await page.locator('body').textContent()).includes('private-response-canary'));await page.unroute(endpoint);await refresh.click();await status('Selected source loaded.');
