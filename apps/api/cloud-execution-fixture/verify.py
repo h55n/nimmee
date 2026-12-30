@@ -75,7 +75,7 @@ def check():
                     GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA nimmee_billing,cloud_queue TO ledger_worker;
                     REVOKE INSERT,UPDATE ON nimmee_billing.charge_binding,nimmee_billing.delivery_command FROM ledger_worker;
                     REVOKE EXECUTE ON FUNCTION nimmee_billing.bind_charge(nimmee_billing.ident,nimmee_billing.ident,nimmee_billing.ident,
-                        nimmee_billing.ident,nimmee_billing.amount),nimmee_billing.enqueue_delivery(uuid,bigint,bigint,timestamptz,timestamptz,
+                        nimmee_billing.ident,nimmee_billing.amount),nimmee_billing.enqueue_delivery(uuid,bigint,bigint,timestamptz,timestamptz,timestamptz,
                         nimmee_billing.ident,nimmee_billing.ident,nimmee_billing.ident,text) FROM ledger_worker;
                     CREATE ROLE queue_producer NOLOGIN NOSUPERUSER NOBYPASSRLS;
                     GRANT USAGE ON SCHEMA nimmee_billing,cloud_queue TO queue_producer;
@@ -100,6 +100,10 @@ def check():
                     GRANT SELECT(workspace,id,owner_id,revision,grant_revision,enabled,authority_epoch) ON cloud_queue.routine TO history_reader;
                     GRANT EXECUTE ON FUNCTION cloud_queue.scope_id() TO history_reader;
                     GRANT EXECUTE ON FUNCTION nimmee_billing.run_history(uuid,bigint,uuid,integer,timestamptz) TO history_reader;""")
+                assert query("""SELECT has_function_privilege('ledger_worker',p.oid,'EXECUTE'),
+                    has_function_privilege('queue_producer',p.oid,'EXECUTE') FROM pg_proc p
+                    JOIN pg_namespace n ON p.pronamespace=n.oid
+                    WHERE n.nspname='nimmee_billing' AND p.proname='enqueue_delivery'""") == 'f|t'
                 query(f"""INSERT INTO nimmee_billing.wallet(workspace_id) VALUES ('{A}'),('{B}');
                     INSERT INTO nimmee_billing.allowance(workspace_id,kind,id,starts_at,ends_at,included_limit)
                       SELECT workspace_id,x.k,x.i,x.s::timestamptz,x.e::timestamptz,100 FROM nimmee_billing.wallet CROSS JOIN
