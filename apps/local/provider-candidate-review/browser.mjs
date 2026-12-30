@@ -61,6 +61,8 @@ try{
   assert.equal((await fetch(endpoint,{method:'POST',headers,body:'{"selection":"fictional"}'})).status,400);
   assert.equal((await fetch(endpoint,{method:'POST',headers,body:'[]'})).status,400);
   assert.equal((await fetch(host.url+'/unlisted',{headers})).status,404);
+  const extra=Object.fromEntries(Array.from({length:33},(_,i)=>['x-extra-'+i,'1']));
+  assert.equal((await fetch(endpoint,{method:'POST',headers:{...headers,...extra},body:'{}'})).status,404);
   assert.equal(host.checks(),3);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
   process.stdout.write('Actual sandboxed Chromium: explicit native candidate metadata, keyboard check/details, local filter, four widths, held refresh clearing, changed file metadata, revoked consent, no execution and exact loopback admission passed.\n');
 }finally{release?.();try{await browser?.close();}finally{await host.close();}}

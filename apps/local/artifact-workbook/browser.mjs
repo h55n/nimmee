@@ -4,10 +4,10 @@ import {startPreview} from "./preview.mjs";
 const pw=await import(process.env.PLAYWRIGHT_MODULE??"playwright"),preview=await startPreview();
 let browser;
 try{
-  browser=await pw.chromium.launch({executablePath:process.env.CHROMIUM_PATH??undefined,headless:true,args:["--disable-dev-shm-usage","--disable-gpu","--renderer-process-limit=2"]});
+  browser=await pw.chromium.launch({chromiumSandbox:true,executablePath:process.env.CHROMIUM_PATH??undefined,headless:true,args:["--disable-dev-shm-usage","--disable-gpu","--renderer-process-limit=2"]});
   const context=await browser.newContext({viewport:{width:390,height:844},reducedMotion:"reduce"}),page=await context.newPage();
   const external=[],errors=[];page.setDefaultTimeout(3500);page.on("pageerror",e=>errors.push(e.message));
-  await context.route("**/*",route=>{if(route.request().url().startsWith(preview.url))return route.continue();external.push("Non-preview request");return route.abort();});
+  await context.route("**/*",route=>{if(new URL(route.request().url()).origin===new URL(preview.url).origin)return route.continue();external.push("Non-preview request");return route.abort();});
   await page.goto(preview.url);
   const panel=page.getByRole("region",{name:"Artifact workbook",exact:true}),grid=panel.getByRole("grid",{name:"Workbook cells"});
   const first=grid.getByRole("gridcell",{name:"A1 Name Alpha",exact:true});await first.waitFor({state:"visible"});
