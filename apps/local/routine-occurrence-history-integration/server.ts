@@ -33,7 +33,7 @@ export async function startHistoryFixture(fixture:ReturnType<typeof seedHistory>
   }
   const server=createServer({headersTimeout:5000,requestTimeout:5000,keepAliveTimeout:500},(req,res)=>{
     try {
-      if(!valid(req)||req.method!=='GET'||Object.hasOwn(req.headersDistinct,'transfer-encoding')||
+      if(req.rawHeaders.length>48||!valid(req)||req.method!=='GET'||Object.hasOwn(req.headersDistinct,'transfer-encoding')||
         (Object.hasOwn(req.headersDistinct,'content-length')&&(req.headersDistinct['content-length']?.length!==1||req.headers['content-length']!=='0'))||
         (Object.hasOwn(req.headersDistinct,'origin')&&(req.headersDistinct.origin?.length!==1||req.headers.origin!=='http://'+host)))return deny(req,res);
       const file=files.get(req.url as '/'|'/panel.mjs'|'/panel.css');
@@ -65,7 +65,7 @@ export async function startHistoryFixture(fixture:ReturnType<typeof seedHistory>
       return json(res,200,{kind:'detail',occurrence:project(result.occurrence),schedule:result.schedule});
     }catch{handles.clear();if(!res.headersSent&&!res.destroyed)deny(req,res);}
   });
-  server.setTimeout(5000,s=>s.destroy());server.maxHeadersCount=24;
+  server.setTimeout(5000,s=>s.destroy());server.maxHeadersCount=0;
   await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',()=>{server.off('error',reject);resolve();});});
   const address=server.address();if(!address||typeof address==='string')throw Error('unavailable');
   host='127.0.0.1:'+address.port;

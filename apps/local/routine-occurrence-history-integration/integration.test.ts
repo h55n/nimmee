@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { request as httpRequest } from 'node:http';
 import { seedHistory } from './fixture.ts';
 import { startHistoryFixture } from './server.ts';
 
@@ -69,4 +70,39 @@ test('parent revocation after native admission fences both page and detail expos
       assert.deepEqual(f.snapshot(),before);assert.equal(f.clockReads(),0);
     }finally{await server.close();f.close();}
   }
+});
+
+test('raw header overflow cannot truncate hidden duplicates, disclose history or retire valid handles',async()=>{
+  const f=seedHistory();let samples=0;
+  const server=await startHistoryFixture(f,()=>{samples++;return 100;});
+  const host=new URL(server.url).host,base=['Host',host,'x-nimmee-fixture-session',server.session,'Connection','close'];
+  const extras=(count:number)=>Array.from({length:count},(_,n)=>['x-fixture-padding-'+n,'1']).flat();
+  const raw=(path:string,headers:string[])=>new Promise<{status:number|undefined;text:string}>((resolve,reject)=>{
+    const req=httpRequest(server.url+path,{method:'GET',headers},res=>{
+      let text='';res.setEncoding('utf8');res.on('data',chunk=>text+=chunk);
+      res.on('end',()=>resolve({status:res.statusCode,text}));
+      res.on('error',reject);
+    });
+    req.on('error',reject);req.setTimeout(5000,()=>req.destroy(Error('fixture deadline')));req.end();
+  });
+  try{
+    const before=f.snapshot(),page=await ok(await request(server,'/fixture/history')),observed=samples;
+    for(const [path,headers] of [
+      ['/fixture/history',[...base,...extras(21),'x-nimmee-fixture-session','unadmitted']],
+      ['/fixture/occurrence/'+page.rows[0].handle,[...base,...extras(22)]],
+      ['/fixture/history',[...extras(24),...base]],
+      ['/fixture/history',[...base,'x-nimmee-fixture-session',server.session]],
+    ] as const){
+      const denied=await raw(path,[...headers]);
+      assert.equal(denied.status,404);assert.deepEqual(JSON.parse(denied.text),{kind:'unavailable'});
+      assert.equal(samples,observed);
+    }
+    const detail=await ok(await request(server,'/fixture/occurrence/'+page.rows[0].handle));
+    assert.equal(detail.occurrence.kind,'queued');
+    const next=await ok(await request(server,'/fixture/history/'+page.next));
+    assert.equal(next.rows[0].kind,'skipped');
+    const atLimit=await raw('/fixture/history',[...base,...extras(21)]);
+    assert.equal(atLimit.status,200);
+    assert.deepEqual(f.snapshot(),before);assert.equal(f.clockReads(),0);
+  }finally{await server.close();f.close();}
 });
