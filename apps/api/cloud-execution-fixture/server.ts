@@ -15,7 +15,7 @@ const validTime = (v: unknown): v is number => typeof v === 'number' && Number.i
 const validRevision = (v: string) => /^[1-9][0-9]{0,18}(?![\s\S])/.test(v) && BigInt(v) <= 9223372036854775807n;
 const sessionName = 'x-nimmee-fixture-session';
 const requestHeaders = new Set(['host','origin',sessionName,'content-type','content-length','transfer-encoding','connection','accept','accept-language','accept-encoding','user-agent','sec-fetch-mode']);
-const roles = { wake: 'queue_producer', claim: 'ledger_worker', admit: 'ledger_worker', retryClaim:'ledger_worker',retryAdmit:'ledger_worker',retryReconcile:'ledger_worker', reconcile: 'ledger_worker', history: 'history_reader' } as const;
+const roles = { wake: 'queue_producer', claim: 'ledger_worker', admit: 'ledger_worker', retryClaim:'ledger_worker',retryAdmit:'ledger_worker',retryReconcile:'ledger_worker', reconcile: 'ledger_worker', history: 'history_reader',retryHistory:'history_reader' } as const;
 type Operation = keyof typeof roles;
 export type Scope = Readonly<{workspace:string;owner:string;routine:string;worker:string;epoch:string;revision:string;grantRevision:string;generation:string}>;
 export type Grant = Scope & Readonly<{expiresAtMs:number;canWake:boolean;canAdmit:boolean;canRead:boolean;canReconcile:boolean}>;
@@ -130,13 +130,13 @@ async function openFixture(input:FixtureOptions,delegation?:Delegation) {
   const query=await privatePsql(input.psql,input.socketDirectory);
   const session=randomBytes(32).toString('hex');let host='',origin='',opened=true,lose=false,lastClock=-1;
   let closing:Promise<void>|undefined;
-  const cursors=new Map<string,{anchor:string;limit:number;expires:number}>();
+  const cursors=new Map<string,{op:Operation;anchor:string;limit:number;expires:number}>();
   const authorize=(op:Operation)=>{
     if(!opened||!guard)throw deny();
     const t=now();
     if(!opened)throw deny();
     const g=grant(),expires=g?.expiresAtMs;
-    const capability=op==='wake'?'canWake':op==='history'?'canRead':op==='reconcile'||op==='retryReconcile'?'canReconcile':'canAdmit';
+    const capability=op==='wake'?'canWake':roles[op]==='history_reader'?'canRead':op==='reconcile'||op==='retryReconcile'?'canReconcile':'canAdmit';
     if(!validTime(t)||t<lastClock)throw deny();lastClock=t;
     if(!g||!fields.every(k=>g[k]===scope[k])||g[capability]!==true||expires===undefined||!validTime(expires)||t>=expires||!opened)throw deny();
     return {t,expires};
@@ -169,7 +169,7 @@ async function openFixture(input:FixtureOptions,delegation?:Delegation) {
       ...delegation,subject:scope.owner,workspace:scope.workspace,routine:scope.routine,worker:scope.worker,
       epoch:scope.epoch,grantRevision:scope.grantRevision,nowMs:t,maximum
     })});`:'';
-    const result=await query(`BEGIN ISOLATION LEVEL SERIALIZABLE${op==='history'?' READ ONLY':''}; SET LOCAL statement_timeout='4s'; ${guard} ${delegated} ${retryGuard} SET LOCAL ROLE ${roles[op]}; SET LOCAL nimmee.workspace_id=${q(scope.workspace)}; SET LOCAL nimmee.owner_id=${q(scope.owner)}; SELECT ${expression}; COMMIT;`);
+    const result=await query(`BEGIN ISOLATION LEVEL SERIALIZABLE${roles[op]==='history_reader'?' READ ONLY':''}; SET LOCAL statement_timeout='4s'; ${guard} ${delegated} ${retryGuard} SET LOCAL ROLE ${roles[op]}; SET LOCAL nimmee.workspace_id=${q(scope.workspace)}; SET LOCAL nimmee.owner_id=${q(scope.owner)}; SELECT ${expression}; COMMIT;`);
     current();return result;
   };
   async function command(current:Check,op:'admit'|'reconcile',run:string,generation?:number):Promise<CloudAttempt> {
@@ -245,17 +245,24 @@ async function openFixture(input:FixtureOptions,delegation?:Delegation) {
     }
     if(!exact(body,['cursor','limit'])||typeof body.limit!=='number'||!Number.isInteger(body.limit)||body.limit<1||body.limit>50||body.cursor!==null&&(typeof body.cursor!=='string'||!digest.test(body.cursor)))throw invalid();
     const limit=body.limit,prior=typeof body.cursor==='string'?cursors.get(body.cursor):undefined;
-    if(body.cursor!==null&&(!prior||prior.limit!==limit||prior.expires<=t))throw conflict();
-    const data=exact(await transaction(current,'history',scoped(`nimmee_billing.run_history(${q(scope.routine)}::uuid,${scope.epoch},${prior?q(prior.anchor)+'::uuid':'NULL'},${limit},${ts(t)})`)),['rows','next']);
+    if(body.cursor!==null&&(!prior||prior.op!==op||prior.limit!==limit||prior.expires<=t))throw conflict();
+    const data=exact(await transaction(current,op,scoped(op==='retryHistory'?`fixture_result.retry_history(${q(scope.routine)}::uuid,${scope.epoch},${scope.revision},${scope.grantRevision},${prior?q(prior.anchor)+'::uuid':'NULL'},${limit},${t})`:`nimmee_billing.run_history(${q(scope.routine)}::uuid,${scope.epoch},${prior?q(prior.anchor)+'::uuid':'NULL'},${limit},${ts(t)})`)),['rows','next']);
     if(!data||!Array.isArray(data.rows)||data.rows.length>limit||data.next!==null&&(typeof data.next!=='string'||!uuid.test(data.next)))throw unavailable();
-    const rows=data.rows.map(raw=>{const row=exact(raw,['run','status','due']);if(!row||typeof row.run!=='string'||!uuid.test(row.run)||typeof row.due!=='string'||typeof row.status!=='string'||!['unavailable','leased','review','queued','settled','reconciling'].includes(row.status))throw unavailable();return row;});
+    const rows=data.rows.map(raw=>{
+      if(op==='retryHistory'){
+        const row=exact(raw,['child','parent','status']);
+        if(!row||typeof row.child!=='string'||!uuid.test(row.child)||typeof row.parent!=='string'||!uuid.test(row.parent)||
+          row.parent===row.child||typeof row.status!=='string'||!['waiting','leased','reconciling','settled','unavailable'].includes(row.status))throw unavailable();
+        return row;
+      }
+      const row=exact(raw,['run','status','due']);if(!row||typeof row.run!=='string'||!uuid.test(row.run)||typeof row.due!=='string'||typeof row.status!=='string'||!['unavailable','leased','review','queued','settled','reconciling'].includes(row.status))throw unavailable();return row;});
     const fresh=current();
     if(prior&&(prior.expires<=fresh.t||cursors.get(body.cursor as string)!==prior))throw conflict();
     let next:string|null=null;
     if(typeof data.next==='string'){
-      if(rows.at(-1)?.run!==data.next)throw unavailable();
+      if(rows.length!==limit||rows.at(-1)?.[op==='retryHistory'?'child':'run']!==data.next)throw unavailable();
       next=randomBytes(32).toString('hex');while(cursors.size>=128)cursors.delete(cursors.keys().next().value!);
-      cursors.set(next,{anchor:data.next,limit,expires:Math.min(fresh.expires,fresh.t+30_000)});
+      cursors.set(next,{op,anchor:data.next,limit,expires:Math.min(fresh.expires,fresh.t+30_000)});
     }
     return send(res,200,{rows,next});
   }
