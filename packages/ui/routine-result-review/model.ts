@@ -20,7 +20,6 @@ export function parseProjection(v:unknown,expected:Scope):Snapshot|null{
  if(!record(v)||!exactKeys(v,['scope','mode','outcome','summary','outbox']))return null;
  const scope=scopeOf(v.scope);if(!scope||!sameScope(scope,expected)||typeof v.mode!=='string'||!modes.includes(v.mode as Mode)||typeof v.outcome!=='string'||!outcomes.includes(v.outcome as Outcome)||!bounded(v.summary)||!Array.isArray(v.outbox)||v.outbox.length>16)return null;
  const mode=v.mode as Mode,outcome=v.outcome as Outcome,summary=v.summary;
- // Only existing isolated outbox proof supports full and silent-success envelopes.
  const expectsEnvelope=(mode==='full'&&outcome==='succeeded')||(mode!=='change-only'&&outcome==='failed');
  if(expectsEnvelope===false&&v.outbox.length!==0)return null;
  if(expectsEnvelope&&v.outbox.length===0)return null;
