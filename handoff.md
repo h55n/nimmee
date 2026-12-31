@@ -1,6 +1,15 @@
 # Handoff for Codex and NIMMEE
 
-## Resume from 6e35023
+## Resume from 3142e69
+
+Fetch main and check [issue #4](https://github.com/h55n/nimmee/issues/4) before editing. This is a point-in-time record. Check the merge state of each later PR before using it as a dependency.
+
+- Codex owns cloud authorization, settlement, schema and shared CI. Read [decision 476](docs/decisions/476.md). Review #485 for signed child admission, then #487 for independent settlement, then #490 for competing workers and lost responses. Verify the merged tree at each step.
+- Require both cloud workflow variants. Check that a different run cannot take a child hold, a new generation retires an expired lease, a lost response creates one reservation and a verified receipt settles once. Preserve parent cadence. Child history discovery and real provider execution need separate work.
+- NIMMEE owns #481 and the isolated routine retry review. Review #483 for a visible failure and workspace, explicit acknowledgment, keyboard focus, scope changes and disconnection. Codex owns the sandboxed browser check under #488. Keep confirmations synthetic until an authorized review contract exists.
+- A-073/A-074 currently stop at an origin outbox. A destination still needs membership checks, stable message identity and a durable acknowledgment before it can report delivery.
+
+## Earlier handoff at 6e35023
 
 Read [issue #4](https://github.com/h55n/nimmee/issues/4) for newer commits and current owners. #399, #401 and #404 are integrated. The earlier checklist below records prior work.
 

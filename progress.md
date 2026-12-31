@@ -1,4 +1,13 @@
-# Progress through 6e35023
+# Progress through 3142e69
+
+## Private execution and browser integration since 6e35023
+
+- #455 and #461 verified worker reauthorization and recovery of unresolved holds across process and database restarts. #479 replayed an existing admission with a fresh signed test login and denied revoked sessions.
+- #458, #459, #460 and #469 covered offline usage, history and CSV flows. Changing the date range while a report is in flight discards the old response, including a silent input change. #467 and #472 exercised connector account selection and reconnect in sandboxed Chrome.
+- #465 and #466 recorded the routine outcome proposal and a disposable PostgreSQL proof. #473 exercised concurrent retry requests and replay across a second restart. #475 and #478 verified an exact origin outbox row and stable message identity after reconnect. No destination message was sent.
+- #482 used a linked child in a rollback-only funding rehearsal. It exercised an exact split, a one-unit shortfall, expired estimates and replay. At this checkpoint the retry remains waiting for admission. No live inference, production sign-in or paid execution is enabled.
+
+The earlier integration ledger was refreshed in #457. Catalog counts measure indexed scenarios and plugins, not launch readiness.
 
 ## Integration since 07ba4ca
 
