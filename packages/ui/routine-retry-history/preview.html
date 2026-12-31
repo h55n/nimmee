@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Routine retry history · Nimmee</title><link rel="stylesheet" href="/preview.css"></head>
+<body><main>
+ <header class="intro"><p class="eyebrow"><span class="mark" aria-hidden="true">n</span> NIMMEE / PRIVATE FIXTURE</p><p class="overline">Routine workspace · read-only</p><h1>Retry history</h1><p class="lede">Inspect an existing child run and the parent that it references. Refresh to read the selected synthetic scope. No work is started from this view.</p></header>
+ <section class="panel" aria-labelledby="panel-title">
+  <div class="panel-head"><div><h2 id="panel-title" tabindex="-1">Recorded retry children</h2><p class="quiet">Order is descending child ID, not time.</p></div><span class="badge">Read only</span></div>
+  <div id="context"></div>
+  <div class="actions"><button type="button" id="refresh" class="primary">Refresh history</button></div>
+  <p role="status" aria-live="polite" aria-atomic="true" id="status"></p><div id="history"></div>
+  <button type="button" id="more" hidden>Load more</button>
+ </section>
+ <details class="controls"><summary>Fixture controls</summary><p>Only local sample read responses. No network transport or retry operation.</p><div class="actions">
+  <button type="button" id="actor">Switch actor</button><button type="button" id="workspace">Switch workspace</button><button type="button" id="task">Switch routine</button><button type="button" id="revision">Advance revision</button><button type="button" id="disconnect">Disconnect</button><button type="button" id="reconnect">Reconnect</button><button type="button" id="hold">Hold next read</button><button type="button" id="release">Release held reads</button><button type="button" id="malformed">Corrupt next read</button><button type="button" id="deny">Fail next read</button>
+ </div><p id="count">0 local read requests</p></details>
+ <footer>Disposable synthetic preview · No application integration, settlement confirmation, retry authorization or execution.</footer>
+</main><script type="module" src="/preview.ts"></script></body></html>
