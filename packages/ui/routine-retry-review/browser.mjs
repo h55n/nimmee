@@ -37,6 +37,10 @@ try{
  assert.equal(await count(),'1 synthetic confirmations');assert.ok(await cancel.isDisabled());
  await btn('Disconnect').click();await btn('Reconnect').click();await btn('Switch workspace').click();await btn('Release response').click();
  assert.ok(await page.getByText('Failed run eligible for review. Read warning before confirming.').isVisible());assert.ok(await confirm.isDisabled());assert.equal(await count(),'1 synthetic confirmations');
+ await page.reload();await btn('Select eligible failure').click();await check.check();await confirm.focus();
+ await btn('Switch run').dispatchEvent('click');
+ assert.ok(await focused(title));assert.ok(await confirm.isDisabled());assert.ok(!(await check.isChecked()));
+ assert.equal(await count(),'0 synthetic confirmations');
  assert.deepEqual(errors,[]);assert.deepEqual(foreign,[]);
  console.log('Sandboxed Chromium: synthetic failure and workspace/run context, keyboard focus and scope resets, 200% layout, held reply retired');
 }finally{await browser?.close();await preview.close();}
