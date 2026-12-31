@@ -22,6 +22,7 @@ get('switch').addEventListener('click',()=>flip('workspace','sample-workspace-a'
 get('task').addEventListener('click',()=>flip('task','sample-task-1','sample-task-2'));
 get('run').addEventListener('click',()=>{scope={...scope,run:'sample-run-'+(++serial)};view.select(scope);});
 get('origin').addEventListener('click',()=>flip('originConversation','origin-chat-1','origin-chat-2'));
+get('collision').addEventListener('click',()=>{scope={...scope,originConversation:'sibling-conversation'};view.select(scope);});
 get('disconnect').addEventListener('click',()=>view.connection(false));
 get('reconnect').addEventListener('click',()=>view.connection(true));
 get('hold').addEventListener('click',()=>{hold=true;});

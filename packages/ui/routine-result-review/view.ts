@@ -21,13 +21,21 @@ export function mountRoutineResultReview(root:HTMLElement,initial:Scope,read:Rea
  const origin=element('div');origin.className='origin';origin.setAttribute('aria-label','Read-only origin envelope');
  chat.append(chatTitle,chatHint,currentChat,switcher,transcript,inputLabel,input,send,origin);
  root.replaceChildren(context,routine,chat);
- let shownOrigin=true,notes:string[]=[];
+ type ConversationDraft={turns:string[];draft:string};
+ const emptyConversation=():ConversationDraft=>({turns:[],draft:''});
+ let shownOrigin=true,originConversation=emptyConversation(),siblingConversation=emptyConversation();
+ const activeConversation=()=>shownOrigin?originConversation:siblingConversation;
+ function siblingId(scope:Scope):string{
+   const excluded=new Set([scope.originConversation,scope.routineConversation]);
+   for(const candidate of ['sibling-conversation','sibling-conversation-2','sibling-conversation-3'])if(!excluded.has(candidate))return candidate;
+   throw Error('Synthetic sibling unavailable');
+ }
  function renderChat(state:ReviewState){
-   currentChat.textContent='Selected conversation: '+(shownOrigin?state.scope.originConversation:'sibling-conversation');
+   currentChat.textContent='Selected conversation: '+(shownOrigin?state.scope.originConversation:siblingId(state.scope));
    switcher.textContent=shownOrigin?'View sibling conversation':'View originating conversation';
    transcript.replaceChildren();
    const sample=element('p',shownOrigin?'Sample conversation is available.':'This sibling conversation has its own example turns.');sample.className='bubble';transcript.append(sample);
-   for(const note of notes){const p=element('p',note);p.className='bubble user';transcript.append(p);}
+   for(const note of activeConversation().turns){const p=element('p',note);p.className='bubble user';transcript.append(p);}
    origin.replaceChildren();
    if(!shownOrigin||!state.snapshot?.outbox){origin.hidden=true;return;}
    origin.hidden=false;
@@ -58,11 +66,12 @@ export function mountRoutineResultReview(root:HTMLElement,initial:Scope,read:Rea
  }
  const controller=createReview(initial,read,draw);
  control.addEventListener('click',()=>void controller.refresh());
- switcher.addEventListener('click',()=>{shownOrigin=!shownOrigin;notes=[];input.value='';renderChat(controller.current());});
- send.addEventListener('click',()=>{const value=input.value.trim();if(!value)return;notes=[...notes.slice(-4),value];input.value='';renderChat(controller.current());input.focus();});
+ input.addEventListener('input',()=>{activeConversation().draft=input.value.slice(0,160);});
+ switcher.addEventListener('click',()=>{activeConversation().draft=input.value.slice(0,160);shownOrigin=!shownOrigin;input.value=activeConversation().draft;renderChat(controller.current());});
+ send.addEventListener('click',()=>{const conversation=activeConversation(),value=input.value.slice(0,160).trim();if(!value)return;conversation.turns=[...conversation.turns.slice(-4),value];conversation.draft='';input.value='';renderChat(controller.current());input.focus();});
  draw(controller.current());
  return {
-   select:(scope:Scope)=>{shownOrigin=true;notes=[];input.value='';controller.select(scope);},
+   select:(scope:Scope)=>{shownOrigin=true;originConversation=emptyConversation();siblingConversation=emptyConversation();input.value='';controller.select(scope);},
    connection:(online:boolean)=>controller.connect(online),
    refresh:()=>controller.refresh(),
  };
