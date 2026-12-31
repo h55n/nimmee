@@ -148,6 +148,21 @@ def check(restart=False):
                 p = subprocess.run(cli + ['-c', sql], env=env, capture_output=True, text=True, timeout=12)
                 assert p.returncode == 0
                 return p.stdout.strip()
+
+            def restart_and_check_durable_rows():
+                nonlocal server
+                before = durable_rows(query)
+                server.send_signal(signal.SIGTERM)
+                if server.wait(timeout=12) != 0:
+                    raise RuntimeError('Disposable PostgreSQL did not shut down cleanly.')
+                server = subprocess.Popen(cmd, env=env, stderr=log, stdout=log)
+                wait_for_server(server, query)
+                after = durable_rows(query)
+                assert before.keys() == after.keys(), 'Durable PostgreSQL table inventory changed across restart.'
+                for table in before:
+                    assert before[table] == after[table], f'Durable rows changed across restart in {table}.'
+                print('Durable authority, queue, and billing rows matched across PostgreSQL restart', flush=True)
+
             try:
                 wait_for_server(server, query)
                 print('PostgreSQL', query('SHOW server_version'), 'private AF_UNIX socket; TCP disabled', flush=True)
@@ -220,18 +235,11 @@ def check(restart=False):
                 subprocess.run(test_cmd + [str(HERE / 'postgres-integration.ts')], cwd=root, env=test_env,
                                check=True, timeout=160)
                 if restart:
-                    before = durable_rows(query)
-                    server.send_signal(signal.SIGTERM)
-                    if server.wait(timeout=12) != 0:
-                        raise RuntimeError('Disposable PostgreSQL did not shut down cleanly.')
-                    server = subprocess.Popen(cmd, env=env, stderr=log, stdout=log)
-                    wait_for_server(server, query)
-                    after = durable_rows(query)
-                    assert before.keys() == after.keys(), 'Durable PostgreSQL table inventory changed across restart.'
-                    for table in before:
-                        assert before[table] == after[table], f'Durable rows changed across restart in {table}.'
-                    print('Durable authority, queue, and billing rows matched across PostgreSQL restart', flush=True)
+                    restart_and_check_durable_rows()
                     subprocess.run(test_cmd + [str(HERE / 'restart-integration.ts')], cwd=root, env=test_env,
+                                   check=True, timeout=160)
+                    restart_and_check_durable_rows()
+                    subprocess.run(test_cmd + [str(HERE / 'retry-restart.ts')], cwd=root, env=test_env,
                                    check=True, timeout=160)
                 else:
                     check_delegation_locks(cli, env, query)
