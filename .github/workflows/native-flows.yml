@@ -93,6 +93,13 @@ jobs:
           export CHROMIUM_PATH="$(command -v google-chrome)"
           node --test packages/ui/routine-retry-history/model.test.ts
           node tools/journal-browser/retry-history.mjs
+      - name: Check SQLite question receipts and routine conversation switching
+        run: |
+          set -euo pipefail
+          export PLAYWRIGHT_MODULE="file://$PWD/tools/journal-browser/node_modules/playwright-core/index.mjs"
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          node --test apps/local/routine-question-workflow/host.test.ts packages/ui/routine-result-review/model.test.ts
+          node packages/ui/routine-result-review/browser.mjs
   pinned-driver:
     if: github.event.repository.visibility == 'public' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-22.04
