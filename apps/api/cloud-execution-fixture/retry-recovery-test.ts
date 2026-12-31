@@ -42,11 +42,15 @@ test('retry recovery requires a scoped grant and independently verified charge',
     t.after(()=>host.close());
     return host;
   }
-  async function reconcile(host:Host,status:number){
+  async function reconcile(host:Host,status:number|'race'){
     const response=await fetch(host.url+'/fixture/retryReconcile',{method:'POST',headers:{
       'x-nimmee-fixture-session':host.session,origin:host.url,'content-type':'application/json; charset=utf-8'
     },body:JSON.stringify({child}),redirect:'error',signal:AbortSignal.timeout(15000)});
-    assert.equal(response.status,status);
+    if(status==='race'&&response.status===409){
+      assert.deepEqual(await response.json(),{code:'conflict'});
+      return {state:'conflict'};
+    }
+    assert.equal(response.status,status==='race'?200:status);
     return response.json();
   }
   assert.deepEqual(data(B),cold?settled:pending);
@@ -67,7 +71,13 @@ test('retry recovery requires a scoped grant and independently verified charge',
     assert.deepEqual(data(B),{...pending,receipts:2});
     assert.deepEqual(await reconcile(denied,403),{code:'unavailable'});
     assert.deepEqual(data(B),{...pending,receipts:2});
-    assert.deepEqual(await reconcile(recovery,200),{state:'settled',replay:false});
+    const peer=await open(scopeB,2,true);
+    const results=await Promise.all([reconcile(recovery,'race'),reconcile(peer,'race')]);
+    assert.equal(results.filter(row=>row.state==='settled'&&row.replay===false).length,1);
+    for(const row of results){
+      if(row.state==='conflict')assert.deepEqual(await reconcile(peer,200),{state:'settled',replay:true});
+      else assert.deepEqual(row,{state:'settled',replay:Boolean(row.replay)});
+    }
   }
   assert.deepEqual(await reconcile(recovery,200),{state:'settled',replay:true});
   assert.deepEqual(data(B),settled);

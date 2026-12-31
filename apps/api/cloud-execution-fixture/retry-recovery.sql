@@ -18,7 +18,7 @@ BEGIN
       AND c.command->>'workspace'=w::text AND c.command->>'run'=child_arg::text AND c.command->>'hold'=h.id
       AND h.run_id=child_arg::text AND h.step_id=c.command->>'step' AND h.attempt=1
       AND h.provider_id='synthetic' AND h.state IN ('unknown','settled')
-    FOR SHARE OF l,c,o,r,s,h;
+    FOR SHARE OF l,c,o,r,s;
   IF NOT FOUND THEN RAISE EXCEPTION 'fixture_authority_denied'; END IF;
 END;
 $$;
