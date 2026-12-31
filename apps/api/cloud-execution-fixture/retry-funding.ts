@@ -6,6 +6,10 @@ import {B,data,query} from './private-ledger.ts';
 export function verifyRetryFunding(child:string){
   assert.match(child,/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
   const before=data(B);
+  const allowances=()=>query(`SELECT row_to_json(a) FROM nimmee_billing.allowance a
+    WHERE workspace_id='${B}' ORDER BY kind,id`);
+  const original=allowances();
+  assert.ok(original);
   const at=now+180000;
   const hold='retry-'+child;
   const command={workspace:B,run:child,step:'plan',attempt:1,hold,request:child,intentDigest:'a'.repeat(64)};
@@ -37,10 +41,13 @@ export function verifyRetryFunding(child:string){
     SELECT included_held,prepaid_held FROM nimmee_billing.allowance WHERE workspace_id='${B}' AND id='m2';
     ROLLBACK;`;
   query(exercise(12),'insufficient_funds');
+  assert.equal(allowances(),original);
+  assert.deepEqual(data(B),before);
   const rows=query(exercise(13)).split(/\r?\n/);
   const receipt={id:hold,state:'held',included:'8',prepaid:'4'};
   assert.deepEqual(JSON.parse(rows[0]),{...receipt,replay:false});
   assert.deepEqual(JSON.parse(rows[1]),{...receipt,replay:true});
   assert.deepEqual(rows.slice(2),['1','8|4']);
+  assert.equal(allowances(),original);
   assert.deepEqual(data(B),before);
 }
