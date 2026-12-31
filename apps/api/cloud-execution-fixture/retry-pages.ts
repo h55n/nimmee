@@ -9,9 +9,14 @@ test('private retry pagination binds cursors and resumes beyond the startup boun
   assert.equal(process.env.NIMMEE_PENDING_RESTART,'1');
   assert.equal(query('SHOW listen_addresses'),'');
   assert.equal(query('SHOW unix_socket_permissions'),'0700');
-  assert.equal(query(`SELECT has_table_privilege('history_reader','fixture_result.retry','SELECT'),
-    has_table_privilege('history_reader','fixture_result.retry_claim','SELECT'),
+  assert.equal(query(`SELECT has_any_column_privilege('history_reader','fixture_result.retry','SELECT'),
+    has_any_column_privilege('history_reader','fixture_result.retry_claim','SELECT'),
     has_function_privilege('ledger_worker','fixture_result.retry_history(uuid,bigint,bigint,bigint,uuid,integer,bigint)','EXECUTE')`),'f|f|f');
+  const read=`SET LOCAL ROLE history_reader;
+    SET LOCAL nimmee.workspace_id='${B}'; SET LOCAL nimmee.owner_id='${scopeB.owner}';
+    SELECT fixture_result.retry_history('${scopeB.routine}',1,1,1,NULL,20,${now+500000});`;
+  query(`BEGIN ISOLATION LEVEL SERIALIZABLE; ${read} ROLLBACK;`,'history_unavailable');
+  query(`BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY; ${read.replace(scopeB.owner,scopeB.worker)} ROLLBACK;`,'history_unavailable');
   query(`BEGIN;
     INSERT INTO cloud_queue.occurrence
       SELECT workspace,routine_id,due-i*interval '1 day',NULL,gen_random_uuid(),owner_id,revision,
@@ -57,7 +62,21 @@ test('private retry pagination binds cursors and resumes beyond the startup boun
   assert.equal(rows.length,102);
   assert.deepEqual(rows.map(row=>row.child),query(`SELECT child FROM fixture_result.retry WHERE workspace='${B}' ORDER BY child DESC`).split('\n'));
   assert.equal(rows.filter(row=>row.status==='waiting').length,101);
+  const waiting=rows.find(row=>row.status==='waiting');
+  assert.ok(waiting);
+  assert.match(waiting.child,/^[a-f0-9-]{36}$/);
+  query(`INSERT INTO fixture_result.retry_claim
+    SELECT workspace,child,'${scopeB.worker}',5,${clock+30000},
+      jsonb_build_object('workspace',workspace,'run',child,'request',child,'hold','retry-'||child::text,
+        'attempt',1,'step','plan'),false,1 FROM fixture_result.retry
+    WHERE workspace='${B}' AND child='${waiting.child}'`);
+  const status=async()=>{
+    const pageOne=await page(null);
+    return pageOne.rows.find((row:{child:string})=>row.child===waiting.child)?.status;
+  };
+  assert.equal(await status(),'leased');
   clock+=30000;
+  assert.equal(await status(),'unavailable');
   await page(first.next,50,409);
   const worker=await startRetryRecoveryWorker(options);
   t.after(()=>worker.close());
