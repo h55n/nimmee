@@ -1,3 +1,4 @@
+import {bindOrigin,recordFailure} from './outcome-proof.ts';
 import {signedAttempt} from './issuer-peer.ts';
 import {recoverPending} from './recover.ts';
 import assert from 'node:assert/strict';
@@ -284,6 +285,7 @@ test('actual private loopback service: due, leases, lost committed response, hel
   await page(workerHost,null,1,403);
   await post(workerHost,'reconcile',{run},403);
   const otherRun=(await post(workerHost,'wake',{})).run,siblingRun=(await post(sibling,'wake',{})).run;assert.ok(isRun(otherRun)&&isRun(siblingRun));
+  bindOrigin(otherRun);
   await page(other,cursor,1,409);await page(sibling,cursor,1,409);assert.equal((await page(other)).rows[0].run,otherRun);assert.equal((await page(sibling)).rows[0].run,siblingRun);
   await post(host,'claim',{},409);assert.equal(query(`SELECT generation FROM cloud_queue.occurrence WHERE run_id='${siblingRun}'`),'0');
   const siblingOffer=await post(sibling,'claim',{});assert.equal(siblingOffer.offer.run,siblingRun);assert.equal(query(`SELECT generation FROM cloud_queue.occurrence WHERE run_id='${second}'`),'0');
@@ -431,6 +433,7 @@ test('actual private loopback service: due, leases, lost committed response, hel
   assert.deepEqual(data(A),beforeRevoke);
   await Promise.all([restartedWorker.close(),right.close()]);
   hosts.delete(restartedWorker);hosts.delete(right);
+  recordFailure();
   if(process.env.NIMMEE_PENDING_RESTART==='1')return;
   const recovered=await start(paidOptions);
   assert.deepEqual(await post(recovered,'admit',lease),{state:'unknown',dispatch:false});
