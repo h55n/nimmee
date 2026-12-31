@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import {now as base} from '../billing/scheduler-fixture.ts';
 import {A,B,scopeB,scopeC,socketDirectory,psql,query,tx,data} from './private-ledger.ts';
 import {startCloudExecutionFixture,type Scope} from './server.ts';
+import {startRetryRecoveryWorker} from './retry-worker.ts';
 
 test('retry recovery requires a scoped grant and independently verified charge',async t=>{
   assert.equal(process.env.NIMMEE_PENDING_RESTART,'1');
@@ -35,10 +36,10 @@ test('retry recovery requires a scoped grant and independently verified charge',
   let unexpectedWork=0;
   const blocked=():never=>{unexpectedWork++;throw Error('Retry reconciliation must not schedule or refresh');};
   type Host=Awaited<ReturnType<typeof startCloudExecutionFixture>>;
-  async function open(scope:Scope,deviceRevision:number,canReconcile:boolean){
+  async function open(scope:Scope,deviceRevision:number,canReconcile:boolean,canRead=false){
     const host=await startCloudExecutionFixture({psql,socketDirectory,scope,now:()=>clock,schedule:blocked,refresh:blocked,
       enrollment:{device:1,memberRevision:1,deviceRevision},
-      grant:()=>({...scope,expiresAtMs:clock+60000,canWake:false,canAdmit:false,canRead:false,canReconcile})});
+      grant:()=>({...scope,expiresAtMs:clock+60000,canWake:false,canAdmit:false,canRead,canReconcile})});
     t.after(()=>host.close());
     return host;
   }
@@ -57,6 +58,27 @@ test('retry recovery requires a scoped grant and independently verified charge',
   const recovery=await open(scopeB,2,true);
   const excluded=await open(scopeC,1,true);
   const denied=await open(scopeB,2,false);
+  const reader=await open(scopeB,2,false,true);
+  const foreign=await open(scopeC,1,false,true);
+  async function history(host:Host,status=200){
+    const response=await fetch(host.url+'/fixture/retryHistory',{method:'POST',headers:{
+      'x-nimmee-fixture-session':host.session,origin:host.url,'content-type':'application/json; charset=utf-8'
+    },body:JSON.stringify({cursor:null,limit:20}),redirect:'error',signal:AbortSignal.timeout(15000)});
+    assert.equal(response.status,status);
+    return response.json();
+  }
+  const empty={settled:0,replayed:0,pending:0,more:false};
+  async function startup(){
+    const worker=await startRetryRecoveryWorker({psql,socketDirectory,scope:scopeB,now:()=>clock,
+      enrollment:{device:1,memberRevision:1,deviceRevision:2},schedule:blocked,refresh:blocked,
+      grant:()=>({...scopeB,expiresAtMs:clock+60000,canWake:false,canAdmit:false,canRead:true,canReconcile:true})});
+    t.after(()=>worker.close());
+    return worker;
+  }
+  assert.deepEqual(await history(recovery,403),{code:'unavailable'});
+  assert.deepEqual(await history(foreign),{rows:[],next:null});
+  assert.deepEqual(await history(reader),{rows:[{child,parent,status:cold?'settled':'reconciling'}],next:null});
+  assert.deepEqual((await startup()).initial,{...empty,pending:cold?0:1});
   assert.deepEqual(await reconcile(excluded,403),{code:'unavailable'});
   assert.deepEqual(await reconcile(denied,403),{code:'unavailable'});
   if(!cold){
@@ -71,6 +93,11 @@ test('retry recovery requires a scoped grant and independently verified charge',
     assert.deepEqual(data(B),{...pending,receipts:2});
     assert.deepEqual(await reconcile(denied,403),{code:'unavailable'});
     assert.deepEqual(data(B),{...pending,receipts:2});
+    if(process.env.NIMMEE_AUTOMATIC_RECOVERY==='1'){
+      const worker=await startup();
+      assert.deepEqual(worker.initial,{...empty,settled:1});
+      assert.deepEqual(await worker.sweep(),empty);
+    }else{
     const peer=await open(scopeB,2,true);
     const results=await Promise.all([reconcile(recovery,'race'),reconcile(peer,'race')]);
     assert.equal(results.filter(row=>row.state==='settled'&&row.replay===false).length,1);
@@ -78,7 +105,9 @@ test('retry recovery requires a scoped grant and independently verified charge',
       if(row.state==='conflict')assert.deepEqual(await reconcile(peer,200),{state:'settled',replay:true});
       else assert.deepEqual(row,{state:'settled',replay:Boolean(row.replay)});
     }
+    }
   }
+  assert.deepEqual(await history(reader),{rows:[{child,parent,status:'settled'}],next:null});
   assert.deepEqual(await reconcile(recovery,200),{state:'settled',replay:true});
   assert.deepEqual(data(B),settled);
   assert.equal(query(`SELECT reported,included,prepaid,operator_risk FROM nimmee_billing.settlement

@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type ServerResponse } from 'node:http';
 import { test, type TestContext } from 'node:test';
-import { recoverPending } from './recover.ts';
+import { recoverPending, recoverRetries } from './recover.ts';
 
 const row = (status = 'reconciling', day = 20) => ({
   run: randomUUID(), status, due: `2027-02-${String(day).padStart(2, "0")}T00:00:00.000000Z`
@@ -93,3 +93,64 @@ for (const failure of ['denied', 'malformed', 'lost']) {
     assert.deepEqual(requests, [history, reconcile(first.run)]);
   });
 }
+
+const retryRow=(id:number,status='reconciling')=>({
+  child:'aaaaaaaa-0000-4000-8000-'+String(id).padStart(12,'0'),
+  parent:'bbbbbbbb-0000-4000-8000-'+String(id).padStart(12,'0'),
+  status
+});
+const retryHistory=(cursor:string|null=null)=>'POST /fixture/retryHistory '+JSON.stringify({cursor,limit:20});
+const retryReconcile=(child:string)=>'POST /fixture/retryReconcile '+JSON.stringify({child});
+
+test('recovers only reconciling retries and returns the next cursor',async t=>{
+  const [first,second,third]=[retryRow(30),retryRow(27),retryRow(25)];
+  const rows=[first,retryRow(29,'waiting'),retryRow(28,'unavailable'),second,retryRow(26,'settled'),third,
+    ...Array.from({length:14},(_,i)=>retryRow(24-i,'leased'))];
+  const cursor='1'.repeat(64),next='2'.repeat(64);
+  const {host,requests}=await peer(t,(res,index)=>{
+    if(index===0)res.end(JSON.stringify({rows,next}));
+    else if(index===2){
+      res.statusCode=409;
+      res.end(JSON.stringify({code:'conflict'}));
+    }else if(index===4)res.end(JSON.stringify({rows:[],next:null}));
+    else res.end(JSON.stringify({state:'settled',replay:index===3}));
+  });
+  assert.deepEqual(await recoverRetries(host,cursor),{settled:1,replayed:1,pending:1,more:true,cursor:next});
+  assert.deepEqual(requests,[retryHistory(cursor),retryReconcile(first.child),retryReconcile(second.child),retryReconcile(third.child)]);
+  assert.deepEqual(await recoverRetries(host,next),{settled:0,replayed:0,pending:0,more:false,cursor:null});
+  assert.equal(requests.at(-1),retryHistory(next));
+});
+
+test('validates the full retry page before reconciling any row',async t=>{
+  const first=retryRow(20),second=retryRow(19);
+  const invalidPages=[
+    {rows:[first,first],next:null},
+    {rows:[second,first],next:null},
+    {rows:[first,{...second,parent:second.child}],next:null},
+    {rows:[first,{...second,parent:'bad'}],next:null},
+    {rows:[first,{...second,child:second.child.toUpperCase()}],next:null},
+    {rows:[first,{...second,reason:'unexpected'}],next:null},
+    {rows:[first,{...second,status:'unknown'}],next:null},
+    {rows:[first],next:'0'.repeat(64)},
+    {rows:[first],next:'Z'.repeat(64)},
+    {rows:[first],next:null,total:1},
+    {rows:Array.from({length:21},(_,i)=>retryRow(21-i)),next:null}
+  ];
+  for(const invalid of invalidPages){
+    const {host,requests}=await peer(t,res=>res.end(JSON.stringify(invalid)));
+    await assert.rejects(recoverRetries(host,'f'.repeat(64)+'\n'));
+    assert.deepEqual(requests,[]);
+    await assert.rejects(recoverRetries(host));
+    assert.deepEqual(requests,[retryHistory()]);
+  }
+});
+
+test('stops retry recovery when a reconciliation result is lost',async t=>{
+  const first=retryRow(2);
+  const {host,requests}=await peer(t,(res,index)=>{
+    if(index===0)res.end(JSON.stringify({rows:[first,retryRow(1)],next:null}));
+    else res.destroy();
+  });
+  await assert.rejects(recoverRetries(host));
+  assert.deepEqual(requests,[retryHistory(),retryReconcile(first.child)]);
+});
