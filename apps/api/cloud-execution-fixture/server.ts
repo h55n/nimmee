@@ -15,7 +15,7 @@ const validTime = (v: unknown): v is number => typeof v === 'number' && Number.i
 const validRevision = (v: string) => /^[1-9][0-9]{0,18}(?![\s\S])/.test(v) && BigInt(v) <= 9223372036854775807n;
 const sessionName = 'x-nimmee-fixture-session';
 const requestHeaders = new Set(['host','origin',sessionName,'content-type','content-length','transfer-encoding','connection','accept','accept-language','accept-encoding','user-agent','sec-fetch-mode']);
-const roles = { wake: 'queue_producer', claim: 'ledger_worker', admit: 'ledger_worker', reconcile: 'ledger_worker', history: 'history_reader' } as const;
+const roles = { wake: 'queue_producer', claim: 'ledger_worker', admit: 'ledger_worker', retryClaim:'ledger_worker',retryAdmit:'ledger_worker', reconcile: 'ledger_worker', history: 'history_reader' } as const;
 type Operation = keyof typeof roles;
 export type Scope = Readonly<{workspace:string;owner:string;routine:string;worker:string;epoch:string;revision:string;grantRevision:string;generation:string}>;
 export type Grant = Scope & Readonly<{expiresAtMs:number;canWake:boolean;canAdmit:boolean;canRead:boolean;canReconcile:boolean}>;
@@ -156,13 +156,16 @@ async function openFixture(input:FixtureOptions,delegation?:Delegation) {
     };
   }
   type Check=ReturnType<typeof requestAuthority>;
-  const transaction=async(current:Check,op:Operation,expression:string,maximum=0)=>{
+  const transaction=async(current:Check,op:Operation,expression:string,maximum=0,retry?:{child:string;generation?:number;command?:CloudAttempt})=>{
     const {t}=current();
+    if((op==='retryClaim'||op==='retryAdmit')&&(!retry||!delegation))throw deny();
+    const retryGuard=retry&&delegation?`SELECT fixture_result.guard_retry(${q(scope.workspace)},${q(scope.owner)},${q(scope.routine)},
+      ${q(scope.worker)},${delegation.device},${q(retry.child)},${retry.generation??'NULL'},${t},${retry.command?js(retry.command):'NULL'});`:'';
     const delegated=delegation?`SELECT fixture_access.require_delegation(${js({
       ...delegation,subject:scope.owner,workspace:scope.workspace,routine:scope.routine,worker:scope.worker,
       epoch:scope.epoch,grantRevision:scope.grantRevision,nowMs:t,maximum
     })});`:'';
-    const result=await query(`BEGIN ISOLATION LEVEL SERIALIZABLE${op==='history'?' READ ONLY':''}; SET LOCAL statement_timeout='4s'; ${guard} ${delegated} SET LOCAL ROLE ${roles[op]}; SET LOCAL nimmee.workspace_id=${q(scope.workspace)}; SET LOCAL nimmee.owner_id=${q(scope.owner)}; SELECT ${expression}; COMMIT;`);
+    const result=await query(`BEGIN ISOLATION LEVEL SERIALIZABLE${op==='history'?' READ ONLY':''}; SET LOCAL statement_timeout='4s'; ${guard} ${delegated} ${retryGuard} SET LOCAL ROLE ${roles[op]}; SET LOCAL nimmee.workspace_id=${q(scope.workspace)}; SET LOCAL nimmee.owner_id=${q(scope.owner)}; SELECT ${expression}; COMMIT;`);
     current();return result;
   };
   async function command(current:Check,op:'admit'|'reconcile',run:string,generation?:number):Promise<CloudAttempt> {
@@ -187,10 +190,20 @@ async function openFixture(input:FixtureOptions,delegation?:Delegation) {
       if(!row||typeof row.run!=='string'||!uuid.test(row.run)||typeof row.generation!=='number'||!Number.isInteger(row.generation)||row.generation<1||row.generation>5||row.routine!==scope.routine||row.authorityEpoch!==scope.epoch||row.revision!==scope.revision||row.grantRevision!==scope.grantRevision||typeof row.due!=='string'||typeof row.expires!=='string')throw unavailable();
       return send(res,200,{offer:row});
     }
-    if(op==='admit'){
-      if(!exact(body,['run','generation'])||typeof body.run!=='string'||!uuid.test(body.run)||typeof body.generation!=='number'||!Number.isInteger(body.generation)||body.generation<1||body.generation>5)throw invalid();
-      const run=body.run,generation=body.generation,c=await command(current,op,run,generation);
-      const prior=await transaction(current,op,scoped(`nimmee_billing.scheduled_status(${js(c)})`));
+    const receipt="current_setting('nimmee.retry')::jsonb";
+    if(op==='retryClaim'){
+      if(!exact(body,['child'])||typeof body.child!=='string'||!uuid.test(body.child))throw invalid();
+      const generation=await transaction(current,op,scoped(`${receipt}->'generation'`),0,{child:body.child});
+      if(typeof generation!=='number'||!Number.isInteger(generation)||generation<1||generation>5)throw unavailable();
+      return send(res,200,{generation});
+    }
+    if(op==='admit'||op==='retryAdmit'){
+      const key=op==='admit'?'run':'child',run=body[key];
+      if(!exact(body,[key,'generation'])||typeof run!=='string'||!uuid.test(run)||typeof body.generation!=='number'||!Number.isInteger(body.generation)||body.generation<1||body.generation>5)throw invalid();
+      const generation=body.generation,retry=op==='retryAdmit'?{child:run,generation}:undefined;
+      const c=retry?await transaction(current,op,scoped(`${receipt}->'command'`),0,retry) as CloudAttempt:await command(current,'admit',run,generation);
+      if(retry&&(!c||c.workspace!==scope.workspace||c.run!==run||c.hold!=='retry-'+run||c.request!==run||c.attempt!==1||!identifier.test(c.step)||!digest.test(c.intentDigest)))throw conflict();
+      const prior=await transaction(current,op,scoped(`nimmee_billing.scheduled_status(${js(c)})`),0,retry);
       if(prior!==null){if(object(prior)?.dispatch!==false)throw unavailable();return send(res,200,stateOf(prior));}
       let timer:ReturnType<typeof setTimeout>|undefined;let observations:Refresh;
       try{const observedAt=current().t;observations=await Promise.race([Promise.resolve().then(()=>refresh(c,observedAt)),new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(unavailable()),4_000);})]);}
@@ -198,7 +211,10 @@ async function openFixture(input:FixtureOptions,delegation?:Delegation) {
       const at=current().t;
       const plan=planCloudAttempt(c,observations.usage,observations.request,observations.registry,at);
       if(plan.kind!=='estimate'||plan.binding.provider!=='synthetic')throw conflict();
-      const result=await transaction(current,op,scoped(`nimmee_billing.admit_delivery(${q(run)}::uuid,${q(scope.worker)}::uuid,${generation},${js(c)},${js(plan)},${PLANS[observations.usage.plan].concurrentRuns},${ts(at)})`),plan.maximumMicroUsd);
+      const args=`${js(c)},${js(plan)},${PLANS[observations.usage.plan].concurrentRuns},${ts(at)}`;
+      const result=await transaction(current,op,scoped(retry?`nimmee_billing.schedule_synthetic(${args})`:
+        `nimmee_billing.admit_delivery(${q(run)}::uuid,${q(scope.worker)}::uuid,${generation},${args})`),
+        plan.maximumMicroUsd,retry?{...retry,command:c}:undefined);
       const row=object(result),state=stateOf(result);
       if(row?.dispatch===true){
         if(row.state!=='unknown'||row.workspace!==scope.workspace||row.model!==plan.binding.model||row.bindingRevision!==plan.binding.revision||
