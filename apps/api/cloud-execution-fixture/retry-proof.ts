@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {raceRetry} from './retry-race.ts';
+import {verifyRetryFunding} from './retry-funding.ts';
 import {B,ownerB,ownerA,query,data} from './private-ledger.ts';
 
 const stale=randomUUID(),review=randomUUID(),otherReview=randomUUID(),key=randomUUID(),effect=randomUUID();
@@ -49,6 +50,7 @@ export async function verifyRetry(){
   assert.match(child,/^[a-f0-9-]{36}$/);
   assert.notEqual(child,run());
   assert.equal(query('SELECT state,effect_id FROM fixture_result.retry'),'awaiting_admission|'+effect);
+  verifyRetryFunding(child);
   query(request(randomUUID()),'retry_conflict');
   query(request(key,otherReview),'key_reused');
   query('UPDATE fixture_result.effect_review SET revision=3');

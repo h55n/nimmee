@@ -225,7 +225,7 @@ def check(restart=False):
                       ('{A}','{OWNER_A}',2,1,true),('{B}','{OWNER_B}',1,1,true),('{A}','{OWNER_C}',1,1,true);""")
                 subprocess.run(cli + ['-f', str(HERE / 'authority.sql')], env=env, check=True, timeout=12)
                 subprocess.run(cli + ['-f', str(HERE / 'delegation.sql')], env=env, check=True, timeout=12)
-                for name in ('outcome.sql', 'retry.sql'):
+                for name in ('outcome.sql', 'retry.sql', 'retry-admission.sql', 'retry-recovery.sql'):
                     subprocess.run(cli + ['-f', str(HERE / name)], env=env, check=True, timeout=12)
                 test_env = {**env, 'NIMMEE_HOLD_VARIANT': variant, 'NIMMEE_DISPOSABLE': 'cloud-execution-fixture',
                             'PG_BINDIR': str(BIN)}
@@ -240,6 +240,16 @@ def check(restart=False):
                                    check=True, timeout=160)
                     restart_and_check_durable_rows()
                     subprocess.run(test_cmd + [str(HERE / 'retry-restart.ts')], cwd=root, env=test_env,
+                                   check=True, timeout=160)
+                    admission = test_cmd + [str(HERE / 'retry-admission-test.ts')]
+                    subprocess.run(admission, cwd=root, env=test_env, check=True, timeout=160)
+                    restart_and_check_durable_rows()
+                    subprocess.run(admission, cwd=root, env={**test_env, 'NIMMEE_RETRY_REPLAY': '1'},
+                                   check=True, timeout=160)
+                    recovery = test_cmd + [str(HERE / 'retry-recovery-test.ts')]
+                    subprocess.run(recovery, cwd=root, env=test_env, check=True, timeout=160)
+                    restart_and_check_durable_rows()
+                    subprocess.run(recovery, cwd=root, env={**test_env, 'NIMMEE_RETRY_SETTLED': '1'},
                                    check=True, timeout=160)
                 else:
                     check_delegation_locks(cli, env, query)
