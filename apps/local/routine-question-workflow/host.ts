@@ -29,7 +29,6 @@ CREATE TABLE IF NOT EXISTS fixture_questions(workspace TEXT NOT NULL,task TEXT N
 CREATE TABLE IF NOT EXISTS fixture_current(workspace TEXT NOT NULL,task TEXT NOT NULL,id TEXT NOT NULL,revision TEXT NOT NULL,actor TEXT NOT NULL,active INTEGER NOT NULL CHECK(active IN(0,1)), PRIMARY KEY(workspace,task,id),FOREIGN KEY(workspace,task,id,revision) REFERENCES fixture_questions(workspace,task,id,revision));
 CREATE TABLE IF NOT EXISTS fixture_receipts(workspace TEXT NOT NULL,task TEXT NOT NULL,id TEXT NOT NULL,revision TEXT NOT NULL,actor TEXT NOT NULL,digest TEXT NOT NULL,receipt TEXT NOT NULL,PRIMARY KEY(workspace,task,id,revision),FOREIGN KEY(workspace,task,id,revision) REFERENCES fixture_questions(workspace,task,id,revision));
 `;
-/** Only caller-created disposable test database, synthetic authority; no service, credentials, task runner or resume primitive. */
 export function createQuestionFixture(db:DatabaseSync){
  db.exec(schema);
  function tx<T>(fn:()=>T):T{db.exec('BEGIN IMMEDIATE');try{const value=fn();db.exec('COMMIT');return value;}catch(e){db.exec('ROLLBACK');throw e;}}
@@ -56,7 +55,6 @@ export function createQuestionFixture(db:DatabaseSync){
   const result:Receipt={...s,kind:'fixture-recorded',actor:a.id,receiptId:randomUUID(),recordedAt:new Date().toISOString()};
   db.prepare('INSERT INTO fixture_receipts VALUES(?,?,?,?,?,?,?)').run(q.workspace,q.task,q.id,q.revision,a.id,fingerprint,JSON.stringify(result));return result;
  });}
- // Test provisioners are separate from a session host; not client-submitted commands.
  return {
   provision(a:FixtureActor,raw:unknown){return tx(()=>{validateActor(a);const q=readQuestion(raw,a);if(!q)return fail();
    const prior=db.prepare('SELECT revision,actor,active FROM fixture_current WHERE workspace=? AND task=? AND id=?').get(q.workspace,q.task,q.id);
@@ -94,7 +92,6 @@ export function createQuestionFixture(db:DatabaseSync){
     close(){closed=true;selected=undefined;activeId=undefined;model.select();},
    };
   },
-  // Exact current fixture receipt read for independent recovery clients, never resume a task.
   read,
  };
 }
