@@ -43,7 +43,7 @@ test('fresh process recovers a persisted split hold only after independent verif
   assert.deepEqual(await recoverPending(await open(true)),{settled:0,replayed:0,pending:0,more:false});
   assert.deepEqual(data(B),{...pending,unknown:0,receipts:1,settlements:1,weekUsed:5,weekHeld:0,monthUsed:5,monthHeld:0,prepaid:7,prepaidHeld:0});
   assert.equal(query(`SELECT prepaid_used,prepaid_held FROM nimmee_billing.allowance WHERE workspace_id='${B}' AND kind='month'`),'3|0');
-  verifyRetry();
+  await verifyRetry();
   verifyFailure();
   assert.equal(lease(),accepted);
   assert.deepEqual(data(A),untouched);

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {raceRetry} from './retry-race.ts';
 import {B,ownerB,ownerA,query,data} from './private-ledger.ts';
 
 const stale=randomUUID(),review=randomUUID(),otherReview=randomUUID(),key=randomUUID(),effect=randomUUID();
@@ -19,7 +20,7 @@ export function prepareRetry(){
   assert.equal(query('SELECT count(*) FROM fixture_result.retry'),'0');
 }
 
-export function verifyRetry(){
+export async function verifyRetry(){
   const before=data(B);
   const cadence=()=>query(`SELECT next_due FROM cloud_queue.routine WHERE workspace='${B}'`);
   const original=cadence();
@@ -44,7 +45,7 @@ export function verifyRetry(){
   ]){
     query(request().replace('SELECT fixture_result',condition+'; SELECT fixture_result'),reason);
   }
-  const child=query(request());
+  const child=await raceRetry(request());
   assert.match(child,/^[a-f0-9-]{36}$/);
   assert.notEqual(child,run());
   assert.equal(query('SELECT state,effect_id FROM fixture_result.retry'),'awaiting_admission|'+effect);
@@ -52,8 +53,7 @@ export function verifyRetry(){
   query(request(key,otherReview),'key_reused');
   query('UPDATE fixture_result.effect_review SET revision=3');
   assert.equal(query(request()),child);
-  query('UPDATE fixture_result.permission SET enabled=false');
-  query(request(),'retry_denied');
+  query(request().replace('SELECT fixture_result','UPDATE fixture_result.permission SET enabled=false; SELECT fixture_result'),'retry_denied');
   assert.equal(query('SELECT count(*) FROM fixture_result.retry'),'1');
   assert.equal(cadence(),original);
   assert.deepEqual(data(B),before);

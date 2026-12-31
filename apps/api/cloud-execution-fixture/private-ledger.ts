@@ -39,4 +39,4 @@ function data(workspace:string){
     'prepaidHeld',(SELECT prepaid_held FROM nimmee_billing.wallet WHERE workspace_id='${workspace}'));`));
 }
 
-export {A,B,ownerA,ownerB,ownerC,routineA,routineB,routineC,worker,scopeA,scopeB,scopeC,socketDirectory,psql,query,tx,data};
+export {A,B,ownerA,ownerB,ownerC,routineA,routineB,routineC,worker,scopeA,scopeB,scopeC,socketDirectory,psql,dbEnv,query,tx,data};
