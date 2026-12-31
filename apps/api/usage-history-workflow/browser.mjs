@@ -110,6 +110,20 @@ try{
   await historyView.click();await viewHistory.click();await waitStatus("Occurrence history loaded.");
   for(const colorScheme of ["light","dark"])for(const width of [320,390,1440]){await page.emulateMedia({colorScheme});await page.setViewportSize({width,height:844});await page.locator("html").evaluate(e=>e.style.fontSize="32px");assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await filter.focus();assert.ok(await filter.evaluate(e=>e===document.activeElement))}
   await page.locator("html").evaluate(e=>e.style.removeProperty("font-size"));await page.setViewportSize({width:390,height:844});
+  await usageView.click();
+  for(const emitsChange of [true,false]){
+    let arrive,unhold,done,timer3,fulfilled=false;const arrived=new Promise(r=>{arrive=r}),gate=new Promise(r=>{unhold=r}),finished=new Promise(r=>{done=r});
+    const delayed=async route=>{try{assert.equal(new URL(route.request().url()).search,"?start=2027-01-25&end=2027-02-03");const original=await route.fetch({timeout:14000});assert.equal(original.status(),200);await original.body();arrive();await gate;try{await route.fulfill({response:original});fulfilled=true}catch{}}catch(err){arrive(err)}finally{done()}};
+    await page.route("**/fixture/usage?*",delayed);
+    try{
+      const count=requests.length;await view.click();const observed=await Promise.race([arrived,new Promise((_,reject)=>{timer3=setTimeout(()=>reject(Error("Held usage missing")),15000)})]);if(observed instanceof Error)throw observed;
+      await end.evaluate((e,emit)=>{e.value="2027-02-04";if(emit)e.dispatchEvent(new Event("change",{bubbles:true}))},emitsChange);
+      unhold();await finished;if(!emitsChange)assert.ok(fulfilled,"Silent date drift must discard a delivered held response");await waitStatus("Date range changed. View usage again.");await settlePage();await noUsage();assert.equal(requests.length,count+1);
+    }finally{clearTimeout(timer3);unhold();await page.unroute("**/fixture/usage?*",delayed)}
+    const freshAt=requests.length;await view.click();await waitStatus("Usage report loaded.");assert.equal(requests.length,freshAt+1);assert.deepEqual(requests.at(-1),{path:"/fixture/usage",query:"?start=2027-01-25&end=2027-02-04",method:"GET"});
+    await end.fill("2027-02-03");await waitStatus("Date range changed. View usage again.");await noUsage();
+  }
+  await historyView.click();await viewHistory.click();await waitStatus("Occurrence history loaded.");
   const invalidHistory=[
     d=>JSON.stringify({...d,private:"unexpected"}),
     ()=>'{"rows":[],"more":false,"more":false}',
@@ -135,5 +149,5 @@ try{
   assert.ok(requests.every(r=>r.method==="GET"&&(r.path==="/fixture/history"&&r.query===""||r.path==="/fixture/usage"&&/^\?start=\d{4}-\d{2}-\d{2}&end=\d{4}-\d{2}-\d{2}$/.test(r.query))));
   await context.clearCookies();await viewHistory.click();await waitStatus("Occurrence history unavailable. Check current access or connection and view again.");await noHistory();await noUsage();
   assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
-  console.log("PASS: actual facade browser read-only evidence, explicit views, exact usage and history, keyboard/200% responsive, local bounded filter, actual offline/reconnect, focus, held stale response, synthetic page lifecycle, malformed data and access loss.");
+  console.log("PASS: actual facade browser read-only evidence, explicit views, exact usage and history, keyboard/200% responsive, local bounded filter, actual offline/reconnect, focus, held stale response/date drift, synthetic page lifecycle, malformed data and access loss.");
 }finally{await browser.close()}
