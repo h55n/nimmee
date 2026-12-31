@@ -22,7 +22,7 @@ export function mountRoutineRetryReview(host:HTMLElement,send:(command:Confirm)=
   const restoreFocus=()=>{if(details.contains(doc.activeElement))title.focus();};
   const draw=()=>{
     const selected=gate.snapshot();
-    if(!selected)restoreFocus();
+    if(!selected||doc.activeElement===confirm)restoreFocus();
     workspace.textContent=selected?'Workspace: '+selected.workspace:'';
     run.textContent=selected?'Run: '+selected.run:'';
     details.hidden=!selected;checkbox.checked=false;checkbox.disabled=!selected;confirm.disabled=true;cancel.disabled=false;

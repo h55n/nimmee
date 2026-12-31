@@ -88,6 +88,17 @@ try {
     await confirm.focus();await page.keyboard.press('Escape');
     assert.ok(await focused(title));assert.equal(await count(),'3 synthetic answers attempted');
   }
+  await page.reload();
+  await select();await review.click();
+  const oldConfirm=await confirm.elementHandle();
+  await page.locator('summary').click();
+  await btn('Switch task').click();
+  await select();await review.click();
+  await oldConfirm.evaluate(button=>button.click());
+  assert.equal(await count(),'0 synthetic answers attempted');
+  assert.ok(await confirm.isVisible());
+  await confirm.click();
+  assert.equal(await count(),'1 synthetic answers attempted');
   assert.deepEqual(errors,[]);assert.deepEqual(foreign,[]);
   console.log('Sandboxed Chromium: scoped choice and literal text, explicit confirmation, offline/stale/held receipts, keyboard focus, no outbound, 320/390/1440 at 200%');
 } finally {

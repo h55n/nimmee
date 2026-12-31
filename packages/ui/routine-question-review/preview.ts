@@ -29,7 +29,7 @@ function button(parent: HTMLElement, label: string, action: () => void, primary 
   const b = add(parent, 'button', label);
   b.type = 'button';
   if (primary) b.className = 'primary';
-  b.addEventListener('click', action);
+  b.addEventListener('click', () => { if (panel.contains(b)) action(); });
 }
 
 function load() {
@@ -66,13 +66,13 @@ function render() {
           label.className = 'option';
           const radio = add(label,'input');
           radio.type = 'radio'; radio.name = 'answer'; radio.value = choice.id; radio.checked = draft === choice.id;
-          radio.addEventListener('change', () => { if (radio.checked) vm.edit(choice.id); });
+          radio.addEventListener('change', () => { if (panel.contains(radio) && radio.checked) vm.edit(choice.id); });
           add(label,'span',choice.label);
         }
       } else {
         const label = add(panel,'label','Answer (up to 500 characters)'); label.htmlFor = 'answer';
         const field = add(panel,'textarea'); field.id = 'answer'; field.maxLength = 500; field.value = draft;
-        field.addEventListener('input', () => vm.edit(field.value));
+        field.addEventListener('input', () => { if (panel.contains(field)) vm.edit(field.value); });
       }
       button(panel,'Review answer',() => {
         if (vm.review()) render();
