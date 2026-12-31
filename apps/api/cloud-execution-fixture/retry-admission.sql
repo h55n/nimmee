@@ -2,6 +2,7 @@ CREATE TABLE fixture_result.retry_claim (
   workspace uuid NOT NULL, child uuid NOT NULL, worker uuid NOT NULL,
   generation integer NOT NULL CHECK (generation BETWEEN 1 AND 5),
   expires_ms bigint NOT NULL, command jsonb NOT NULL, admitted boolean NOT NULL,
+  effect_revision bigint NOT NULL,
   PRIMARY KEY(workspace,child),
   FOREIGN KEY(workspace,child) REFERENCES fixture_result.retry(workspace,child)
 );
@@ -58,16 +59,18 @@ BEGIN
   END IF;
   IF gen IS NULL THEN
     IF lease.child IS NULL THEN
-      INSERT INTO fixture_result.retry_claim VALUES(w,child_arg,worker_arg,1,at_ms+30000,cmd,false)
+      INSERT INTO fixture_result.retry_claim VALUES(w,child_arg,worker_arg,1,at_ms+30000,cmd,false,permit.effect_revision)
         RETURNING * INTO lease;
     ELSIF NOT lease.admitted AND lease.expires_ms<=at_ms THEN
       IF lease.generation>=5 THEN RAISE EXCEPTION 'scheduler_conflict'; END IF;
-      UPDATE fixture_result.retry_claim SET worker=worker_arg,generation=generation+1,expires_ms=at_ms+30000
+      UPDATE fixture_result.retry_claim SET worker=worker_arg,generation=generation+1,expires_ms=at_ms+30000,
+        effect_revision=permit.effect_revision
         WHERE workspace=w AND child=child_arg RETURNING * INTO lease;
     END IF;
   END IF;
   IF lease.worker IS DISTINCT FROM worker_arg OR (gen IS NOT NULL AND gen<>lease.generation)
-     OR (NOT lease.admitted AND lease.expires_ms<=at_ms) THEN RAISE EXCEPTION 'scheduler_conflict'; END IF;
+     OR (NOT lease.admitted AND (lease.expires_ms<=at_ms OR lease.effect_revision<>permit.effect_revision))
+  THEN RAISE EXCEPTION 'scheduler_conflict'; END IF;
   IF expected IS NOT NULL THEN
     IF gen IS NULL OR expected IS DISTINCT FROM cmd THEN RAISE EXCEPTION 'scheduler_scope'; END IF;
     UPDATE fixture_result.retry_claim SET admitted=true WHERE workspace=w AND child=child_arg;
@@ -77,3 +80,43 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION fixture_result.guard_retry(uuid,uuid,uuid,uuid,integer,uuid,integer,bigint,jsonb) FROM PUBLIC;
+
+CREATE ROLE fixture_retry_reader NOLOGIN NOSUPERUSER NOBYPASSRLS;
+GRANT USAGE ON SCHEMA fixture_result TO fixture_retry_reader;
+GRANT SELECT ON fixture_result.retry,fixture_result.retry_claim TO fixture_retry_reader;
+CREATE FUNCTION fixture_result.protect_retry_identity() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+  w text;
+  job text;
+  hold text;
+BEGIN
+  w:=NEW.workspace_id::text;
+  IF TG_TABLE_NAME='delivery_command' THEN
+    job:=NEW.job::text;
+    hold:=NEW.command->>'hold';
+  ELSE
+    job:=NEW.run_id;
+    hold:=NEW.id;
+    IF TG_OP='UPDATE' AND (OLD.workspace_id,OLD.run_id,OLD.id,OLD.step_id,OLD.attempt)
+       IS DISTINCT FROM (NEW.workspace_id,NEW.run_id,NEW.id,NEW.step_id,NEW.attempt)
+    THEN RAISE EXCEPTION 'scheduler_conflict'; END IF;
+  END IF;
+  IF hold LIKE 'retry-%' OR EXISTS(SELECT FROM fixture_result.retry r
+       WHERE r.workspace::text=w AND r.child::text=job) THEN
+    IF TG_TABLE_NAME='delivery_command' THEN RAISE EXCEPTION 'scheduler_conflict'; END IF;
+    IF NOT EXISTS(SELECT FROM fixture_result.retry_claim c
+      WHERE c.workspace::text=w AND c.child::text=job AND c.admitted
+        AND c.command->>'hold'=hold AND c.command->>'step'=NEW.step_id
+        AND c.command->>'attempt'=NEW.attempt::text)
+    THEN RAISE EXCEPTION 'scheduler_conflict'; END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION fixture_result.protect_retry_identity() FROM PUBLIC;
+ALTER FUNCTION fixture_result.protect_retry_identity() OWNER TO fixture_retry_reader;
+CREATE TRIGGER child_hold_owner BEFORE INSERT OR UPDATE ON nimmee_billing.usage_hold
+  FOR EACH ROW EXECUTE FUNCTION fixture_result.protect_retry_identity();
+CREATE TRIGGER child_command_owner BEFORE INSERT ON nimmee_billing.delivery_command
+  FOR EACH ROW EXECUTE FUNCTION fixture_result.protect_retry_identity();

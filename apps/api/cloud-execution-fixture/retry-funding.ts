@@ -29,22 +29,27 @@ export function verifyRetryFunding(child:string){
   assert.deepEqual([plan.includedMicroUsd,plan.prepaidMicroUsd],[8,4]);
   assert.deepEqual(recheckCloudEstimate(plan,command,usage(5),request,registry,at+1),{kind:'blocked',reason:'budget'});
   assert.deepEqual(recheckCloudEstimate(plan,command,usage(13),request,registry,plan.expires),{kind:'blocked',reason:'expired'});
-  const statement=`SELECT nimmee_billing.reserve('${hold}','${child}','plan',1,'r','v1',
-    'synthetic','account0',${plan.maximumMicroUsd},'${new Date(at).toISOString()}');`;
-  const exercise=(limit:number)=>`BEGIN ISOLATION LEVEL SERIALIZABLE;
+  const exercise=(limit:number,id=hold,run=child)=>{
+    const statement=`SELECT nimmee_billing.reserve('${id}','${run}','plan',1,'r','v1',
+      'synthetic','account0',${plan.maximumMicroUsd},'${new Date(at).toISOString()}');`;
+    return `BEGIN ISOLATION LEVEL SERIALIZABLE;
     SET LOCAL ROLE ledger_worker;
     SET LOCAL nimmee.workspace_id='${B}';
     UPDATE nimmee_billing.allowance SET included_limit=${limit} WHERE workspace_id='${B}' AND id IN ('w2','m2');
     ${statement}
     ${statement}
-    SELECT count(*) FROM nimmee_billing.dispatch_outbox WHERE workspace_id='${B}' AND hold_id='${hold}';
+    SELECT count(*) FROM nimmee_billing.dispatch_outbox WHERE workspace_id='${B}' AND hold_id='${id}';
     SELECT included_held,prepaid_held FROM nimmee_billing.allowance WHERE workspace_id='${B}' AND id='m2';
     ROLLBACK;`;
+  };
   query(exercise(12),'insufficient_funds');
   assert.equal(allowances(),original);
   assert.deepEqual(data(B),before);
-  const rows=query(exercise(13)).split(/\r?\n/);
-  const receipt={id:hold,state:'held',included:'8',prepaid:'4'};
+  query(exercise(13),'scheduler_conflict');
+  query(exercise(13,'other-hold'),'scheduler_conflict');
+  query(exercise(13,hold,'other-run'),'scheduler_conflict');
+  const rows=query(exercise(13,'control-hold','control-run')).split(/\r?\n/);
+  const receipt={id:'control-hold',state:'held',included:'8',prepaid:'4'};
   assert.deepEqual(JSON.parse(rows[0]),{...receipt,replay:false});
   assert.deepEqual(JSON.parse(rows[1]),{...receipt,replay:true});
   assert.deepEqual(rows.slice(2),['1','8|4']);

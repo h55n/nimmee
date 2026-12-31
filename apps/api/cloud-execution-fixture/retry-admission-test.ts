@@ -11,7 +11,7 @@ test('delegated retry admission meters one child and replays it after a cold res
   assert.equal(query('SHOW listen_addresses'),'');
   assert.equal(query('SHOW unix_socket_permissions'),'0700');
   const cold=process.env.NIMMEE_RETRY_REPLAY==='1';
-  const clock=base+180000;
+  let clock=base+(cold?300000:180000);
   const expires=base+600000;
   const [child,review]=query(`SELECT child,review_id FROM fixture_result.retry WHERE workspace='${B}'`).split('|');
   for(const id of [child,review])assert.match(id,/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
@@ -57,7 +57,7 @@ test('delegated retry admission meters one child and replays it after a cold res
     schedule:():never=>{throw Error('Retry must preserve the routine schedule');}};
   const start=async()=>startDelegatedFixture(options,1,await signedAttempt('Agent-B'));
   const admitted={state:'unknown',dispatch:false};
-  const admission={child,generation:1};
+  const admission={child,generation:cold?3:2};
   function checkPreserved(){
     assert.equal(routine(),originalRoutine);
     assert.equal(link(),originalLink);
@@ -89,6 +89,12 @@ test('delegated retry admission meters one child and replays it after a cold res
     assert.deepEqual(await post(host,'retryClaim',{child},200),{generation:1});
     assert.equal(claim(),leased);
     assert.deepEqual(await post(host,'retryAdmit',{child,generation:2},409),{code:'conflict'});
+    clock+=30000;
+    assert.deepEqual(await post(host,'retryAdmit',{child,generation:1},409),{code:'conflict'});
+    assert.deepEqual(await post(host,'retryClaim',{child},200),{generation:2});
+    assert.deepEqual(await post(host,'retryAdmit',{child,generation:1},409),{code:'conflict'});
+    const renewed=claim();
+    assert.notEqual(leased,renewed);
     assert.deepEqual(await post(host,'retryAdmit',admission,409),{code:'conflict'});
     assert.equal(refreshes,1);
     assert.equal(query(`UPDATE nimmee_billing.allowance SET included_limit=13 WHERE workspace_id='${B}'
@@ -96,12 +102,20 @@ test('delegated retry admission meters one child and replays it after a cold res
     includedLimit=13;
     assert.deepEqual(await post(host,'retryAdmit',admission,403),{code:'unavailable'});
     assert.equal(refreshes,2);
-    assert.equal(claim(),leased);
+    assert.equal(claim(),renewed);
     assert.deepEqual(data(B),original);
     assert.equal(billed(),'');
     assert.equal(dispatched(),'');
     checkPreserved();
     assert.equal(query(`UPDATE fixture_access.delegation SET maximum=12 WHERE ${delegation} RETURNING device`),'1');
+    query(`UPDATE fixture_result.effect_review SET revision=4 WHERE workspace='${B}'`);
+    assert.deepEqual(await post(host,'retryAdmit',admission,409),{code:'conflict'});
+    assert.equal(claim(),renewed);
+    query(`UPDATE fixture_result.permission SET effect_revision=4 WHERE workspace='${B}' AND review_id='${review}'`);
+    assert.deepEqual(await post(host,'retryAdmit',admission,409),{code:'conflict'});
+    clock+=30000;
+    assert.deepEqual(await post(host,'retryClaim',{child},200),{generation:3});
+    admission.generation=3;
     assert.deepEqual(await post(host,'retryAdmit',admission,200),admitted);
     assert.equal(refreshes,3);
   }
