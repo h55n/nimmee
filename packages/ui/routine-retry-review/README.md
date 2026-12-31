@@ -1,0 +1,9 @@
+# Private routine retry review (D-155)
+
+A synthetic client-only review, not a live retry surface. The host supplies an already verified eligible failed-run review with resolved effects and an exact workspace/principal/run/review/revision/generation/authority epoch/expiry/warning identity. This client is not an authorization or effect-resolution authority. Unknown, reconciliation and expired inputs cannot enable confirmation. Scope, connectivity or selection changes clear acknowledgment. Cancel before submission does not call the host; it cannot cancel an already-submitted request.
+
+The conspicuous duplicate-effect warning is linked to both acknowledgment and confirmation controls. A single explicit confirmation passes the immutable reviewed tuple to the injected host function. Same scoped run is fenced for this component lifetime even if its review changes after uncertain submission; no offline queue, stored replay, automatic retry, live network or permission is created. Late replies after selection changes have no presentation effects. Production must obtain a fresh authorized review and reconcile lost responses with independently verified durable receipts; this preview does not grant that authority or persist a cross-restart fence.
+
+Run `node --test packages/ui/routine-retry-review/model.test.ts`. For actual browser verification set `PLAYWRIGHT_MODULE` and `CHROMIUM_PATH` to verified tools, and run `node packages/ui/routine-retry-review/browser.mjs`. The loopback static preview has a deny-by-default CSP and no outbound network.
+
+The preview displays only a fixed synthetic failure explanation and the validated workspace/run identifiers. Keyboard focus stays at the review heading when action controls are disabled or hidden, without taking focus from outside the review. The actual browser gate requires sandboxed Chromium; optionally set `RETRY_SCREENSHOT_PATH` to capture the synthetic review.

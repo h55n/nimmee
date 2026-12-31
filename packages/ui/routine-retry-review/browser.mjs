@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import {startPreview} from './preview.mjs';
+const pw=await import(process.env.PLAYWRIGHT_MODULE??'playwright'),preview=await startPreview();let browser;
+try{
+ browser=await pw.chromium.launch({headless:true,chromiumSandbox:true,executablePath:process.env.CHROMIUM_PATH??undefined,args:['--disable-dev-shm-usage','--disable-gpu']});
+ const page=await browser.newPage({viewport:{width:390,height:844}}),errors=[],foreign=[];
+ page.on('pageerror',e=>errors.push(e.message));await page.route('**/*',r=>r.request().url().startsWith(preview.url)?r.continue():(foreign.push(r.request().url()),r.abort()));
+ await page.goto(preview.url);const btn=name=>page.getByRole('button',{name,exact:true});
+ const count=()=>page.locator('#sent').textContent(),check=page.getByRole('checkbox'),confirm=btn('Confirm retry'),cancel=btn('Cancel');
+ const title=page.getByRole('heading',{name:'Review routine retry',exact:true});
+ const context=page.getByRole('group',{name:'Selected failed run'});
+ const focused=locator=>locator.evaluate(e=>e===document.activeElement);
+ await btn('Select eligible failure').click();assert.ok(await page.getByRole('heading',{name:'Warning: Duplicate external effects'}).isVisible());assert.ok(await confirm.isDisabled());
+ assert.ok(await context.getByText('The synthetic run failed to finish. Its effect status was reviewed before retry became available.').isVisible());
+ assert.ok(await context.getByText('Workspace: fixture-a',{exact:true}).isVisible());
+ assert.ok(await context.getByText('Run: failed-run-1',{exact:true}).isVisible());
+ if(process.env.RETRY_SCREENSHOT_PATH)await page.screenshot({path:process.env.RETRY_SCREENSHOT_PATH,fullPage:true});
+ await check.focus();await page.keyboard.press('Space');assert.ok(await check.isChecked());await cancel.focus();await page.keyboard.press('Enter');
+ assert.equal(await count(),'0 synthetic confirmations');assert.ok(await title.isVisible());assert.ok(await focused(title));
+ await btn('Select eligible failure').click();await check.check();assert.ok(await context.getByText('Run: failed-run-2',{exact:true}).isVisible());
+ await btn('Switch workspace').click();assert.ok(await context.getByText('Workspace: fixture-b',{exact:true}).isVisible());assert.ok(await context.getByText('Run: failed-run-2',{exact:true}).isVisible());assert.ok(!(await check.isChecked()));assert.ok(await confirm.isDisabled());
+ await check.check();await btn('Switch run').click();assert.ok(await context.getByText('Workspace: fixture-b',{exact:true}).isVisible());assert.ok(await context.getByText('Run: failed-run-3',{exact:true}).isVisible());assert.ok(!(await check.isChecked()));assert.ok(await confirm.isDisabled());
+ await check.check();await btn('Disconnect').click();await btn('Reconnect').click();assert.equal(await count(),'0 synthetic confirmations');assert.ok(!(await confirm.isVisible()));assert.ok(!(await context.isVisible()));
+ await btn('Select unknown outcome').click();assert.ok(!(await confirm.isVisible()));
+ await btn('Select eligible failure').click();await check.focus();await page.keyboard.press('Space');await confirm.focus();await page.keyboard.press('Enter');
+ await page.getByText('Retry request submitted. Execution is not confirmed.').waitFor();assert.equal(await count(),'1 synthetic confirmations');assert.ok(await title.isVisible());assert.ok(await focused(title));
+ for(const width of [320,390,1440]){await page.setViewportSize({width,height:844});await btn('Select eligible failure').click();await page.locator('html').evaluate(e=>e.style.fontSize='32px');assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await check.focus();assert.ok(await focused(check));await btn('Cancel').click();}
+ assert.equal(await count(),'1 synthetic confirmations');
+ await page.reload();await btn('Select eligible failure').click();
+ const away=btn('Select unknown outcome');await away.focus();await cancel.dispatchEvent('click');
+ assert.ok(await focused(away));assert.equal(await count(),'0 synthetic confirmations');
+ await btn('Hold response').click();await btn('Select eligible failure').click();await check.check();await confirm.focus();await page.keyboard.press('Enter');
+ assert.equal(await count(),'1 synthetic confirmations');assert.ok(await cancel.isDisabled());assert.ok(await focused(title));
+ await away.focus();await btn('Release response').dispatchEvent('click');await page.getByText('Retry request submitted. Execution is not confirmed.').waitFor();
+ assert.ok(await focused(away));assert.equal(await count(),'1 synthetic confirmations');
+ await page.reload();await btn('Hold response').click();await btn('Select eligible failure').click();await check.check();await confirm.click();
+ assert.equal(await count(),'1 synthetic confirmations');assert.ok(await cancel.isDisabled());
+ await btn('Disconnect').click();await btn('Reconnect').click();await btn('Switch workspace').click();await btn('Release response').click();
+ assert.ok(await page.getByText('Failed run eligible for review. Read warning before confirming.').isVisible());assert.ok(await confirm.isDisabled());assert.equal(await count(),'1 synthetic confirmations');
+ assert.deepEqual(errors,[]);assert.deepEqual(foreign,[]);
+ console.log('Sandboxed Chromium: synthetic failure and workspace/run context, keyboard focus and scope resets, 200% layout, held reply retired');
+}finally{await browser?.close();await preview.close();}
