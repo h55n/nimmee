@@ -1,6 +1,6 @@
 import type {DisplayResult,ObservedAccount,Choice,RefreshRequest,SelectRequest} from '../../../apps/local/connector-accounts/index.ts';
 import type {AccountSelectionAction} from '../../../apps/local/connector-account-selection/index.ts';
-export type AccountPanelPort=Readonly<{read():Promise<unknown>;refresh(request:RefreshRequest):Promise<unknown>;select(request:SelectRequest):Promise<unknown>}>;
+export type AccountPanelPort=Readonly<{read(signal:AbortSignal):Promise<unknown>;refresh(request:RefreshRequest,signal:AbortSignal):Promise<unknown>;select(request:SelectRequest,signal:AbortSignal):Promise<unknown>}>;
 type Snapshot=Extract<DisplayResult,{status:'snapshot'}>;
 const statuses=['pending','connected','expired','unavailable','revoked','unknown'] as const;
 const failures=['denied','unavailable','broker-conflict','broker-changed','invalid','capacity'] as const;
@@ -70,11 +70,11 @@ function parseAction(raw:unknown,q:RefreshRequest|SelectRequest):AccountSelectio
 let instance=0;
 const statusName=(s:ObservedAccount['status'])=>s[0].toUpperCase()+s.slice(1);
 export function mountAccountSelection(container:HTMLElement,port:AccountPanelPort){
-  const d=container.ownerDocument,root=d.createElement('section'),name='nimmee-account-choice-'+ ++instance;
+  const d=container.ownerDocument,w=d.defaultView,root=d.createElement('section'),name='nimmee-account-choice-'+ ++instance;if(!w)throw new Error('Account selection unavailable');
   root.className='account-selection';root.setAttribute('aria-label','Connector account choice');
   const heading=d.createElement('h1');heading.textContent='Choose a connector account';
   const description=d.createElement('p');description.textContent='This saves your local display preference. It does not connect an account or authorize connector actions.';
-  const status=d.createElement('output');status.setAttribute('role','status');status.setAttribute('aria-live','polite');
+  const status=d.createElement('output');status.setAttribute('role','status');status.setAttribute('aria-live','polite');status.tabIndex=-1;
   const reload=d.createElement('button');reload.type='button';reload.textContent='Reload status';
   const sync=d.createElement('button');sync.type='button';sync.textContent='Refresh metadata';
   const field=d.createElement('fieldset'),legend=d.createElement('legend');legend.textContent='Current accounts';
@@ -82,17 +82,30 @@ export function mountAccountSelection(container:HTMLElement,port:AccountPanelPor
   const save=d.createElement('button');save.type='button';save.textContent='Select account';
   root.append(heading,description,status,reload,sync,field,save);container.append(root);
   let current:DisplayResult|null=null,candidate:string|null=null,busy=false,disposed=false,generation=0;
+  let online=w.navigator.onLine,pageActive=true,controller:AbortController|null=null,pendingMutation=false,needsReconcile=false;
+  const unknownMessage='Outcome unknown. Reload status before taking another action.',unavailableMessage='Account status unavailable. Reload status to continue.';
+  function available(){return !disposed&&pageActive&&online&&w!.navigator.onLine}
+  function interruptedMessage(){const uncertain=pendingMutation||needsReconcile;if(!online||!w!.navigator.onLine)return uncertain?'Offline. Account change outcome unknown. Reconnect, then reload status before taking another action.':'Offline. Reconnect, then reload account status.';if(uncertain)return unknownMessage;return pageActive?'Connection restored. Reload account status.':'Reload account status to continue.'}
+  function recoverFocus(){(reload.disabled?status:reload).focus()}
   function selectable(){if(current?.status!=='snapshot'||candidate===null)return undefined;return current.accounts.find(a=>a.id===candidate&&a.status==='connected');}
   function controls(){
-    reload.disabled=busy;sync.disabled=busy||!(current?.status==='snapshot'||current?.status==='refresh-required');
-    field.disabled=busy;const a=selectable();save.disabled=busy||!a||current?.status==='snapshot'&&current.choice.state==='selected'&&current.choice.accountId===a.id;
+    const active=d.activeElement,blocked=busy||!available();
+    reload.disabled=blocked;sync.disabled=blocked||needsReconcile||!(current?.status==='snapshot'||current?.status==='refresh-required');
+    field.disabled=blocked;const a=selectable();save.disabled=blocked||needsReconcile||!a||current?.status==='snapshot'&&current.choice.state==='selected'&&current.choice.accountId===a.id;
     root.setAttribute('aria-busy',String(busy));
+    if(active===reload&&reload.disabled||active===sync&&sync.disabled||active===save&&save.disabled)recoverFocus();
   }
-  function clear(message:string,waiting=false){current=null;candidate=null;busy=waiting;rows.replaceChildren();field.hidden=true;status.textContent=message;controls();}
+  function clear(message:string,waiting=false){const lost=rows.contains(d.activeElement);current=null;candidate=null;busy=waiting;rows.replaceChildren();field.hidden=true;status.textContent=message;controls();if(lost)recoverFocus();}
+  function invalidate(message:string){generation++;needsReconcile=needsReconcile||pendingMutation;pendingMutation=false;controller?.abort();controller=null;clear(message);}
+  function connectionChanged(){online=w!.navigator.onLine;invalidate(interruptedMessage());}
+  function pagehide(){pageActive=false;invalidate(interruptedMessage());}
+  function pageshow(event:PageTransitionEvent){const fresh=!pageActive||event.persisted||online!==w!.navigator.onLine;pageActive=true;online=w!.navigator.onLine;if(fresh)invalidate(interruptedMessage());else controls();}
+  function isCurrent(ticket:number,request:AbortController){return available()&&generation===ticket&&controller===request&&!request.signal.aborted}
+  function finish(ticket:number,request:AbortController){if(controller!==request)return;if(!available()){invalidate(interruptedMessage());return}if(generation===ticket){controller=null;pendingMutation=false;}}
   function render(view:DisplayResult){
     current=view;candidate=null;busy=false;rows.replaceChildren();field.hidden=view.status!=='snapshot';
     if(view.status==='refresh-required'){status.textContent='Current account metadata needs refresh.';controls();return;}
-    if(view.status!=='snapshot'){clear('Account status unavailable. Reload status to continue.');return;}
+    if(view.status!=='snapshot'){clear(needsReconcile?unknownMessage:unavailableMessage);return;}
     const captured:Snapshot=view;
     if(view.choice.state==='selected'){const chosenId=view.choice.accountId;const chosen=view.accounts.find(a=>a.id===chosenId);candidate=chosen?.id??null;status.textContent='Selected account: '+(chosen?.label??'')+'.';}
     else if(view.choice.state==='single-available')status.textContent='One connected account is available. Select it explicitly.';
@@ -103,32 +116,39 @@ export function mountAccountSelection(container:HTMLElement,port:AccountPanelPor
       const item=d.createElement('label'),radio=d.createElement('input'),text=d.createElement('span'),detail=d.createElement('small');
       radio.type='radio';radio.name=name;radio.value=a.id;radio.disabled=a.status!=='connected';radio.checked=a.id===candidate;
       text.textContent=a.label;text.dir='auto';detail.textContent=statusName(a.status);item.className='account-row';item.append(radio,text,detail);rows.append(item);
-      radio.addEventListener('change',()=>{if(disposed||busy||current!==captured||!rows.contains(radio)||radio.disabled||!radio.checked||a.status!=='connected')return;candidate=a.id;controls();});
+      radio.addEventListener('change',()=>{if(!available()||busy||current!==captured||!rows.contains(radio)||radio.disabled||!radio.checked||a.status!=='connected')return;candidate=a.id;controls();});
     }
     controls();
   }
   async function read(){
-    if(disposed||busy)return false;const ticket=++generation;clear('Checking current account status.',true);
-    try{const next=parseAccountView(await port.read());if(disposed||generation!==ticket)return false;render(next);return true;}
-    catch{if(!disposed&&generation===ticket)clear('Account status unavailable. Reload status to continue.');return false;}
+    if(disposed)return false;if(!available()){invalidate(interruptedMessage());return false}if(busy)return false;
+    const ticket=++generation,request=new AbortController();controller=request;clear('Checking current account status.',true);
+    try{const next=parseAccountView(await port.read(request.signal));if(!isCurrent(ticket,request))return false;
+      if(next.status==='snapshot'||next.status==='refresh-required')needsReconcile=false;render(next);return true;}
+    catch{if(isCurrent(ticket,request))clear(needsReconcile?unknownMessage:unavailableMessage);return false;}
+    finally{finish(ticket,request)}
   }
   async function mutate(kind:'refresh'|'select'){
-    if(disposed||busy||!(current?.status==='snapshot'||current?.status==='refresh-required'))return false;
+    if(disposed)return false;if(!available()){invalidate(interruptedMessage());return false}
+    if(busy||needsReconcile||!(current?.status==='snapshot'||current?.status==='refresh-required'))return false;
     const base=current,a=selectable();if(kind==='select'&&(!a||base.status!=='snapshot'||base.choice.state==='selected'&&base.choice.accountId===a.id))return false;
-    const ticket=++generation;
-    let key:string;try{key=d.defaultView!.crypto.randomUUID();}catch{clear('Account change not accepted. Reload status to continue.');return false;}
+    let key:string;try{key=w!.crypto.randomUUID();}catch{clear('Account change not accepted. Reload status to continue.');return false;}
+    const ticket=++generation,request=new AbortController();controller=request;pendingMutation=true;
     const expected={key,expectedLocalRevision:base.localRevision,expectedBrokerRevision:base.brokerRevision};
     const q=kind==='select'&&a?{...expected,accountId:a.id,accountRevision:a.accountRevision,statusRevision:a.statusRevision}:expected;
     clear(kind==='select'?'Saving explicit account choice.':'Refreshing account metadata.',true);
     try{
-      const raw=kind==='select'&&'accountId' in q?await port.select(q):await port.refresh(q);
-      if(disposed||generation!==ticket)return false;
-      const result=parseAction(raw,q);
-      if(result.outcome==='confirmed'){render(result.view);return true;}
-      clear(result.outcome==='unknown'?'Outcome unknown. Reload status before taking another action.':result.outcome==='changed'?'Account status or preference changed. Reload status to continue.':'Account change not accepted. Reload status to continue.');return false;
-    }catch{if(!disposed&&generation===ticket)clear('Outcome unknown. Reload status before taking another action.');return false;}
+      const raw=kind==='select'&&'accountId' in q?await port.select(q,request.signal):await port.refresh(q,request.signal);
+      if(!isCurrent(ticket,request))return false;
+      const result=parseAction(raw,q);pendingMutation=false;
+      if(result.outcome==='confirmed'){needsReconcile=false;render(result.view);return true;}
+      needsReconcile=result.outcome==='unknown';
+      clear(needsReconcile?unknownMessage:result.outcome==='changed'?'Account status or preference changed. Reload status to continue.':'Account change not accepted. Reload status to continue.');return false;
+    }catch{if(isCurrent(ticket,request)){pendingMutation=false;needsReconcile=true;clear(unknownMessage)}return false;}
+    finally{finish(ticket,request)}
   }
   reload.addEventListener('click',()=>{void read();});sync.addEventListener('click',()=>{void mutate('refresh');});save.addEventListener('click',()=>{void mutate('select');});
-  clear('Load current account status.');
-  return {read,disconnect(){generation++;clear('Account status unavailable. Reload status to continue.');},dispose(){disposed=true;generation++;clear('');root.remove();}};
+  w.addEventListener('offline',connectionChanged);w.addEventListener('online',connectionChanged);w.addEventListener('pagehide',pagehide);w.addEventListener('pageshow',pageshow);
+  clear(available()?'Load current account status.':interruptedMessage());
+  return {read,disconnect(){if(!disposed)invalidate(pendingMutation||needsReconcile?unknownMessage:unavailableMessage);},dispose(){disposed=true;w.removeEventListener('offline',connectionChanged);w.removeEventListener('online',connectionChanged);w.removeEventListener('pagehide',pagehide);w.removeEventListener('pageshow',pageshow);invalidate('');root.remove();}};
 }
