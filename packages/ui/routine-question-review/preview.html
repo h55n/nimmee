@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Routine question review fixture</title>
+<link rel="stylesheet" href="/preview.css">
+<main>
+  <header class="intro">
+    <p class="eyebrow">NIMMEE / PRIVATE FIXTURE</p>
+    <h1>Pending routine question</h1>
+    <p>A synthetic run has exited. Its unanswered question is still available for review.</p>
+  </header>
+  <section id="review-card" aria-label="Pending question" class="card">
+    <h2 id="panel-title" tabindex="-1">Question review</h2>
+    <p id="status" role="status" aria-live="polite"></p>
+    <div id="panel"></div>
+  </section>
+  <details class="controls">
+    <summary>Fixture controls</summary>
+    <div class="buttons">
+      <button type="button" id="load">Read current question</button>
+      <button type="button" id="workspace">Switch workspace</button>
+      <button type="button" id="task">Switch task</button>
+      <button type="button" id="revision">Advance revision</button>
+      <button type="button" id="kind">Switch answer type</button>
+      <button type="button" id="disconnect">Disconnect</button>
+      <button type="button" id="reconnect">Reconnect</button>
+      <button type="button" id="hold">Hold response</button>
+      <button type="button" id="release">Release response</button>
+      <button type="button" id="mismatch">Return mismatched receipt</button>
+    </div>
+    <p id="count">0 synthetic answers attempted</p>
+  </details>
+</main>
+<script type="module" src="/preview.ts"></script>
+</html>
