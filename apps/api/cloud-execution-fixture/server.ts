@@ -15,7 +15,7 @@ const validTime = (v: unknown): v is number => typeof v === 'number' && Number.i
 const validRevision = (v: string) => /^[1-9][0-9]{0,18}(?![\s\S])/.test(v) && BigInt(v) <= 9223372036854775807n;
 const sessionName = 'x-nimmee-fixture-session';
 const requestHeaders = new Set(['host','origin',sessionName,'content-type','content-length','transfer-encoding','connection','accept','accept-language','accept-encoding','user-agent','sec-fetch-mode']);
-const roles = { wake: 'queue_producer', claim: 'ledger_worker', admit: 'ledger_worker', retryClaim:'ledger_worker',retryAdmit:'ledger_worker', reconcile: 'ledger_worker', history: 'history_reader' } as const;
+const roles = { wake: 'queue_producer', claim: 'ledger_worker', admit: 'ledger_worker', retryClaim:'ledger_worker',retryAdmit:'ledger_worker',retryReconcile:'ledger_worker', reconcile: 'ledger_worker', history: 'history_reader' } as const;
 type Operation = keyof typeof roles;
 export type Scope = Readonly<{workspace:string;owner:string;routine:string;worker:string;epoch:string;revision:string;grantRevision:string;generation:string}>;
 export type Grant = Scope & Readonly<{expiresAtMs:number;canWake:boolean;canAdmit:boolean;canRead:boolean;canReconcile:boolean}>;
@@ -136,7 +136,7 @@ async function openFixture(input:FixtureOptions,delegation?:Delegation) {
     const t=now();
     if(!opened)throw deny();
     const g=grant(),expires=g?.expiresAtMs;
-    const capability=op==='wake'?'canWake':op==='history'?'canRead':op==='reconcile'?'canReconcile':'canAdmit';
+    const capability=op==='wake'?'canWake':op==='history'?'canRead':op==='reconcile'||op==='retryReconcile'?'canReconcile':'canAdmit';
     if(!validTime(t)||t<lastClock)throw deny();lastClock=t;
     if(!g||!fields.every(k=>g[k]===scope[k])||g[capability]!==true||expires===undefined||!validTime(expires)||t>=expires||!opened)throw deny();
     return {t,expires};
@@ -159,7 +159,11 @@ async function openFixture(input:FixtureOptions,delegation?:Delegation) {
   const transaction=async(current:Check,op:Operation,expression:string,maximum=0,retry?:{child:string;generation?:number;command?:CloudAttempt})=>{
     const {t}=current();
     if((op==='retryClaim'||op==='retryAdmit')&&(!retry||!delegation))throw deny();
-    const retryGuard=retry&&delegation?`SELECT fixture_result.guard_retry(${q(scope.workspace)},${q(scope.owner)},${q(scope.routine)},
+    if(op==='retryReconcile'&&(!retry||delegation))throw deny();
+    const retryGuard=op==='retryReconcile'&&retry?`SELECT fixture_result.require_child_recovery(
+      ${q(scope.workspace)},${q(scope.owner)},${q(scope.routine)},${scope.epoch},${scope.revision},
+      ${scope.grantRevision},${q(retry.child)});`:
+      retry&&delegation?`SELECT fixture_result.guard_retry(${q(scope.workspace)},${q(scope.owner)},${q(scope.routine)},
       ${q(scope.worker)},${delegation.device},${q(retry.child)},${retry.generation??'NULL'},${t},${retry.command?js(retry.command):'NULL'});`:'';
     const delegated=delegation?`SELECT fixture_access.require_delegation(${js({
       ...delegation,subject:scope.owner,workspace:scope.workspace,routine:scope.routine,worker:scope.worker,
@@ -222,6 +226,14 @@ async function openFixture(input:FixtureOptions,delegation?:Delegation) {
         if(lose){lose=false;res.destroy();return;}
       }
       return send(res,200,state);
+    }
+    if(op==='retryReconcile'){
+      if(!exact(body,['child'])||typeof body.child!=='string'||!uuid.test(body.child))throw invalid();
+      const hold='retry-'+body.child;
+      const result=object(await transaction(current,op,scoped(
+        `nimmee_billing.reconcile_bound(${q(hold)},${ts(t)})`),0,{child:body.child}));
+      if(result?.id!==hold||typeof result.replay!=='boolean')throw unavailable();
+      return send(res,200,{state:'settled',replay:result.replay});
     }
     if(op==='reconcile'){
       if(!exact(body,['run'])||typeof body.run!=='string'||!uuid.test(body.run))throw invalid();

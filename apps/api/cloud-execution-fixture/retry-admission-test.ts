@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {fixture as nativeFixture,now as base} from '../billing/scheduler-fixture.ts';
 import type {CloudAttempt} from '../cloud-admission/plan.ts';
 import {signedAttempt} from './issuer-peer.ts';
-import {A,B,scopeB,psql,socketDirectory,query,data} from './private-ledger.ts';
+import {A,B,scopeB,psql,socketDirectory,query,data,tx} from './private-ledger.ts';
 import {startDelegatedFixture} from './server.ts';
 
 test('delegated retry admission meters one child and replays it after a cold restart',async t=>{
@@ -53,7 +53,17 @@ test('delegated retry admission meters one child and replays it after a cold res
         measurement:{...primary.measurement,expires:at+20000}}]}
     };
   }
-  const options={psql,socketDirectory,scope:scopeB,now:()=>clock,refresh,
+  let racing=false,arrivals=0;
+  let release!:()=>void;
+  const barrier=new Promise<void>(resolve=>{release=resolve;});
+  const options={psql,socketDirectory,scope:scopeB,now:()=>clock,refresh:async(command:CloudAttempt,at:number)=>{
+    const observed=refresh(command,at);
+    if(racing){
+      if(++arrivals===2)release();
+      await barrier;
+    }
+    return observed;
+  },
     schedule:():never=>{throw Error('Retry must preserve the routine schedule');}};
   const start=async()=>startDelegatedFixture(options,1,await signedAttempt('Agent-B'));
   const admitted={state:'unknown',dispatch:false};
@@ -64,7 +74,7 @@ test('delegated retry admission meters one child and replays it after a cold res
     assert.deepEqual(data(A),untouched);
   }
   type Host=Awaited<ReturnType<typeof startDelegatedFixture>>;
-  async function post(host:Host,path:'retryClaim'|'retryAdmit',body:object,status:number){
+  async function post(host:Host,path:'retryClaim'|'retryAdmit'|'retryReconcile',body:object,status:number){
     const response=await fetch(host.url+'/fixture/'+path,{method:'POST',headers:{
       'x-nimmee-fixture-session':host.session,origin:host.url,'content-type':'application/json; charset=utf-8'
     },body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(15000)});
@@ -82,7 +92,12 @@ test('delegated retry admission meters one child and replays it after a cold res
   }
   const host=await start();
   t.after(()=>host.close());
+  assert.deepEqual(await post(host,'retryReconcile',{child},403),{code:'unavailable'});
   if(!cold){
+    query(tx(B,`SELECT nimmee_billing.enqueue_delivery('${scopeB.routine}',1,1,
+      '2027-02-01T00:01:00Z',NULL,'2027-02-01T00:03:00Z','plan','${hold}','next','${'a'.repeat(64)}')`,
+      'queue_producer').replace('COMMIT;','ROLLBACK;'),'scheduler_conflict');
+    checkPreserved();
     assert.deepEqual(await post(host,'retryClaim',{child},200),{generation:1});
     const leased=claim();
     assert.ok(leased);
@@ -116,8 +131,34 @@ test('delegated retry admission meters one child and replays it after a cold res
     clock+=30000;
     assert.deepEqual(await post(host,'retryClaim',{child},200),{generation:3});
     admission.generation=3;
-    assert.deepEqual(await post(host,'retryAdmit',admission,200),admitted);
-    assert.equal(refreshes,3);
+    const peer=await start();
+    t.after(()=>peer.close());
+    racing=true;
+    async function contend(worker:Host){
+      worker.loseNextAdmissionResponse();
+      let response:Response;
+      try{
+        response=await fetch(worker.url+'/fixture/retryAdmit',{method:'POST',headers:{
+          'x-nimmee-fixture-session':worker.session,origin:worker.url,'content-type':'application/json; charset=utf-8'
+        },body:JSON.stringify(admission),redirect:'error',signal:AbortSignal.timeout(15000)});
+      }catch(error){
+        assert.ok(error instanceof TypeError&&error.cause instanceof Error);
+        assert.ok('code' in error.cause&&['UND_ERR_SOCKET','ECONNRESET'].includes(String(error.cause.code)));
+        return 'lost';
+      }
+      if(response.status===409){
+        assert.deepEqual(await response.json(),{code:'conflict'});
+        return 'conflict';
+      }
+      assert.equal(response.status,200);
+      assert.deepEqual(await response.json(),admitted);
+      return 'replay';
+    }
+    const outcomes=await Promise.all([contend(host),contend(peer)]);
+    racing=false;
+    assert.equal(arrivals,2);
+    assert.equal(outcomes.filter(value=>value==='lost').length,1);
+    assert.equal(refreshes,4);
   }
   const committed=claim();
   assert.equal(JSON.parse(committed).admitted,true);
