@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
-import {A,B,ownerB,query,data} from './private-ledger.ts';
+import {A,B,ownerB,query,data,tx,scopeB,psql,socketDirectory} from './private-ledger.ts';
+import {startCloudExecutionFixture} from './server.ts';
+import {now} from '../billing/scheduler-fixture.ts';
 
-test('cold retry replay preserves one waiting child and requires current permission',()=>{
+test('cold retry replay preserves one waiting child and requires current permission',async t=>{
   assert.equal(process.env.NIMMEE_PENDING_RESTART,'1');
   assert.equal(query('SHOW listen_addresses'),'');
   assert.equal(query('SHOW unix_socket_permissions'),'0700');
@@ -25,6 +27,28 @@ test('cold retry replay preserves one waiting child and requires current permiss
     query('SELECT * FROM fixture_result.outbox ORDER BY workspace,run_id')];
   const before=snapshot();
   assert.equal(query(replay()),child);
+  const at=now+180000;
+  let attempted=0;
+  const blocked=():never=>{attempted++;throw Error('Unexpected work for a waiting retry');};
+  const host=await startCloudExecutionFixture({psql,socketDirectory,scope:scopeB,now:()=>at,
+    enrollment:{device:1,memberRevision:1,deviceRevision:2},schedule:blocked,refresh:blocked,
+    grant:()=>({...scopeB,expiresAtMs:at+60000,canWake:false,canAdmit:true,canRead:false,canReconcile:false})});
+  t.after(()=>host.close());
+  const generation=Number(query(`SELECT generation FROM cloud_queue.occurrence WHERE workspace='${B}' AND run_id='${parent}'`));
+  async function admit(run:string,status:number){
+    const response=await fetch(host.url+'/fixture/admit',{method:'POST',headers:{
+      'x-nimmee-fixture-session':host.session,origin:host.url,'content-type':'application/json; charset=utf-8'
+    },body:JSON.stringify({run,generation}),redirect:'error',signal:AbortSignal.timeout(15000)});
+    assert.equal(response.status,status);
+    return response.json();
+  }
+  assert.deepEqual(await admit(parent,200),{state:'settled',dispatch:false});
+  assert.deepEqual(await admit(child,409),{code:'conflict'});
+  assert.equal(attempted,0);
+  const reserve=(hold:string)=>tx(B,`SELECT nimmee_billing.reserve('${hold}','${child}','plan',1,
+    'r','v1','synthetic','account0',12,'${new Date(at).toISOString()}')`).replace('COMMIT;','ROLLBACK;');
+  query(reserve('fixture-hold-b'),'key_reused');
+  query(reserve('retry-'+child),'insufficient_funds');
   query(replay(randomUUID()),'retry_unresolved');
   query(`UPDATE fixture_result.permission SET enabled=false WHERE workspace='${B}' AND review_id='${review}'`);
   query(replay(),'retry_denied');

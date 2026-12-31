@@ -8,7 +8,7 @@ import {signedAttempt} from './issuer-peer.ts';
 import {recoverPending} from './recover.ts';
 import {startCloudExecutionFixture,startDelegatedFixture} from './server.ts';
 
-test('fresh process recovers a persisted split hold only after independent verification',async t=>{
+test('fresh process replays delegated admission and recovers a split hold after independent verification',async t=>{
   assert.equal(process.env.NIMMEE_PENDING_RESTART,'1');
   assert.equal(query('SHOW listen_addresses'),'');
   assert.equal(query('SHOW unix_socket_permissions'),'0700');
@@ -23,10 +23,40 @@ test('fresh process recovers a persisted split hold only after independent verif
   const lease=()=>query(`SELECT row_to_json(o) FROM cloud_queue.occurrence o WHERE workspace='${B}'`);
   const accepted=lease();
   assert.ok(accepted);
+  const {run_id:run,generation}=JSON.parse(accepted);
+  assert.equal(typeof run,'string');
+  assert.ok(Number.isInteger(generation));
+  const admission={run,generation};
   const clock=base+180000;
-  const blocked=():never=>{throw Error('Unexpected scheduling or route refresh during recovery');};
+  let unexpectedWork=0;
+  const blocked=():never=>{unexpectedWork++;throw Error('Unexpected scheduling or route refresh during restart replay');};
   const options={psql,socketDirectory,scope:scopeB,now:()=>clock,schedule:blocked,refresh:blocked};
-  await assert.rejects(startDelegatedFixture(options,1,await signedAttempt('Agent-B')),{status:403});
+  const delegate=async()=>startDelegatedFixture(options,1,await signedAttempt('Agent-B'));
+  const worker=await delegate();
+  t.after(()=>worker.close());
+  async function post(path:string,body:unknown,status:number,session=worker.session){
+    const response=await fetch(worker.url+'/fixture/'+path,{method:'POST',headers:{
+      'x-nimmee-fixture-session':session,origin:worker.url,'content-type':'application/json; charset=utf-8'
+    },body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(15000)});
+    assert.equal(response.status,status,path);
+    return response.json();
+  }
+  const wrongSession=(worker.session[0]==='0'?'1':'0')+worker.session.slice(1);
+  assert.deepEqual(await post('admit',admission,403,wrongSession),{code:'unavailable'});
+  assert.deepEqual(await post('admit',admission,200),{state:'unknown',dispatch:false});
+  assert.deepEqual(await post('history',{cursor:null,limit:1},403),{code:'unavailable'});
+  assert.deepEqual(await post('reconcile',{run},403),{code:'unavailable'});
+  assert.equal(lease(),accepted);
+  assert.deepEqual(data(B),pending);
+  assert.deepEqual(data(A),untouched);
+  query(`UPDATE fixture_access.delegation SET enabled=false,revision=revision+1
+    WHERE workspace='${B}' AND subject='${scopeB.owner}' AND device=1
+      AND routine='${scopeB.routine}' AND worker='${scopeB.worker}'`);
+  assert.deepEqual(await post('admit',admission,403),{code:'unavailable'});
+  await assert.rejects(delegate(),{status:403});
+  assert.equal(lease(),accepted);
+  assert.deepEqual(data(B),pending);
+  assert.deepEqual(data(A),untouched);
   const open=async(canReconcile:boolean)=>{
     const host=await startCloudExecutionFixture({...options,enrollment:{device:1,memberRevision:1,deviceRevision:2},
       grant:()=>({...scopeB,expiresAtMs:clock+60000,canWake:false,canAdmit:false,canRead:true,canReconcile})});
@@ -45,6 +75,7 @@ test('fresh process recovers a persisted split hold only after independent verif
   assert.equal(query(`SELECT prepaid_used,prepaid_held FROM nimmee_billing.allowance WHERE workspace_id='${B}' AND kind='month'`),'3|0');
   await verifyRetry();
   verifyFailure();
+  assert.equal(unexpectedWork,0);
   assert.equal(lease(),accepted);
   assert.deepEqual(data(A),untouched);
 });

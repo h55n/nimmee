@@ -423,10 +423,13 @@ test('actual private loopback service: due, leases, lost committed response, hel
   assert.equal(leaseState(),acceptedLease);
   assert.deepEqual(data(B),reserved);
   assert.deepEqual(data(A),beforeRevoke);
-  query('UPDATE fixture_access.delegation SET enabled=false,revision=revision+1');
-  await post(restartedWorker,'admit',lease,403);
-  await post(right,'reconcile',{run:otherRun},403);
-  await assert.rejects(startPaid(),{status:403});
+  const pendingRestart=process.env.NIMMEE_PENDING_RESTART==='1';
+  if(!pendingRestart){
+    query('UPDATE fixture_access.delegation SET enabled=false,revision=revision+1');
+    await post(restartedWorker,'admit',lease,403);
+    await post(right,'reconcile',{run:otherRun},403);
+    await assert.rejects(startPaid(),{status:403});
+  }
   assert.equal(arrivals,2);
   assert.equal(leaseState(),acceptedLease);
   assert.deepEqual(data(B),reserved);
@@ -434,7 +437,7 @@ test('actual private loopback service: due, leases, lost committed response, hel
   await Promise.all([restartedWorker.close(),right.close()]);
   hosts.delete(restartedWorker);hosts.delete(right);
   recordFailure();
-  if(process.env.NIMMEE_PENDING_RESTART==='1')return;
+  if(pendingRestart)return;
   const recovered=await start(paidOptions);
   assert.deepEqual(await post(recovered,'admit',lease),{state:'unknown',dispatch:false});
   assert.equal(arrivals,2);
