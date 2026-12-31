@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {fixture as nativeFixture,now as base} from '../billing/scheduler-fixture.ts';
 import type {CloudAttempt} from '../cloud-admission/plan.ts';
 import {signedAttempt} from './issuer-peer.ts';
-import {A,B,scopeB,psql,socketDirectory,query,data} from './private-ledger.ts';
+import {A,B,scopeB,psql,socketDirectory,query,data,tx} from './private-ledger.ts';
 import {startDelegatedFixture} from './server.ts';
 
 test('delegated retry admission meters one child and replays it after a cold restart',async t=>{
@@ -64,7 +64,7 @@ test('delegated retry admission meters one child and replays it after a cold res
     assert.deepEqual(data(A),untouched);
   }
   type Host=Awaited<ReturnType<typeof startDelegatedFixture>>;
-  async function post(host:Host,path:'retryClaim'|'retryAdmit',body:object,status:number){
+  async function post(host:Host,path:'retryClaim'|'retryAdmit'|'retryReconcile',body:object,status:number){
     const response=await fetch(host.url+'/fixture/'+path,{method:'POST',headers:{
       'x-nimmee-fixture-session':host.session,origin:host.url,'content-type':'application/json; charset=utf-8'
     },body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(15000)});
@@ -82,7 +82,12 @@ test('delegated retry admission meters one child and replays it after a cold res
   }
   const host=await start();
   t.after(()=>host.close());
+  assert.deepEqual(await post(host,'retryReconcile',{child},403),{code:'unavailable'});
   if(!cold){
+    query(tx(B,`SELECT nimmee_billing.enqueue_delivery('${scopeB.routine}',1,1,
+      '2027-02-01T00:01:00Z',NULL,'2027-02-01T00:03:00Z','plan','${hold}','next','${'a'.repeat(64)}')`,
+      'queue_producer').replace('COMMIT;','ROLLBACK;'),'scheduler_conflict');
+    checkPreserved();
     assert.deepEqual(await post(host,'retryClaim',{child},200),{generation:1});
     const leased=claim();
     assert.ok(leased);

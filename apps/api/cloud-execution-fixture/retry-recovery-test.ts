@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {now as base} from '../billing/scheduler-fixture.ts';
+import {A,B,scopeB,scopeC,socketDirectory,psql,query,tx,data} from './private-ledger.ts';
+import {startCloudExecutionFixture,type Scope} from './server.ts';
+
+test('retry recovery requires a scoped grant and independently verified charge',async t=>{
+  assert.equal(process.env.NIMMEE_PENDING_RESTART,'1');
+  assert.equal(query('SHOW listen_addresses'),'');
+  assert.equal(query('SHOW unix_socket_permissions'),'0700');
+  const cold=process.env.NIMMEE_RETRY_SETTLED==='1';
+  const clock=base+400000;
+  const [parent,child]=query(`SELECT parent,child FROM fixture_result.retry WHERE workspace='${B}'`).split('|');
+  for(const id of [parent,child])assert.match(id,/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+  assert.notEqual(child,parent);
+  const hold='retry-'+child;
+  const receipt='synthetic-independent-retry-receipt';
+  const pending={
+    occurrences:1,accepted:1,commands:1,holds:2,unknown:1,outbox:2,receipts:1,settlements:1,
+    weekUsed:5,weekHeld:8,monthUsed:5,monthHeld:8,prepaid:7,prepaidHeld:4
+  };
+  const settled={...pending,unknown:0,receipts:2,settlements:2,
+    weekUsed:13,weekHeld:0,monthUsed:13,monthHeld:0,prepaid:5,prepaidHeld:0};
+  const untouched=data(A);
+  const parentState=()=>query(`SELECT json_build_object(
+    'routine',(SELECT row_to_json(r) FROM cloud_queue.routine r WHERE workspace='${B}'),
+    'occurrence',(SELECT row_to_json(o) FROM cloud_queue.occurrence o WHERE workspace='${B}' AND run_id='${parent}'),
+    'hold',(SELECT row_to_json(h) FROM nimmee_billing.usage_hold h WHERE workspace_id='${B}' AND id='fixture-hold-b'),
+    'settlement',(SELECT row_to_json(s) FROM nimmee_billing.settlement s WHERE workspace_id='${B}' AND hold_id='fixture-hold-b'),
+    'outcome',(SELECT row_to_json(o) FROM fixture_result.outcome o WHERE workspace='${B}' AND run_id='${parent}'),
+    'originDelivery',(SELECT row_to_json(o) FROM fixture_result.outbox o WHERE workspace='${B}' AND run_id='${parent}'),
+    'retry',(SELECT row_to_json(r) FROM fixture_result.retry r WHERE workspace='${B}' AND parent='${parent}')
+  )`);
+  const originalParent=parentState();
+  let unexpectedWork=0;
+  const blocked=():never=>{unexpectedWork++;throw Error('Retry reconciliation must not schedule or refresh');};
+  type Host=Awaited<ReturnType<typeof startCloudExecutionFixture>>;
+  async function open(scope:Scope,deviceRevision:number,canReconcile:boolean){
+    const host=await startCloudExecutionFixture({psql,socketDirectory,scope,now:()=>clock,schedule:blocked,refresh:blocked,
+      enrollment:{device:1,memberRevision:1,deviceRevision},
+      grant:()=>({...scope,expiresAtMs:clock+60000,canWake:false,canAdmit:false,canRead:false,canReconcile})});
+    t.after(()=>host.close());
+    return host;
+  }
+  async function reconcile(host:Host,status:number){
+    const response=await fetch(host.url+'/fixture/retryReconcile',{method:'POST',headers:{
+      'x-nimmee-fixture-session':host.session,origin:host.url,'content-type':'application/json; charset=utf-8'
+    },body:JSON.stringify({child}),redirect:'error',signal:AbortSignal.timeout(15000)});
+    assert.equal(response.status,status);
+    return response.json();
+  }
+  assert.deepEqual(data(B),cold?settled:pending);
+  const recovery=await open(scopeB,2,true);
+  const excluded=await open(scopeC,1,true);
+  const denied=await open(scopeB,2,false);
+  assert.deepEqual(await reconcile(excluded,403),{code:'unavailable'});
+  assert.deepEqual(await reconcile(denied,403),{code:'unavailable'});
+  if(!cold){
+    assert.deepEqual(await reconcile(recovery,409),{code:'conflict'});
+    assert.deepEqual(data(B),pending);
+    const bind=(workspace:string,account:string)=>tx(workspace,
+      `SELECT nimmee_billing.bind_charge('${hold}','synthetic','${account}','${receipt}',10)`,'receipt_verifier');
+    query(bind(A,'account0'),'charge_binding_rejected');
+    query(bind(B,'wrong-account'),'charge_binding_rejected');
+    assert.deepEqual(data(B),pending);
+    query(bind(B,'account0'));
+    assert.deepEqual(data(B),{...pending,receipts:2});
+    assert.deepEqual(await reconcile(denied,403),{code:'unavailable'});
+    assert.deepEqual(data(B),{...pending,receipts:2});
+    assert.deepEqual(await reconcile(recovery,200),{state:'settled',replay:false});
+  }
+  assert.deepEqual(await reconcile(recovery,200),{state:'settled',replay:true});
+  assert.deepEqual(data(B),settled);
+  assert.equal(query(`SELECT reported,included,prepaid,operator_risk FROM nimmee_billing.settlement
+    WHERE workspace_id='${B}' AND hold_id='${hold}'`),'10|8|2|0');
+  assert.equal(query(`SELECT prepaid_used,prepaid_held FROM nimmee_billing.allowance
+    WHERE workspace_id='${B}' AND kind='month'`),'5|0');
+  assert.equal(query(`SELECT count(*) FROM fixture_result.outcome WHERE workspace='${B}' AND run_id='${child}'`),'0');
+  assert.equal(parentState(),originalParent);
+  assert.deepEqual(data(A),untouched);
+  assert.equal(unexpectedWork,0);
+});
