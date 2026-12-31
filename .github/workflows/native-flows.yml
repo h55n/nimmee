@@ -78,6 +78,14 @@ jobs:
           node --test apps/local/connector-account-selection/selection.test.ts packages/ui/connector-account-selection/view.test.ts
           node apps/local/connector-account-selection/browser.mjs
 
+      - name: Exercise routine retry and question review in sandboxed Chrome
+        run: |
+          set -euo pipefail
+          export PLAYWRIGHT_MODULE="file://$PWD/tools/journal-browser/node_modules/playwright-core/index.mjs"
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          node --test packages/ui/routine-retry-review/model.test.ts packages/ui/routine-question-review/model.test.ts
+          node packages/ui/routine-retry-review/browser.mjs
+          node packages/ui/routine-question-review/browser.mjs
   pinned-driver:
     if: github.event.repository.visibility == 'public' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-22.04
