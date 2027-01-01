@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="fixture-session" content="">
+  <meta name="fixture-page" content="">
+  <title>Private inspector fixture</title>
+  <link rel="stylesheet" href="/packages/ui/theme.css">
+  <link rel="stylesheet" href="/packages/ui/delegation-plan/view.css">
+  <link rel="stylesheet" href="/packages/ui/routine-missed-preview/preview.css">
+  <link rel="stylesheet" href="/packages/ui/human-task-inspection/view.css">
+  <link rel="stylesheet" href="/apps/local/inspector-host-integration/preview.css">
+</head>
+<body>
+  <header>
+    <p class="fixture-label">Private development fixture · Synthetic records</p>
+    <nav aria-label="Choose a synthetic record">
+      <button type="button" data-choose="plan">Delegation plan</button>
+      <button type="button" data-choose="routine">Saved routine</button>
+      <button type="button" data-choose="human-owner">Human task as owner</button>
+      <button type="button" data-choose="human-assignee">Human task as assignee</button>
+    </nav>
+  </header>
+  <main id="inspector"></main>
+  <aside aria-label="Fixture controls">
+    <button type="button" data-control="clear">Clear selection</button>
+    <button type="button" data-control="loss">Disconnect</button>
+    <button type="button" data-control="reconnect">Reconnect</button>
+    <button type="button" data-control="revoke">Revoke access</button>
+  </aside>
+  <script type="module" src="/apps/local/inspector-host-integration/client.ts"></script>
+</body>
+</html>
