@@ -98,7 +98,12 @@ try{
  await other.close();
  await page.getByRole("button",{name:"Switch workspace"}).click();await width(296);
  await page.getByRole("button",{name:"Switch device"}).click();await width(280);
+ async function checkContentWidth(){
+  const layout=await page.locator("#layout").boundingBox(),content=await page.locator("#content").boundingBox();
+  assert.ok(layout&&content&&content.width>layout.width/2,"Main content must keep the flexible column");
+ }
  await page.getByRole("button",{name:"Seed corrupt fixture preference"}).click();
+ await checkContentWidth();
  assert.ok(!(await toggle.isDisabled())&&await nav.isVisible()&&!(await separator.isVisible()));
  assert.match(await status.textContent(),/Temporary default layout.*not been overwritten/);
  const beforeFallback=await writes();assert.ok(Math.abs((await nav.boundingBox()).width-280)<1);
@@ -106,6 +111,7 @@ try{
  assert.equal(await writes(),beforeFallback);
  assert.equal(await page.evaluate(()=>localStorage.getItem('nimmee.sidebar-layout.v1:'+JSON.stringify(["fixture-viewer","fixture-b","fixture-other"]))),"invalid fixture record");
  await page.getByRole("button",{name:"Toggle fixture storage availability"}).click();
+ await checkContentWidth();
  assert.match(await status.textContent(),/storage is unavailable.*Temporary default/);assert.ok(await nav.isVisible()&&!(await separator.isVisible()));
  await toggle.click();assert.ok(!(await nav.isVisible()));await page.getByRole("button",{name:"Toggle fixture storage availability"}).click();
  assert.match(await status.textContent(),/invalid.*Temporary default/);assert.ok(await nav.isVisible());assert.equal(await writes(),beforeFallback);
