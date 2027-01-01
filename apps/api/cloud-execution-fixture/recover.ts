@@ -106,7 +106,8 @@ export async function recoverRetries(host:Host,cursor:string|null=null){
   return {settled,replayed,pending,more,cursor:next};
 }
 
-export async function openRecoveryPass(host:Host){
+export async function openRecoveryPass({url,session}:Host){
+  const host=Object.freeze({url,session});
   let cursor:string|null=null;
   let after:string|undefined;
   let running=false;
