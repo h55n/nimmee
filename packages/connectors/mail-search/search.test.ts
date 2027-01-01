@@ -318,31 +318,36 @@ test("sparse arrays, accessors and undeclared recipients rejected without invoki
     err("unavailable"),
   );
 });
-test("abort, deadline and late pages discard with no provider retry", async () => {
-  const f = fixture(1);
-  let calls = 0,
-    seen: AbortSignal | undefined,
-    release: (() => void) | undefined;
-  const orig = f.broker.page;
-  f.broker.page = async (...args) => {
-    calls++;
-    seen = args[3];
-    await new Promise<void>((r) => (release = r));
-    return orig(...args);
-  };
-  const s = new MailSearch(f.broker, { timeoutMs: 50 });
-  const abort = new AbortController();
-  const run = s.search(query, null, abort.signal);
-  await Promise.resolve();
-  abort.abort();
-  await assert.rejects(run, err("cancelled"));
-  assert.ok(seen?.aborted);
-  release?.();
-  await assert.rejects(s.search(query), err("timed-out"));
-  release?.();
-  assert.equal(calls, 2);
-  assert.equal(f.reads.length, 0);
-});
+for (const outcome of ["cancelled", "timed-out"] as const) {
+  test(`${outcome} search discards a late broker page without retry`, async () => {
+    const f = fixture(1);
+    const controller = new AbortController();
+    let calls = 0;
+    let seen: AbortSignal | undefined;
+    let release = () => {};
+    const hold = new Promise<void>((resolve) => { release = resolve; });
+    const original = f.broker.page;
+    f.broker.page = async (...args) => {
+      calls++;
+      seen = args[3];
+      if (outcome === "cancelled") controller.abort();
+      await hold;
+      return original(...args);
+    };
+    const search = new MailSearch(f.broker, { timeoutMs: 50, clock: () => 0 });
+    try {
+      await assert.rejects(search.search(query, null, controller.signal), err(outcome));
+      assert.ok(seen?.aborted);
+      assert.equal(f.pages.length, 0);
+    } finally {
+      release();
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(f.pages, [null]);
+    assert.equal(calls, 1);
+    assert.equal(f.reads.length, 0);
+  });
+}
 test("source exceptions do not expose error contents", async () => {
   const f = fixture(1);
   f.broker.page = async () => {

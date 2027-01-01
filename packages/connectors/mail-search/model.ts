@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { types } from "node:util";
 
 export interface Scope {
   workspace: string;
@@ -75,6 +76,7 @@ export function record(
   if (
     v === null ||
     typeof v !== "object" ||
+    types.isProxy(v) ||
     !([null, Object.prototype] as unknown[]).includes(Object.getPrototypeOf(v))
   )
     fail();
@@ -103,15 +105,12 @@ export function list<T>(
   max: number,
   convert: (x: unknown) => T,
 ): T[] {
-  if (
-    !Array.isArray(v) ||
-    v.length > max ||
-    Object.getPrototypeOf(v) !== Array.prototype ||
-    Reflect.ownKeys(v).length !== v.length + 1
-  )
+  if (types.isProxy(v) || !Array.isArray(v) || Object.getPrototypeOf(v) !== Array.prototype)
     fail();
+  const length = v.length;
+  if (length > max || Reflect.ownKeys(v).length !== length + 1) fail();
   const result: T[] = [];
-  for (let i = 0; i < v.length; i++) {
+  for (let i = 0; i < length; i++) {
     const d = Object.getOwnPropertyDescriptor(v, String(i));
     if (!d || !("value" in d) || !d.enumerable) fail();
     result.push(convert(d.value));
