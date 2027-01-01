@@ -36,6 +36,9 @@ test('current owner review and each artifact permission are required; no partial
   const f=await fixture(t),before=f.evidence(),original=f.mail.drafts.read;let reads=0;
   f.mail.drafts.read=function(scope,id){reads++;return original.call(this,scope,id);};
   try{await host(f,selectedId,async h=>{
+    const headers=Object.fromEntries(Array.from({length:25},(_,i)=>['x-fixture-'+i,'1']));
+    await unavailable(await request(h,{headers}));
+    assert.equal(reads,0);
     f.setSelected(false);await unavailable(await request(h));f.setSelected(true);
     f.setReadDraft(false);await unavailable(await request(h));f.setReadDraft(true);
     f.setReview(false);await unavailable(await request(h));f.setReview(true);assert.equal(reads,0);

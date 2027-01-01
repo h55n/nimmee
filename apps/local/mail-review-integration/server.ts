@@ -25,7 +25,7 @@ export async function startFixture(options:Readonly<{draftStore:LocalMailDraftSt
   if(!isFixtureTicket(session))throw new Error('Invalid fixture ticket');let origin='',hostname='',closed=false,hold:Hold|null=null;
   function admitted(req:IncomingMessage){if(header(req,'x-nimmee-fixture-session')!==session)return deny();}
   const server=createServer({maxHeaderSize:4096},(req,res)=>{void(async()=>{try{
-    if(header(req,'host')!==hostname)return deny();const supplied=header(req,'origin');if(supplied!==undefined&&supplied!==origin)return deny();
+    if(req.rawHeaders.length>48||header(req,'host')!==hostname)return deny();const supplied=header(req,'origin');if(supplied!==undefined&&supplied!==origin)return deny();
     const length=header(req,'content-length');if(header(req,'transfer-encoding')!==undefined||(length!==undefined&&length!=='0'))return deny();
     if(req.method!=='GET')throw new Refused(404);const path=req.url??'',asset=assets.get(path);
     if(asset){let body=asset.body;if(path==='/'){admitted(req);body=body.replace('<meta name="nimmee-fixture-session" content="">','<meta name="nimmee-fixture-session" content="'+session+'">');}send(res,200,asset.type,body);return;}
@@ -36,7 +36,7 @@ export async function startFixture(options:Readonly<{draftStore:LocalMailDraftSt
     const slot=hold;if(slot&&!slot.used){slot.used=true;slot.captured(Object.freeze({body,length:Buffer.byteLength(body),outcome:responseOutcome(res)}));const released=await slot.wait;if(hold===slot)hold=null;if(!released||closed)throw new Refused(503);}
     send(res,200,'application/json; charset=utf-8',body);
   }catch(error){send(res,error instanceof MailDraftReviewUnavailable?403:error instanceof Refused?error.status:503,'application/json; charset=utf-8','{"code":"unavailable"}');}})();});
-  server.requestTimeout=5000;server.headersTimeout=5000;server.keepAliveTimeout=500;server.maxHeadersCount=24;
+  server.requestTimeout=5000;server.headersTimeout=5000;server.keepAliveTimeout=500;server.maxHeadersCount=0;
   await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(options.port??0,'127.0.0.1',resolve);});
   const address=server.address();if(!address||typeof address==='string'){server.close();throw new Error('Fixture unavailable');}hostname=`127.0.0.1:${address.port}`;origin=`http://${hostname}`;
   function holdNextReview(){

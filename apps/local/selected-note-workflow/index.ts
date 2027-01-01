@@ -54,12 +54,15 @@ export function bindReviewedSelectedNote(database:DatabaseSync,editor:NoteEditor
   if(!connected||busy)return UNKNOWN;const captured=pending;
   if(!captured||typeof expectedViewKey!=='string'||expectedViewKey!==captured.viewKey){pending=null;return CHANGED;}
   busy=true;
+  let intakeStarted=false;
   try{
    const before=fresh();if(!sameText(before,captured.selected)){pending=null;return CHANGED;}
+   intakeStarted=true;
    const result=await intakeReviewedSelection(database,editor,session,binding,current),after=fresh();
-   if(!connected||!sameText(before,after)||result.state!=='ready'||result.contentType!=='text/plain'||result.length!==before.length||result.digest!==before.digest||typeof result.id!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}(?![\s\S])/.test(result.id)){pending=null;return UNKNOWN;}
+   if(!connected||!sameText(before,after)){pending=null;return UNKNOWN;}
+   if(result.state!=='ready'||result.contentType!=='text/plain'||result.length!==before.length||result.digest!==before.digest||typeof result.id!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}(?![\s\S])/.test(result.id))return UNKNOWN;
    return Object.freeze({status:'ready',length:result.length,digest:result.digest,contentType:'text/plain'});
-  }catch{pending=null;return UNKNOWN;}finally{busy=false;}
+  }catch{if(!intakeStarted)pending=null;return UNKNOWN;}finally{busy=false;}
  }
  return Object.freeze({readReview,store,disconnect(){connected=false;pending=null;}});
 }

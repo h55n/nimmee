@@ -29,7 +29,8 @@ test('native reviewed stage revocation retains reserved row; explicit same appro
  f.setHook(req=>{if(req.phase==='stage'&&req.observation==='before-selection'&&++stages===2)f.setApproved(false);});assert.deepEqual(await f.store(r.viewKey),{status:'unknown'});assert.equal(stages,2);assert.equal(f.rows().length,1);assert.equal(f.rows()[0].state,'reserved');assert.equal(f.rows()[0].content,null);
  f.setHook(undefined);f.setApproved(true);const resumed=reviewed(f.readReview());assert.equal((await f.store(resumed.viewKey)).status,'ready');assert.equal(f.rows().length,1);assert.deepEqual(Buffer.from(f.rows()[0].content as Uint8Array),bytes);assert.equal(f.counts().wholeReads,0);
 });
-test('native ready committed before disclosure loss is unknown, explicit fresh same review is idempotent',async t=>{
- const f=fixture(t);f.setApproved(true);const r=reviewed(f.readReview());f.setHook(req=>{if(req.phase==='before-disclosure')f.setApproved(false);});assert.deepEqual(await f.store(r.viewKey),{status:'unknown'});assert.equal(f.rows().length,1);const row=f.rows()[0];assert.equal(row.state,'ready');assert.deepEqual(f.readReview(),{status:'unavailable'});
- f.setHook(undefined);f.setApproved(true);f.reopen();const next=reviewed(f.readReview());assert.equal((await f.store(next.viewKey)).status,'ready');assert.deepEqual(f.rows(),[row]);assert.equal(f.counts().wholeReads,0);
+test('native ready committed before disclosure loss is unknown, same review key retries without a second row',async t=>{
+ const f=fixture(t);f.setApproved(true);const r=reviewed(f.readReview());f.setHook(req=>{if(req.phase==='before-disclosure')f.setApproved(false);});assert.deepEqual(await f.store(r.viewKey),{status:'unknown'});assert.equal(f.rows().length,1);const row=f.rows()[0];assert.equal(row.state,'ready');
+ f.setHook(undefined);f.setApproved(true);assert.equal((await f.store(r.viewKey)).status,'ready');assert.deepEqual(f.rows(),[row]);
+ f.reopen();const next=reviewed(f.readReview());assert.equal((await f.store(next.viewKey)).status,'ready');assert.deepEqual(f.rows(),[row]);assert.equal(f.counts().wholeReads,0);
 });
