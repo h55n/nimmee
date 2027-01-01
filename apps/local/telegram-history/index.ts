@@ -20,9 +20,12 @@ export type IngestResult={status:'stored'|'duplicate'|'stale'|'conflict'|'expire
 export interface HistoryItem {readonly messageId:string;readonly senderId:string;readonly sentAtMs:number;readonly sourceRevision:number;readonly body:string}
 export type PageResult={status:'page';items:readonly HistoryItem[];nextCursor:Cursor|null;retentionCutoffMs:number}|
   {status:'stale-cursor'|'suppressed'}|Denied|Unavailable|Invalid;
+export type LookupResult={readonly status:'found';readonly item:HistoryItem;readonly retentionCutoffMs:number}|
+  {status:'missing'}|Denied|Unavailable|Invalid;
 export interface LocalHistoryCache {
   readonly ingest:(scope:unknown,event:unknown)=>IngestResult;
   readonly search:(scope:unknown,page:unknown)=>PageResult;
+  readonly lookup:(scope:unknown,messageId:unknown)=>LookupResult;
   readonly maintenance:()=>{status:'ok'}|Unavailable;
   close():void;
 }
@@ -142,6 +145,20 @@ function page(db:DatabaseSync,scope:HistoryScope,input:PageRequest,clock:Clock):
   const nextCursor=rows.length>input.limit&&last?{messageId:last.messageId,sentAtMs:last.sentAtMs,fingerprint:mark}:null;
   return {status:'page',items,nextCursor,retentionCutoffMs:clock.cutoff};
 }
+function exactItem(db:DatabaseSync,scope:HistoryScope,messageId:string,clock:Clock):LookupResult{
+  if(suppressed(db,scope,clock))return {status:'missing'};
+  const row=db.prepare('SELECT message_id,sent_at_ms,source_revision,CAST(body AS BLOB) AS body_bytes FROM main.telegram_history WHERE '+MESSAGE+
+    " AND state='visible' AND sent_at_ms>? AND sent_at_ms<=?").get(...partition(scope),messageId,clock.cutoff,clock.now);
+  if(!row)return {status:'missing'};
+  if(row.message_id!==messageId||!(row.body_bytes instanceof Uint8Array)||row.body_bytes.length>4096)
+    throw new Error('invalid stored history');
+  const bytes=Buffer.from(row.body_bytes),body=bytes.toString('utf8');
+  if(!Buffer.from(body,'utf8').equals(bytes))throw new Error('invalid stored history');
+  const record=parseEvent({kind:'message',capturedScope:scope,messageId:row.message_id,sentAtMs:row.sent_at_ms,sourceRevision:row.source_revision,body});
+  if(!record||record.kind!=='message')throw new Error('invalid stored history');
+  return Object.freeze({status:'found',item:Object.freeze({messageId:record.messageId,senderId:scope.senderId,
+    sentAtMs:record.sentAtMs,sourceRevision:record.sourceRevision,body:record.body}),retentionCutoffMs:clock.cutoff});
+}
 
 export function openTelegramHistoryCache(path:string,mode:'create-new'|'open-existing',deps:HostDependencies):LocalHistoryCache{
   const limits=caps(deps);
@@ -176,6 +193,8 @@ export function openTelegramHistoryCache(path:string,mode:'create-new'|'open-exi
       const requested=parsePage(input);
       return requested?page(db,scope,requested,clock):{status:'invalid'};
     });},
+    lookup(subject,messageId){return scoped<LookupResult>(subject,'read',(scope,clock)=>
+      id(messageId)?exactItem(db,scope,messageId,clock):{status:'invalid'});},
     maintenance(){
       try{transaction(db,true,()=>{advance(db,now);});return {status:'ok'};}
       catch{return {status:'unavailable'};}
