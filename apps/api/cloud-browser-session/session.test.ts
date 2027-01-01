@@ -190,3 +190,21 @@ test('accepts one detached own-data observation without reading getters or mutat
   assert.ok(Object.isFrozen(proposed.next.owner));
   assert.ok(Object.isFrozen(proposed.receipt.scope));
 });
+
+test('only the current controlling actor can use a stream in each phase',()=>{
+  const replacement={...human,connectionId:'fixture-replacement'};
+  for(const phase of ['agent','draining','human','locked','unknown','revoked']){
+    const observation={...initial,phase,owner:['draining','human','locked'].includes(phase)?owner:null};
+    for(const actor of [human,replacement,agent,broker]){
+      for(const operation of ['agent_input','agent_observe','human_input']){
+        const authority={...auth(operation),actor};
+        const allowed=operation==='human_input'?phase==='human'&&actor===human:phase==='agent'&&actor===agent;
+        for(const generation of [11n,12n,13n]){
+          const result=evaluateBrowserSession(observation,authority,cmd(operation,generation,null),null);
+          assert.equal(result.kind,allowed&&generation===12n?'eligible':'denied',
+            [phase,actor.connectionId,operation,generation].join(' '));
+        }
+      }
+    }
+  }
+});
