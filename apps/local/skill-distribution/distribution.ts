@@ -1,5 +1,5 @@
 import {types} from "node:util";
-import {SkillError,type Pin,type SkillRegistry,type SkillScope,type SkillIntent} from "../skill-registry/registry.ts";
+import {SkillError,type Pin,SkillRegistry,type SkillReviewBroker,type SkillScope,type SkillIntent} from "../skill-registry/registry.ts";
 
 export type DistributionTarget=Readonly<{
   agent:string;expected:Pin|null;reviewId:string;reviewDigest:string;receiptKey:string;
@@ -74,8 +74,32 @@ function failure(agent:string,status:"conflict"|"capacity"|"unavailable"|"not_at
   return Object.freeze({agent,status});
 }
 
-export function distributeReviewedSkill(registry:SkillRegistry,currentScope:SkillScope,value:unknown):readonly DistributionOutcome[]{
+export interface DistributionBroker extends SkillReviewBroker {
+  disclose(scope:SkillScope,skill:string,digest:string,agents:readonly string[]):boolean;
+}
+
+export class DistributionRegistry extends SkillRegistry {
+  readonly #disclose:DistributionBroker["disclose"];
+  constructor(db:ConstructorParameters<typeof SkillRegistry>[0],broker:DistributionBroker){
+    if(typeof broker.disclose!=="function")throw new SkillError("unavailable");
+    super(db,broker);
+    this.#disclose=broker.disclose.bind(broker);
+  }
+  static supports(registry:SkillRegistry){return #disclose in registry;}
+  release(scope:SkillScope,request:DistributionRequest,results:readonly DistributionOutcome[]){
+    const agents=Object.freeze(results.filter(r=>r.status!=="unavailable"&&r.status!=="not_attempted").map(r=>r.agent));
+    const frozen=Object.freeze(results);
+    if(!agents.length)return frozen;
+    try{
+      if(this.#disclose(scope,request.skill,request.digest,agents)===true)return frozen;
+    }catch{}
+    return Object.freeze(results.map(r=>failure(r.agent,"unavailable")));
+  }
+}
+
+export function distributeReviewedSkill(registry:DistributionRegistry,currentScope:SkillScope,value:unknown):readonly DistributionOutcome[]{
   const {scope,request:r}=requestOf(currentScope,value);
+  if(!DistributionRegistry.supports(registry))throw new SkillError("unavailable");
   try{
     if(registry.readVersion(scope,r.skill,r.digest)===null)throw new SkillError("unavailable");
   }catch{return Object.freeze(r.targets.map(t=>failure(t.agent,"unavailable")))}
@@ -96,5 +120,5 @@ export function distributeReviewedSkill(registry:SkillRegistry,currentScope:Skil
       else{stopped=true;results.push(failure(t.agent,"unavailable"))}
     }
   }
-  return Object.freeze(results);
+  return DistributionRegistry.prototype.release.call(registry,scope,r,results);
 }

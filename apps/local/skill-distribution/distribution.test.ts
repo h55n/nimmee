@@ -5,9 +5,9 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {spawnSync} from "node:child_process";
-import {SkillError,SkillRegistry,type SkillIntent,type SkillReceipt,type SkillScope,type Target} from "../skill-registry/registry.ts";
+import {SkillError,type SkillIntent,type SkillReceipt,type SkillScope,type Target} from "../skill-registry/registry.ts";
 import {authority,agents,open,scope,skill,seed,select,edit,pin,snapshot} from "./fixture.ts";
-import type {DistributionRequest,DistributionOutcome} from "./distribution.ts";
+import {DistributionRegistry as SkillRegistry,type DistributionRequest,type DistributionOutcome} from "./distribution.ts";
 
 const worker=fileURLToPath(new URL("worker.ts",import.meta.url));
 function fixture(t:TestContext,known:readonly string[]=agents){
@@ -68,7 +68,7 @@ test("whole plain-request validation rejects duplicates, unknown fields, sparse 
   const {distributeReviewedSkill}=await import("./distribution.ts");
   const [a,b]=request.targets;
   let calls=0,getters=0,traps=0;
-  const counting=new SkillRegistry(db,{current:(s,target)=>{calls++;return broker.current(s,target)},approved:(...args)=>{calls++;return broker.approved(...args)}});
+  const counting=new SkillRegistry(db,{...broker,current:(s,target)=>{calls++;return broker.current(s,target)},approved:(...args)=>{calls++;return broker.approved(...args)}});
   const accessor=Object.defineProperty({...b},"receiptKey",{get(){getters++;return b.receiptKey}});
   const sparse=[a,,b],extra=Object.assign([a,b],{extra:true}),symbol=Object.assign({...b},{[Symbol("extra")]:true});
   const proxy=(value:object)=>new Proxy(value,{getPrototypeOf(source){traps++;return Reflect.getPrototypeOf(source)}});
@@ -137,7 +137,7 @@ test("all caller-owned request and scope data is snapshotted before broker callb
       }
       return broker.current(s,target);
     },
-    approved:broker.approved,
+    approved:broker.approved,disclose:broker.disclose,
   });
   const {distributeReviewedSkill}=await import("./distribution.ts");
   assert.deepEqual(distributeReviewedSkill(check,mutableScope,mutable),[success("agent-a",y,2),success("agent-b",y,2),success("agent-c",y,2)]);
@@ -151,7 +151,7 @@ test("later target authority lost after all preflight reads still stops remainin
       if(!changed&&target.kind==="editPin"&&target.agent==="agent-a"){changed=true;blocked.add("agent-b")}
       return broker.current(s,target);
     },
-    approved:broker.approved,
+    approved:broker.approved,disclose:broker.disclose,
   });
   const {distributeReviewedSkill}=await import("./distribution.ts");
   const before=snapshot(db);
@@ -226,4 +226,52 @@ test("unexpected or mismatched receipt is never returned as success and halts re
   const before=snapshot(db),fault=new BrokenReply(db,broker),result=distributeReviewedSkill(fault,scope,request);
   assert.deepEqual(result,[{agent:"agent-a",status:"unavailable"},{agent:"agent-b",status:"not_attempted"}]);
   assert.equal(snapshot(db).receipts.length,before.receipts.length+1);
+});
+
+test("revocation of an earlier agent while editing a later target withholds committed results",async t=>{
+  const {registry,db,approvals,broker,blocked,path}=fixture(t);
+  const {y}=seed(registry,approvals);
+  const request=select(registry,approvals,y,["agent-a","agent-b"],"inverse");
+  const {distributeReviewedSkill}=await import("./distribution.ts");
+  const before=snapshot(db);
+  const guarded=new SkillRegistry(db,{...broker,current:(s,target)=>{
+    if(target.kind==="editPin"&&target.agent==="agent-b")blocked.add("agent-a");
+    return broker.current(s,target);
+  }});
+  const result=distributeReviewedSkill(guarded,scope,request);
+  assert.deepEqual(result,request.targets.map(({agent})=>({agent,status:"unavailable"})));
+  const committed=snapshot(db);
+  assert.equal(committed.receipts.length,before.receipts.length+2);
+  assert.throws(()=>registry.readPin(scope,skill,"agent-a"),SkillError);
+  db.close();
+  const reopened=open(path,broker);
+  try{
+    assert.throws(()=>reopened.registry.readPin(scope,skill,"agent-a"),SkillError);
+    blocked.delete("agent-a");
+    assert.deepEqual(distributeReviewedSkill(reopened.registry,scope,request),[success("agent-a",y,2),success("agent-b",y,2)]);
+    assert.deepEqual(snapshot(reopened.db),committed);
+  }finally{reopened.db.close();}
+});
+
+test("missing or throwing disclosure authority never exposes protected outcomes",async t=>{
+  const {registry,db,approvals,broker}=fixture(t);
+  const {y}=seed(registry,approvals);
+  const request=select(registry,approvals,y,["agent-a","agent-b"],"disclosure");
+  const {distributeReviewedSkill}=await import("./distribution.ts");
+  const {SkillRegistry:Base}=await import("../skill-registry/registry.ts");
+  const before=snapshot(db);
+  assert.throws(()=>Reflect.apply(distributeReviewedSkill,undefined,[new Base(db,broker),scope,request]),SkillError);
+  assert.deepEqual(snapshot(db),before);
+  let calls=0;
+  let observed:unknown;
+  const guarded=new SkillRegistry(db,{...broker,disclose:(s,id,digest,selected)=>{
+    calls++;
+    observed=[s,id,digest,selected];
+    throw Error("offline");
+  }});
+  const result=distributeReviewedSkill(guarded,scope,request);
+  assert.equal(calls,1);
+  assert.deepEqual(observed,[scope,skill,y,['agent-a','agent-b']]);
+  assert.deepEqual(result,request.targets.map(({agent})=>({agent,status:"unavailable"})));
+  assert.equal(snapshot(db).receipts.length,before.receipts.length+2);
 });

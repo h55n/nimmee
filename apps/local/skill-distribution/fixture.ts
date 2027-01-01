@@ -1,6 +1,6 @@
 import {DatabaseSync} from "node:sqlite";
-import {SkillRegistry,type SkillScope,type SkillReviewBroker,type SkillIntent,type Pin,type SkillDocument} from "../skill-registry/registry.ts";
-import type {DistributionRequest} from "./distribution.ts";
+import {SkillRegistry,type SkillScope,type SkillIntent,type Pin,type SkillDocument} from "../skill-registry/registry.ts";
+import {DistributionRegistry,type DistributionBroker,type DistributionRequest} from "./distribution.ts";
 
 export const scope:SkillScope={workspace:"distribution-fixture",member:"fixture-member",authorityRevision:1};
 export const agents=["agent-a","agent-b","agent-c","agent-d"] as const;
@@ -8,16 +8,18 @@ const document:SkillDocument={title:"Fixture playbook",markdown:"Inert local fix
 export const skill="fixture-guide";
 export function authority(known:readonly string[]=agents,approvals=new Map<string,string>()){
   const blocked=new Set<string>();
-  const broker:SkillReviewBroker={
+  const broker:DistributionBroker={
     current:(s,t)=>s.workspace===scope.workspace&&s.member===scope.member&&s.authorityRevision===scope.authorityRevision&&
       (t.agent===undefined||known.includes(t.agent)&&!blocked.has(t.agent)),
+    disclose:(s,selectedSkill,_digest,selected)=>selectedSkill===skill&&s.workspace===scope.workspace&&s.member===scope.member&&
+      s.authorityRevision===scope.authorityRevision&&selected.every(agent=>known.includes(agent)&&!blocked.has(agent)),
     approved:(s,id,d)=>s.authorityRevision===scope.authorityRevision&&approvals.get(id)===d,
   };
   return {broker,approvals,blocked};
 }
-export function open(path:string,broker:SkillReviewBroker){
+export function open(path:string,broker:DistributionBroker){
   const db=new DatabaseSync(path,{timeout:3000,enableDoubleQuotedStringLiterals:false,enableForeignKeyConstraints:true});
-  return {db,registry:new SkillRegistry(db,broker)};
+  return {db,registry:new DistributionRegistry(db,broker)};
 }
 export function review(registry:SkillRegistry,approvals:Map<string,string>,intent:SkillIntent,id:string){
   const preview=registry.preview(scope,intent);

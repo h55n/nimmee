@@ -24,3 +24,7 @@ node apps/local/skill-distribution/benchmark.ts
 ```
 
 The new tests and benchmark retain newly created synthetic disposable fixture files under the selected temporary test location. They access no real user agent, skill, provider or credential. See `changes/116.md` and GitHub issue/PR for measured evidence and remaining platform/integration gates.
+
+## Final disclosure
+
+Construct DistributionRegistry with a trusted DistributionBroker. Its synchronous disclose decision must verify the current scope, version and all agents with protected outcomes together. Denial or an exception withholds those results. An unavailable result can follow a committed pin. Recheck authority and explicitly retry only with the original reviewed receipt keys.
