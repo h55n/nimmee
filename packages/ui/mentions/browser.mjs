@@ -5,8 +5,8 @@ const playwright=await import(process.env.PLAYWRIGHT_MODULE??"playwright");
 const preview=await startPreview();
 let browser;
 try {
-  browser=await playwright.chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,headless:true,args:["--disable-dev-shm-usage","--disable-gpu","--renderer-process-limit=2"]});
-  const context=await browser.newContext({viewport:{width:390,height:844},reducedMotion:"reduce"});
+  browser=await playwright.chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,headless:true,chromiumSandbox:true,args:["--disable-dev-shm-usage","--disable-gpu","--renderer-process-limit=2"]});
+  const context=await browser.newContext({viewport:{width:390,height:844},reducedMotion:"reduce",hasTouch:true});
   const page=await context.newPage();
   page.setDefaultTimeout(5000);
   const external=[],errors=[];
@@ -46,6 +46,8 @@ try {
   await field.evaluate(el=>el.dispatchEvent(new CompositionEvent("compositionend",{bubbles:true})));
   assert.equal(await matches.getByRole("button").count(),1);
   assert.equal(await page.locator("literal").count(),0);
+  await matches.getByRole("button").first().tap();
+  assert.match(await selected.textContent(),/Research/);
   await page.getByRole("button",{name:"Switch conversation"}).click();
   assert.equal(await field.inputValue(),"");
   assert.match(await matches.textContent(),/Different person/);
