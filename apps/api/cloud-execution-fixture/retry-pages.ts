@@ -81,6 +81,7 @@ test('private retry pagination binds cursors and resumes beyond the startup boun
   const worker=await startRetryRecoveryWorker(options);
   t.after(()=>worker.close());
   assert.deepEqual(worker.initial,{pending:0,replayed:0,settled:0,more:true});
+  assert.deepEqual(worker.startup,{pending:0,replayed:0,settled:0,more:false});
   assert.deepEqual(await worker.sweep(),{pending:0,replayed:0,settled:0,more:false});
   query(`UPDATE fixture_access.device SET active=false
     WHERE workspace='${B}' AND subject='${scopeB.owner}' AND device=1`);
