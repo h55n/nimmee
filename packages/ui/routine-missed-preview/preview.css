@@ -1,0 +1,21 @@
+.missed-preview {box-sizing:border-box;background:var(--surface,#fff);border:1px solid var(--divider,#d8e1df);border-radius:1rem;padding:clamp(.75rem,3vw,1.5rem);display:grid;gap:1rem;min-inline-size:0;max-inline-size:46rem;overflow-wrap:anywhere;line-height:1.5;color:var(--ink,#182b2c);font-family:var(--font,system-ui,sans-serif)}
+.missed-preview * {box-sizing:border-box}
+.missed-preview h2,.missed-preview h3,.missed-preview p {margin:0}
+.missed-preview h2 {font-size:1.5rem;line-height:1.2;margin-block:.3rem .55rem}
+.missed-preview h3 {font-size:1.1rem;line-height:1.35;margin-block:.25rem .6rem}
+.missed-kicker,.missed-summary>p {font-size:.8rem;font-weight:700;letter-spacing:.04em;color:var(--secondary,#526566)}
+.missed-preview>button {justify-self:start;color:var(--action,#006b60);font:inherit;font-weight:700;line-height:1.3;border:1px solid var(--input-boundary,#788c8b);background:var(--surface,#fff);padding:.55rem .8rem;border-radius:.5rem;min-block-size:44px;max-inline-size:100%;overflow-wrap:anywhere;cursor:pointer}
+.missed-preview>button:focus-visible {outline:3px solid var(--focus,#006b60);outline-offset:3px}
+.missed-preview>button[aria-disabled=true] {color:var(--secondary,#526566);cursor:default}
+.missed-status {color:var(--secondary,#526566)}
+.missed-results {display:grid;gap:1rem;min-inline-size:0}
+.missed-results:empty {display:none}
+.missed-summary,.missed-range,.missed-caveat {padding:clamp(.65rem,2vw,1rem);border:1px solid var(--divider,#d8e1df);border-radius:.65rem;background:var(--canvas,#f6f7f4)}
+.missed-preview dl {display:grid;gap:.3rem;margin:.7rem 0 0}
+.missed-preview dt {font-weight:700;color:var(--secondary,#526566)}
+.missed-preview dd {margin:0 0 .45rem;min-inline-size:0}
+.missed-preview time {font-family:var(--mono,monospace);overflow-wrap:anywhere;font-size:.92rem}
+.missed-preview ol {margin:.4rem 0 1rem;padding-inline-start:1.4rem}
+.missed-preview li {padding:.45rem 0;border-bottom:1px solid var(--divider,#d8e1df)}
+.missed-class {display:block;color:var(--secondary,#526566);font-size:.9rem;font-weight:650}
+@media(min-width:44rem){.missed-preview dl {grid-template-columns:minmax(8rem,1fr) minmax(0,1.3fr);gap:.5rem 1rem}}
