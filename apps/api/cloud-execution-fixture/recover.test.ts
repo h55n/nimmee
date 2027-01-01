@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type ServerResponse } from 'node:http';
 import { test, type TestContext } from 'node:test';
-import { recoverPending, recoverRetries } from './recover.ts';
+import { openRecoveryPass, recoverPending, recoverRetries } from './recover.ts';
 
 const row = (status = 'reconciling', day = 20) => ({
   run: randomUUID(), status, due: `2027-02-${String(day).padStart(2, "0")}T00:00:00.000000Z`
@@ -154,3 +154,72 @@ test('stops retry recovery when a reconciliation result is lost',async t=>{
   await assert.rejects(recoverRetries(host));
   assert.deepEqual(requests,[retryHistory(),retryReconcile(first.child)]);
 });
+
+const recoveryCursor = (page: number) => page.toString(16).padStart(64, '0');
+const recoveryHistory = (page: number) => retryHistory(page === 1 ? null : recoveryCursor(page - 1));
+
+function recoveryRows(page: number) {
+  return Array.from({length: 20}, (_, index) => retryRow(1000 - (page - 1) * 20 - index, 'waiting'));
+}
+
+const emptyRecovery = {settled: 0, pending: 0, replayed: 0};
+
+test('continues past five startup pages and bounds each recovery phase', async t => {
+  const first = {...recoveryRows(1)[0], status: 'reconciling'};
+  const sixth = {...recoveryRows(6)[0], status: 'reconciling'};
+  const twentySixth = {...recoveryRows(26)[0], status: 'reconciling'};
+  const pageRows = new Map([[1, first], [6, sixth], [26, twentySixth]]);
+  let page = 0;
+  const {host, requests} = await peer(t, (res, index) => {
+    if (index === 1) {
+      res.statusCode = 409;
+      res.end(JSON.stringify({code: 'conflict'}));
+    } else if (index === 7 || index === 28) {
+      res.end(JSON.stringify({state: 'settled', replay: index === 28}));
+    } else {
+      page++;
+      const rows = recoveryRows(page);
+      const candidate = pageRows.get(page);
+      if (candidate) rows[0] = candidate;
+      res.end(JSON.stringify({rows, next: page === 31 ? null : recoveryCursor(page)}));
+    }
+  });
+
+  const pass = await openRecoveryPass(host);
+  assert.deepEqual(pass.initial, {...emptyRecovery, pending: 1, more: true});
+  assert.deepEqual(pass.startup, {...emptyRecovery, pending: 1, settled: 1, more: true});
+  assert.deepEqual(requests, [recoveryHistory(1), retryReconcile(first.child),
+    ...Array.from({length: 5}, (_, i) => recoveryHistory(i + 2)), retryReconcile(sixth.child),
+    ...Array.from({length: 19}, (_, i) => recoveryHistory(i + 7))]);
+
+  assert.deepEqual(await pass.sweep(), {...emptyRecovery, replayed: 1, more: true});
+  assert.deepEqual(requests.slice(27), [recoveryHistory(26), retryReconcile(twentySixth.child),
+    ...Array.from({length: 4}, (_, i) => recoveryHistory(i + 27))]);
+  assert.deepEqual(await pass.sweep(), {...emptyRecovery, more: false});
+  assert.deepEqual(requests.slice(33), [recoveryHistory(31)]);
+});
+
+for (const failure of ['history denial', 'reconciliation denial', 'cursor reuse', 'row overlap']) {
+  test(`stops startup recovery on ${failure} after the first five pages`, async t => {
+    const prior = recoveryRows(5);
+    const current = recoveryRows(6);
+    current[0] = {...current[0], status: 'reconciling'};
+    if (failure === 'row overlap') current[0] = {...current[0], child: prior[19].child};
+    const {host, requests} = await peer(t, (res, index) => {
+      const page = index + 1;
+      if ((page === 6 && failure === 'history denial') || page === 7) {
+        res.statusCode = 403;
+        res.end(JSON.stringify({code: 'unavailable'}));
+        return;
+      }
+      const rows = page === 5 ? prior : page === 6 ? current : recoveryRows(page);
+      const next = recoveryCursor(page === 6 && failure === 'cursor reuse' ? 1 : page);
+      res.end(JSON.stringify({rows, next}));
+    });
+
+    await assert.rejects(openRecoveryPass(host));
+    const expected = Array.from({length: 6}, (_, i) => recoveryHistory(i + 1));
+    if (failure === 'reconciliation denial') expected.push(retryReconcile(current[0].child));
+    assert.deepEqual(requests, expected);
+  });
+}
