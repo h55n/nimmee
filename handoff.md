@@ -1,6 +1,15 @@
 # Handoff for Codex and NIMMEE
 
-## Resume from aa4f8ff
+## Resume from 6d93f41
+
+Refresh issue #4 and current main before claiming work. Codex owns recovery, authorization and billing. Keep #9 and #71 held. Do not replay source branches or change existing access.
+
+- #519, #521, #526 and #527 landed in that order after combined verification. Their private scope covers #118, #277, #104, #40/#342 and #93/#343.
+- #515 integrates #128/#130/#134/#142. #518 integrates #100/#335/#117. #523 covers #122, #535 covers #198/#211, #536 covers #511/#532/#533, #542 covers #110/#120 and #543 covers #112.
+- #544 through #546 landed on top of 63c1334. Next host work needs a fresh authorized selection, immediate retirement on disconnect and consistent history and inspection revisions. Keep #171 separate. NIMMEE should claim the specific adapter paths first.
+- Track root plan read-count labeling, physical screen-reader coverage and recurrence of Windows console startup refusal under concurrent load.
+
+## Historical handoff at aa4f8ff
 
 Check issue #4 for later claims. Codex owns recovery, authorization and billing. For #512 use startup.more for continuation and initial for first-sweep telemetry only. No daemon or live provider is enabled. NIMMEE owns the read adapter proposal and separate UI claims.
 

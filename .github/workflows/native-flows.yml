@@ -86,6 +86,15 @@ jobs:
           node --test packages/ui/routine-retry-review/model.test.ts packages/ui/routine-question-review/model.test.ts
           node packages/ui/routine-retry-review/browser.mjs
           node packages/ui/routine-question-review/browser.mjs
+      - name: Verify read-only delegation, missed-run and human-task inspectors
+        run: |
+          set -euo pipefail
+          export PLAYWRIGHT_MODULE="file://$PWD/tools/journal-browser/node_modules/playwright-core/index.mjs"
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          node --test packages/ui/delegation-plan/*.test.ts packages/ui/routine-missed-preview/*.test.ts
+          node packages/ui/delegation-plan/browser.mjs
+          node packages/ui/routine-missed-preview/browser.mjs
+          node packages/ui/human-task-inspection/browser.mjs
       - name: Verify private retry history in sandboxed Chrome
         run: |
           set -euo pipefail

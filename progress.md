@@ -1,4 +1,13 @@
-# Progress through aa4f8ff
+# Progress through 6d93f41
+
+## Private integration
+
+- #513 bounds startup retry discovery to 25 pages and 500 children. Continue manually if startup reports more. #515 and #519 integrate instruction previews, cached lookups and authority-bound skill receipts.
+- #518 and #535 cover mail search, drafts and selected note recovery. #523, #536 and #542 cover sidebar sizing, revision comparison, transcript navigation, retry history reads, mentions and slash edits.
+- #543 verifies offline storage before resume. #521 evaluates private browser control without executing it. #526 validates inert workflows. #527 binds memory receipts and uses trusted time for stream denial.
+- #544, #545 and #546 add read-only selected plan, missed-run and human-task views. Browser checks use synthetic data. Live host authorization, physical assistive technology and production dispatch remain unverified.
+
+## Earlier progress through aa4f8ff
 
 ## Private retry and conversation integration
 
