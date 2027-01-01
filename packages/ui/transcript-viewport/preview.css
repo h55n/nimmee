@@ -1,0 +1,11 @@
+:root {color-scheme:light dark; font-family:system-ui,sans-serif}
+* {box-sizing:border-box}
+body {margin:0;background:Canvas;color:CanvasText;padding:1rem}
+main {max-inline-size:47rem;margin-inline:auto}
+h1 {font-size:1.6rem;line-height:1.2;margin:.25rem 0}
+header p {margin:.4rem 0}
+.kicker {font-size:.8rem;font-weight:700}
+#fixture {display:flex;flex-wrap:wrap;gap:.4rem;margin-block:1rem}
+button {font:inherit;text-align:start;color:ButtonText;background:ButtonFace;border:1px solid currentColor;border-radius:.35rem;padding:.35rem .6rem;min-block-size:44px;max-inline-size:100%;overflow-wrap:anywhere}
+button:focus-visible {outline:3px solid Highlight;outline-offset:2px}
+[hidden] {display:none}
