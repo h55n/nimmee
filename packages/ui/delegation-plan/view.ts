@@ -36,8 +36,12 @@ export function mountPlanInspector(root: HTMLElement): PlanInspector {
     field("Original requester", value.requesterId); field("Assigned agent", value.agentId);
     field("Parent plan ID", value.parentId ?? "None (root)"); field("Handoff depth", String(value.depth));
     field("Plan version", String(value.version)); field("Recorded deadline (UTC)", value.deadline);
-    field("Declared read requirements", String(value.readCount));
-    const note = element("p", "Read requirements are metadata. No source was opened and no access was granted here. Handoff budget, availability, peer replies and final result are not provided in this view.");
+    const isRoot = value.kind === "anchor";
+    field(isRoot ? "Allowed reads in root plan" : "Read requirements declared in offer", String(value.readCount));
+    const readNote = isRoot
+      ? "The root plan records which reads an offer may request, not whether access is current. No source was opened and no access was granted here."
+      : "The offer records the reads it requests. It does not grant access or show that any source was opened.";
+    const note = element("p", readNote + " Handoff budget, availability, peer replies and final result are not provided in this view.");
     const briefTitle = element("h3", "Recorded request");
     const brief = element("div", value.kind === "anchor" ? "No request text is recorded on the root plan." : value.brief);
     brief.className = "ndp-request"; brief.tabIndex = 0; brief.dir = "auto";
