@@ -111,3 +111,39 @@ test('revocation callback during current-snapshot observation invalidates select
  assert.ok(adapter.select(ui));await adapter.refresh();assert.equal(adapter.read().rows.length,2);
  fire=true;assert.deepEqual(adapter.read().rows,[]);assert.equal(await adapter.refresh(),false);adapter.close();
 });
+
+test('retirement publishes only an empty view and refuses replacement work during notification',async()=>{
+ let requests=0;
+ const authority=source(binding(async()=>{requests++;return page;}));
+ const adapter=scopedRetryHistoryProposal(authority.value,()=>{
+   observations.push(adapter.read()); selections.push(adapter.select(ui)); work.push(adapter.refresh(),adapter.loadMore());
+ },2);
+ const observations:ReturnType<typeof adapter.read>[]=[],selections:boolean[]=[],work:Promise<boolean>[]=[];
+ assert.equal(adapter.select(ui),true);assert.equal(await adapter.refresh(),true);
+ authority.notify();
+ assert.equal(observations.length,1);assert.deepEqual(observations[0],{scope:undefined,online:true,mode:'unselected',rows:[],hasMore:false});
+ assert.deepEqual(selections,[false]);assert.deepEqual(await Promise.all(work),[false,false]);assert.equal(requests,1);
+ assert.equal(adapter.select(ui),true);adapter.close();
+});
+
+test('cancellation observers see empty state and cannot start reads while authority changes',async()=>{
+ for(const action of ['revoke','close','refresh'] as const){
+  let count=0,observed:ReturnType<typeof adapter.read>|undefined,reselected:boolean|undefined;
+  const nested:Promise<boolean>[]=[];
+  const authority=source(binding(async(_body,signal)=>{
+    count++;
+    if(count!==2)return page;
+    return new Promise(resolve=>signal.addEventListener('abort',()=>{
+      observed=adapter.read();reselected=adapter.select(ui);nested.push(adapter.refresh(),adapter.loadMore());resolve(page);
+    },{once:true}));
+  }));
+  const adapter=scopedRetryHistoryProposal(authority.value,()=>{},2);
+  assert.equal(adapter.select(ui),true);assert.equal(await adapter.refresh(),true);
+  const retired=adapter.loadMore();
+  if(action==='refresh')assert.equal(await adapter.refresh(),true);
+  else if(action==='close')adapter.close();else authority.set(undefined);
+  assert.deepEqual(observed,{scope:undefined,online:true,mode:'unselected',rows:[],hasMore:false});
+  assert.equal(reselected,false);assert.deepEqual(await Promise.all(nested),[false,false]);
+  assert.equal(await retired,false);assert.equal(count,action==='refresh'?3:2);adapter.close();
+ }
+});

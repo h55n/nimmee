@@ -49,6 +49,9 @@ function snapshot(raw:unknown):Snapshot|undefined{
 
 export function scopedRetryHistoryProposal(source:TrustedFixtureSource,onInvalidated:()=>void=()=>{},limit=20,maxRows=500){
   let selected:Snapshot|undefined,closed=false,online=true,lastClock=-1,authorityVersion=0;
+  let transition=0,clearing=false;
+  const emptyRows=Object.freeze([]);
+  const empty=()=>Object.freeze({scope:undefined,online,mode:online?'unselected' as const:'offline' as const,rows:emptyRows,hasMore:false});
   const vm=retryHistory(async(request:Request,signal:AbortSignal)=>{
     const start=requireCurrent();
     if(!start||!sameScope(start.scope,request.scope)||signal.aborted||
@@ -65,8 +68,11 @@ export function scopedRetryHistoryProposal(source:TrustedFixtureSource,onInvalid
   },limit,maxRows);
 
   function invalidate(notify=true){
-    authorityVersion++;selected=undefined;vm.select();
-    if(notify){try{onInvalidated();}catch{}}
+    authorityVersion++;selected=undefined;
+    if(transition>0 && clearing)return;
+    transition++;clearing=true;
+    try{vm.select();if(notify){try{onInvalidated();}catch{}}}
+    finally{clearing=false;transition--;}
   }
   function fresh():Snapshot|undefined{
     if(closed||!online)return;
@@ -91,25 +97,35 @@ export function scopedRetryHistoryProposal(source:TrustedFixtureSource,onInvalid
   }
   const detach=(()=>{try{const unsubscribe=source.subscribe(()=>invalidate());if(typeof unsubscribe!=='function')throw unavailable();return unsubscribe;}catch{closed=true;throw unavailable();}})();
   function select(raw?:unknown){
+    if(transition||closed)return false;
+    transition++;
+    try{
+    const version=authorityVersion+1;
     invalidate(false);
-    const version=authorityVersion,requested=readScope(raw),authorized=fresh();
+    const requested=readScope(raw),authorized=fresh();
     if(authorityVersion!==version||!requested||!authorized||!sameScope(requested,authorized.scope))return false;
     selected=authorized;
     return vm.select(requested);
+    }finally{transition--;}
   }
   async function read(which:'refresh'|'more'){
-    const start=requireCurrent();
-    if(!start)return false;
-    const result=await(which==='refresh'?vm.refresh():vm.loadMore());
+    if(transition)return false;
+    transition++;
+    let request:Promise<boolean>,start:Snapshot|undefined;
+    try{start=requireCurrent();if(!start)return false;
+      request=which==='refresh'?vm.refresh():vm.loadMore();
+    }finally{transition--;}
+    const result=await request;
     return requireCurrent()===start&&result;
   }
   function setOnline(value:boolean){
     if(value===online)return;
-    online=value;vm.setOnline(value);invalidate();
+    online=value;transition++;
+    try{invalidate();vm.setOnline(online);}finally{transition--;}
   }
   return Object.freeze({
     select,setOnline,refresh:()=>read('refresh'),loadMore:()=>read('more'),
-    read(){requireCurrent();return vm.read();},
+    read(){return !transition&&requireCurrent()?vm.read():empty();},
     close(){if(!closed){closed=true;invalidate();try{detach();}catch{}}}
   });
 }
