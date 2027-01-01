@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Conversation reading preview</title>
+<link rel="stylesheet" href="/preview.css">
+<link rel="stylesheet" href="/viewport.css">
+</head>
+<body>
+<main>
+  <header><p class="kicker">Conversation workspace</p><h1>Read at your pace</h1><p>Local preview with fictional messages. No live conversation is connected.</p></header>
+  <div id="fixture">
+    <button id="append" type="button">Add sample message</button>
+    <button id="expand" type="button">Expand earlier sample</button>
+    <button id="switch" type="button">Switch example conversation</button>
+    <button id="stale" type="button">Deliver old example</button>
+  </div>
+  <div id="transcript"></div>
+</main>
+<script type="module" src="/preview.ts"></script>
+</body>
+</html>
