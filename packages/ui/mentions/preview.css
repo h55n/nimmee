@@ -1,0 +1,12 @@
+main{max-inline-size:46rem;margin:auto;padding:clamp(1rem,4vw,2.5rem);display:grid;gap:1rem}
+.controls{display:flex;flex-wrap:wrap;gap:.5rem}
+button,input{max-inline-size:100%;min-block-size:2.75rem;border:1px solid var(--input-boundary);border-radius:.65rem;padding:.65rem .85rem;background:var(--surface);overflow-wrap:anywhere}
+button:hover:enabled{background:var(--accent-wash)}
+.mention-picker,.projection{background:var(--surface);border:1px solid var(--divider);border-radius:1rem;padding:1rem;display:grid;gap:.9rem;min-inline-size:0}
+.mention-picker label{display:grid;gap:.35rem}
+.mention-picker ul{list-style:none;padding:0;margin:0;display:grid;gap:.5rem}
+.mention-picker li{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;min-inline-size:0}
+.mention-picker li span{flex:1;min-inline-size:0;overflow-wrap:anywhere}
+.mention-picker ul[aria-label="Matching members"] button{inline-size:100%;text-align:start}
+.mention-picker [role=status]{color:var(--secondary)}
+.projection pre{white-space:pre-wrap;overflow-wrap:anywhere;max-inline-size:100%;margin:0;font-family:var(--mono)}
