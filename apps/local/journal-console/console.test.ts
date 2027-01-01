@@ -13,7 +13,7 @@ import {digest,intentDigest,type NoteIntent} from "../src/fake-provider.ts";
 const entry=fileURLToPath(new URL("./cli.ts",import.meta.url));
 const crash=fileURLToPath(new URL("./crash-fixture.ts",import.meta.url));
 const beforeDelivery=fileURLToPath(new URL("./dispatch-crash-fixture.ts",import.meta.url));
-import {createPrivateTestRoot} from "./private-test-root.ts";
+import {createPrivateTestRoot,createUntrustedTestSidecar} from "./private-test-root.ts";
 const parent=process.env.NIMMEE_CONSOLE_TEST_ROOT??tmpdir();
 const root=process.platform==="win32"?createPrivateTestRoot(parent):parent;
 const fresh=()=>mkdtempSync(join(root,"nimmee-console-test-"));
@@ -204,4 +204,17 @@ test("resume leaves nonempty unidentified databases byte-for-byte unchanged",asy
     assert.ok(before.equals(readFileSync(file)));
     assert.equal(failure.code,"incompatible_fixture");
   }
+});
+
+test("Windows refuses an untrusted existing sidecar before resume",{skip:process.platform!=="win32"},async t=>{
+  const dir=fresh(),session=await opened(t,dir);
+  session.c.end();await session.c.done;
+  const file=join(dir,"fixture.sqlite");
+  const before=readFileSync(file);
+  createUntrustedTestSidecar(dir);
+  const resume=child(t,dir,["resume",session.review.runId]);
+  assert.equal((await resume.see("error")).code,"private_fixture_directory_required");
+  assert.equal((await resume.done).code,1);
+  assert.ok(before.equals(readFileSync(file)));
+  assert.ok(existsSync(join(dir,"fixture.sqlite-journal")));
 });

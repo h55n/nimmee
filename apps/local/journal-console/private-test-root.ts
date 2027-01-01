@@ -25,3 +25,22 @@ $null = [System.IO.Directory]::CreateDirectory($path,$acl)
   if(result.status!==0||result.stdout!=="created")throw Error("Private test directory unavailable");
   return join(parent,name);
 }
+
+export function createUntrustedTestSidecar(directory:string){
+  const system=process.env.SystemRoot;
+  if(!system||!/^[A-Za-z]:\\Windows$/i.test(system))throw Error("Windows system directory unavailable");
+  const script=String.raw`
+$ErrorActionPreference = 'Stop'
+$acl = [System.Security.AccessControl.FileSecurity]::new()
+$nobody = [System.Security.Principal.SecurityIdentifier]::new('S-1-0-0')
+$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($nobody,'Read','Allow'))
+$path = [System.IO.Path]::Combine([System.Environment]::CurrentDirectory,'fixture.sqlite-journal')
+$stream = [System.IO.FileStream]::new($path,'CreateNew',[System.Security.AccessControl.FileSystemRights]::Write,'None',4096,'None',$acl)
+$stream.Dispose()
+[Console]::Write('created')
+`;
+  const result=spawnSync(join(system,"System32","WindowsPowerShell","v1.0","powershell.exe"),
+    ["-NoLogo","-NoProfile","-NonInteractive","-Command",script],
+    {cwd:directory,timeout:10000,windowsHide:true,encoding:"utf8"});
+  if(result.status!==0||result.stdout!=="created")throw Error("Synthetic sidecar unavailable");
+}
