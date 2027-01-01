@@ -145,6 +145,17 @@ jobs:
           export PROFILE_DIR="$SCREENSHOT_DIR/profile"
           node --test packages/ui/sidebar-layout/model.test.ts
           node packages/ui/sidebar-layout/browser.mjs
+      - name: Check composer selection and touch input
+        run: |
+          set -euo pipefail
+          CHROMIUM_PATH="$(command -v google-chrome)"
+          CHROMIUM_SHA256="$(sha256sum "$CHROMIUM_PATH" | cut -d " " -f 1)"
+          SCREENSHOT_DIR="$(mktemp -d "$RUNNER_TEMP/composer.XXXXXXXX")"
+          export CHROMIUM_PATH CHROMIUM_SHA256 SCREENSHOT_DIR
+          export PROFILE_DIR="$SCREENSHOT_DIR/profile"
+          node --test packages/ui/composer/*.test.ts packages/ui/mentions/*.test.ts packages/ui/slash-completion/*.test.ts
+          PLAYWRIGHT_MODULE="file://$PWD/tools/journal-browser/node_modules/playwright-core/index.mjs" node packages/ui/mentions/browser.mjs
+          PLAYWRIGHT_MODULE="$PWD/tools/journal-browser/node_modules/playwright-core" node packages/ui/slash-completion/browser.mjs
   pinned-driver:
     if: github.event.repository.visibility == 'public' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-22.04
