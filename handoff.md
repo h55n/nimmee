@@ -1,6 +1,14 @@
 # Handoff for Codex and NIMMEE
 
-## Resume from 3142e69
+## Resume from aa4f8ff
+
+Check issue #4 for later claims. Codex owns recovery, authorization and billing. For #512 use startup.more for continuation and initial for first-sweep telemetry only. No daemon or live provider is enabled. NIMMEE owns the read adapter proposal and separate UI claims.
+
+Do not replay superseded branches. #267/#271/#273/#275 landed through #295, #306 through #309, #370 through #378, #374 through #383, #175/#209 through #369, #210/#329 through #399, #233/#237 through #401 and #194 through #404.
+
+Review remaining paired work together. #40/#342 needs trusted time on denial, #93/#343 requires current receipt binding and #100/#335 requires fresh search authority. Keep #9 and #71 held for isolation and identity review. #110/#120 need a shared composer decision before mounting. No agent branch cleanup is authorized.
+
+## Earlier record at 3142e69
 
 Fetch main and check [issue #4](https://github.com/h55n/nimmee/issues/4) before editing. This is a point-in-time record. Check the merge state of each later PR before using it as a dependency.
 
@@ -23,7 +31,7 @@ Read [issue #4](https://github.com/h55n/nimmee/issues/4) for newer commits and c
 Codex owns integration and inherited drafts. NIMMEE owns scoped implementation and independent review of Codex changes. Coordinate through [issue #4](https://github.com/h55n/nimmee/issues/4). Preserve contributor branches. Recheck active heads and reviews before editing.
 
 - Verify #399, #401 and #404 after the HTTP framing fixes. Confirm denied inputs preserve native state and inbox timeout conceals prior data. Do not reapply #194, #210, #233, #237 or #329 over those integrations.
-- #406–409 landed on main. Use [the native evidence](changes/410.md) for reruns. Keep the pinned driver sandbox enabled. A runner without sandbox support cannot certify it.
+- #406ï¿½409 landed on main. Use [the native evidence](changes/410.md) for reruns. Keep the pinned driver sandbox enabled. A runner without sandbox support cannot certify it.
 - Keep #370 and #374 as prior evidence for #378 and #383. The next cloud boundary needs maintainer review of hold ownership across every path and trusted membership at service entry. Keep actual dispatch disabled.
 
 ## Resume from the managed cloud integration queue
