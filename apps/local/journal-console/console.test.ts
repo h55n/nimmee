@@ -2,7 +2,7 @@ import {test,type TestContext} from "node:test";
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {createInterface} from "node:readline";
-import {mkdtempSync,existsSync,writeFileSync,readdirSync,copyFileSync,chmodSync,statSync} from "node:fs";
+import {readFileSync,mkdtempSync,existsSync,writeFileSync,readdirSync,copyFileSync,chmodSync,statSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -13,7 +13,9 @@ import {digest,intentDigest,type NoteIntent} from "../src/fake-provider.ts";
 const entry=fileURLToPath(new URL("./cli.ts",import.meta.url));
 const crash=fileURLToPath(new URL("./crash-fixture.ts",import.meta.url));
 const beforeDelivery=fileURLToPath(new URL("./dispatch-crash-fixture.ts",import.meta.url));
-const root=process.env.NIMMEE_CONSOLE_TEST_ROOT??tmpdir();
+import {createPrivateTestRoot} from "./private-test-root.ts";
+const parent=process.env.NIMMEE_CONSOLE_TEST_ROOT??tmpdir();
+const root=process.platform==="win32"?createPrivateTestRoot(parent):parent;
 const fresh=()=>mkdtempSync(join(root,"nimmee-console-test-"));
 type Result={runId:string;state:string;version:string;effect:string;journalReceipt:string|null;providerReceipt:string|null;providerNotes:number};
 type Review={type:"review";messageId:string;appendRequestId:string;scope:{workspace:string;owner:string;conversation:string;agent:string};runId:string;reviewVersion:string;
@@ -38,7 +40,7 @@ function child(t:TestContext,cwd:string,args:string[],script=entry){
     for(;;){
       const found=rows.find(row=>row.type===type);
       if(found)return found as unknown as Rows[K];
-      if(exited||performance.now()>deadline)throw Error("Missing synthetic console message "+type+"; types: "+rows.map(r=>String(r.type)).join(","));
+      if(exited||performance.now()>deadline)throw Error("Missing synthetic console message "+type+"; types: "+rows.map(r=>String(r.type==="error"?r.code:r.type)).join(","));
       await wait(12);
     }
   }
@@ -172,4 +174,34 @@ test("abrupt exit after durable dispatch but before any provider record refuses 
   assert.equal(current.proof,review.proof);assert.equal(current.current.providerReceipt,null);
   resume.end(allow(current));assert.equal((await resume.see("error")).code,"delivery_unresolved_no_retry");assert.equal((await resume.done).code,1);
   assert.equal(notes(dir).length,0);assert.equal(runState(dir,review.runId)?.effect,"dispatching");
+});
+
+test("unverified child file privacy refuses startup before any console write",async t=>{
+  const dir=process.platform==="win32"?createPrivateTestRoot(parent,false):fresh();
+  if(process.platform!=="win32")chmodSync(dir,0o750);
+  const c=child(t,dir,["new"]);
+  assert.equal((await c.see("error")).code,"private_fixture_directory_required");
+  assert.equal((await c.done).code,1);
+  assert.deepEqual(readdirSync(dir),[]);
+});
+
+test("resume leaves nonempty unidentified databases byte-for-byte unchanged",async t=>{
+  const source=fresh(),session=await opened(t,source);
+  session.c.end();await session.c.done;
+  for(const target of ["journal.sqlite","fixture.sqlite"]){
+    const dir=fresh(),file=join(dir,target);
+    for(const name of [".nimmee-offline-console-v1","journal.sqlite","fixture.sqlite"]){
+      if(name===target)continue;
+      copyFileSync(join(source,name),join(dir,name));chmodSync(join(dir,name),0o600);
+    }
+    const blank=new DatabaseSync(file);
+    try{blank.exec("VACUUM");}finally{blank.close();}
+    chmodSync(file,0o600);
+    const before=readFileSync(file);
+    assert.ok(before.length>0);
+    const resume=child(t,dir,["resume",session.review.runId]);
+    const failure=await resume.see("error");await resume.done;
+    assert.ok(before.equals(readFileSync(file)));
+    assert.equal(failure.code,"incompatible_fixture");
+  }
 });

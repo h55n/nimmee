@@ -32,3 +32,5 @@ npm run demo
 ```
 
 Actual child processes drive the terminal through stdin/stdout and independently read each disposable SQLite provider record. Test-only crash entrypoints exercise the core journal's existing fault hooks before and after provider commit; they are not configurable operator commands. For controlled local verification, the trusted test host can set `NIMMEE_CONSOLE_TEST_ROOT` to a private test directory. Tests retain only new disposable synthetic fixtures; no cleanup/deletion is requested. Actual provider, user account, authenticated UI and native execution remain disabled. No product acceptance or production capability is claimed.
+
+Windows startup checks the directory, inheritance and each existing file through a read-only Windows PowerShell ACL query. Unavailable or inconclusive checks stop startup. Resume opens both databases read-only to verify the application, version, provider identity and recorded message before using the normal journal constructors. The trusted host must ensure exclusive storage throughout the session.

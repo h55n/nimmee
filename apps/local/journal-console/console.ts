@@ -4,7 +4,7 @@ import {FakeNoteProvider,digest,intentDigest} from "../src/fake-provider.ts";
 import {JournalError} from "../src/database.ts";
 import {parseCommand,parseVersioned,v1,WireError} from "../../../packages/contracts/v1/wire.ts";
 import {BoundedLines,ConsoleError,MAX_TEXT,MAX_DECISION,safeLine} from "./input.ts";
-import {SCOPE,paths,createMarker,readMarker,uuid} from "./storage.ts";
+import {SCOPE,paths,createMarker,readMarker,verifyResume,uuid} from "./storage.ts";
 
 const PAGE=16,MAX_PAGES=8;
 type Emit=(value:unknown)=>Promise<void>;
@@ -79,6 +79,7 @@ export async function runConsole(args:readonly string[],input:Readable,output:Wr
       await emit({type:"created",runId:run.id,messageId:marker.messageId,appendRequestId:marker.appendRequestId});
     }else{
       marker=readMarker(files.marker);
+      verifyResume(files,marker);
       provider=new FakeNoteProvider(files.provider);
       if(provider.id!==marker.providerId)throw new ConsoleError("wrong_fixture_provider");
       journal=new LocalJournal(files.journal,SCOPE.workspace,SCOPE.owner,{fault:testFault});
