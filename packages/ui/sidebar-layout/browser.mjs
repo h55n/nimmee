@@ -10,13 +10,16 @@ assert.ok(executable&&profile&&screenshotDir,"Use an authorized existing Chromiu
 assert.ok(!existsSync(profile));
 const hash=createHash("sha256");for await(const b of createReadStream(executable))hash.update(b);
 assert.equal(hash.digest("hex"),process.env.CHROMIUM_SHA256);
+import {waitForCapacity} from '../../../tools/journal-browser/resource-gate.mjs';
 function gate(label,initial=false){
+ return waitForCapacity(label,()=>{
  const f=statfsSync(screenshotDir),free=f.bavail*f.bsize,
    mem=Number(readFileSync("/proc/meminfo","utf8").match(/^MemAvailable:\s+(\d+)\s+kB/m)?.[1])*1024,load=loadavg()[0],cores=availableParallelism();
  console.log(JSON.stringify({label,free,mem,load,cores}));
- assert.ok(free>=3*1024**3+(initial?48*1024**2:0)&&mem>=3.5*1024**3&&load<=Math.max(2,cores*.65),"Resource gate not met: "+label);
+ return free>=3*1024**3+(initial?48*1024**2:0)&&mem>=3.5*1024**3&&load<=Math.max(2,cores*.65);
+ });
 }
-gate("before-launch",true);
+await gate("before-launch",true);
 const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE??"playwright");
 let preview,context;
 try{
@@ -78,7 +81,7 @@ try{
  await toggle.click();await nav.waitFor();assert.ok(Math.abs((await nav.boundingBox()).width-358)<1);
  assert.equal(await writes(),beforeResponsive);
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
- gate("before-mobile-evidence");
+ await gate("before-mobile-evidence");
  await page.screenshot({path:join(screenshotDir,"mobile-390.png")});
  await toggle.click();assert.ok(!(await nav.isVisible()));
  await page.setViewportSize({width:1440,height:900});await width(480);assert.equal(await writes(),beforeResponsive);
@@ -124,7 +127,7 @@ try{
  }
  await width(345);await page.emulateMedia({colorScheme:"dark"});
  assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue("--canvas").trim()),"#141b1c");
- gate("before-desktop-evidence");
+ await gate("before-desktop-evidence");
  await page.screenshot({path:join(screenshotDir,"desktop-dark-1440.png")});
  const headers=await fetch(preview.url);
  assert.match(headers.headers.get("content-security-policy")??"",/connect-src 'none'/);
