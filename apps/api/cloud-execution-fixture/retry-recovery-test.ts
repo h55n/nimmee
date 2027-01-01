@@ -81,6 +81,21 @@ test('retry recovery requires a scoped grant and independently verified charge',
   assert.deepEqual((await startup()).initial,{...empty,pending:cold?0:1});
   assert.deepEqual(await reconcile(excluded,403),{code:'unavailable'});
   assert.deepEqual(await reconcile(denied,403),{code:'unavailable'});
+  const rights={canRead:true,canReconcile:true};
+  const changing=await startCloudExecutionFixture({psql,socketDirectory,scope:scopeB,now:()=>clock,
+    schedule:blocked,refresh:blocked,enrollment:{device:1,memberRevision:1,deviceRevision:2},
+    grant:()=>({...scopeB,expiresAtMs:clock+60000,canWake:false,canAdmit:false,...rights})});
+  t.after(()=>changing.close());
+  assert.deepEqual(await history(changing),await history(reader));
+  assert.deepEqual(await reconcile(changing,cold?200:409),cold?{state:'settled',replay:true}:{code:'conflict'});
+  rights.canReconcile=false;
+  async function verifyWithdrawal(){
+    assert.deepEqual(await reconcile(changing,403),{code:'unavailable'});
+    assert.deepEqual(await history(changing),await history(reader));
+    rights.canRead=false;
+    assert.deepEqual(await history(changing,403),{code:'unavailable'});
+    rights.canRead=true;
+  }
   if(!cold){
     assert.deepEqual(await reconcile(recovery,409),{code:'conflict'});
     assert.deepEqual(data(B),pending);
@@ -90,6 +105,7 @@ test('retry recovery requires a scoped grant and independently verified charge',
     query(bind(B,'wrong-account'),'charge_binding_rejected');
     assert.deepEqual(data(B),pending);
     query(bind(B,'account0'));
+    await verifyWithdrawal();
     assert.deepEqual(data(B),{...pending,receipts:2});
     assert.deepEqual(await reconcile(denied,403),{code:'unavailable'});
     assert.deepEqual(data(B),{...pending,receipts:2});
@@ -109,6 +125,12 @@ test('retry recovery requires a scoped grant and independently verified charge',
   }
   assert.deepEqual(await history(reader),{rows:[{child,parent,status:'settled'}],next:null});
   assert.deepEqual(await reconcile(recovery,200),{state:'settled',replay:true});
+  await verifyWithdrawal();
+  assert.deepEqual(data(B),settled);
+  rights.canRead=false;
+  rights.canReconcile=true;
+  assert.deepEqual(await reconcile(changing,200),{state:'settled',replay:true});
+  assert.deepEqual(await history(changing,403),{code:'unavailable'});
   assert.deepEqual(data(B),settled);
   assert.equal(query(`SELECT reported,included,prepaid,operator_risk FROM nimmee_billing.settlement
     WHERE workspace_id='${B}' AND hold_id='${hold}'`),'10|8|2|0');
