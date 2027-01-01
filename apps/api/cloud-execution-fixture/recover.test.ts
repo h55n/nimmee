@@ -223,3 +223,25 @@ for (const failure of ['history denial', 'reconciliation denial', 'cursor reuse'
     assert.deepEqual(requests, expected);
   });
 }
+
+test('manual continuation stays with its opening peer and discards a denied cursor',async t=>{
+  const original=await peer(t,(res,index)=>{
+    if(index===25){
+      res.statusCode=403;
+      res.end(JSON.stringify({code:'unavailable'}));
+      return;
+    }
+    res.end(JSON.stringify(index<25
+      ? {rows:recoveryRows(index+1),next:recoveryCursor(index+1)}
+      : {rows:[],next:null}));
+  });
+  const replacement=await peer(t,res=>res.end(JSON.stringify({rows:[],next:null})));
+  const input={...original.host};
+  const pass=await openRecoveryPass(input);
+  assert.equal(pass.startup.more,true);
+  Object.assign(input,replacement.host);
+  await assert.rejects(pass.sweep(),/Recovery unavailable/);
+  assert.deepEqual(await pass.sweep(),{...emptyRecovery,more:false});
+  assert.deepEqual(original.requests.slice(25),[recoveryHistory(26),recoveryHistory(1)]);
+  assert.deepEqual(replacement.requests,[]);
+});
