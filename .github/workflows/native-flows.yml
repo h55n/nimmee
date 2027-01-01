@@ -100,6 +100,16 @@ jobs:
           export CHROMIUM_PATH="$(command -v google-chrome)"
           node --test apps/local/routine-question-workflow/host.test.ts packages/ui/routine-result-review/model.test.ts
           node packages/ui/routine-result-review/browser.mjs
+      - name: Verify revision comparison, transcript scrolling and history invalidation
+        run: |
+          set -euo pipefail
+          export PLAYWRIGHT_MODULE="file://$PWD/tools/journal-browser/node_modules/playwright-core/index.mjs"
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          export REVISION_SCREENSHOT_DIR="$RUNNER_TEMP/revision-comparison"
+          export TRANSCRIPT_SCREENSHOT_PATH="$RUNNER_TEMP/transcript.png"
+          node --test packages/ui/revisions/*.test.ts packages/ui/transcript-viewport/*.test.ts packages/ui/routine-retry-history/*.test.ts
+          node packages/ui/revisions/comparison-browser.mjs
+          node packages/ui/transcript-viewport/browser.mjs
       - name: Verify scoped sidebar preferences in a disposable Chrome profile
         run: |
           set -euo pipefail
