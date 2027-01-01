@@ -35,6 +35,9 @@ function authority(){
   const broker:Broker={
     authorize(s,_w,op){return flags.active && owners.has(s.ownerId) && s.authorizationRevision===flags.auth &&
       s.policyRevision===flags.policy && (flags.editing || op==='inspect');},
+    current(s,w,op,refs,review){return broker.authorize(s,w,op)&&
+      (review===null||flags.reviewing&&JSON.stringify(accepted.get(review.reviewId))===JSON.stringify(review))&&
+      refs.every(ref=>!blocked.has(ref.kind+':'+ref.refId));},
     visibleReference(_s,_w,r){return !blocked.has(r.kind+':'+r.refId);},
     confirmReview(r){flags.reviews++;return flags.reviewing && JSON.stringify(accepted.get(r.reviewId))===JSON.stringify(r);},
   };
@@ -229,7 +232,7 @@ const childCode=`
   import { DatabaseSync } from 'node:sqlite';
   import { WorkflowDefinitions } from ${JSON.stringify(entryUrl)};
   const [path,s,req,approval,mode]=JSON.parse(process.argv[1]);
-  const store=new WorkflowDefinitions(path,{authorize:()=>true,visibleReference:()=>true,
+  const store=new WorkflowDefinitions(path,{authorize:()=>true,visibleReference:()=>true,current:(_s,_w,_op,_refs,r)=>r===null||(r.reviewId===approval.id&&r.digest===approval.digest),
     confirmReview:r=>r.reviewId===approval.id && r.digest===approval.digest});
   if(mode==='before' || mode==='after'){
     const exec=DatabaseSync.prototype.exec;
@@ -290,4 +293,52 @@ test('process exit before SQL commit rolls back the complete write; after commit
   assert.equal(flow.apply(owner,req,a).replay,true);
   assert.equal(h.flags.reviews,0);
   assert.deepEqual(counts(path),[1,1,1]);
+}));
+
+test('later reference checks cannot retire earlier visibility or operation authority unnoticed',()=>opened((flow,h,path)=>{
+  const req=create(),approval=h.attest(flow,req,'aggregate');
+  let invalidate:'operation'|'reference'|null=null;
+  const reader=new WorkflowDefinitions(path,{...h.broker,visibleReference(s,w,ref){
+    const allowed=h.broker.visibleReference(s,w,ref);
+    if(ref.refId==='result_stop'){
+      if(invalidate==='reference')h.blocked.add('agent:agent_alpha');
+      if(invalidate==='operation')h.flags.active=false;
+    }
+    return allowed;
+  }});
+  try{
+    invalidate='reference';
+    assert.throws(()=>reader.preview(owner,req),/workflow_not_found/);
+    h.blocked.clear();
+    invalidate='operation';
+    assert.throws(()=>reader.apply(owner,req,approval),/workflow_not_found/);
+    assert.deepEqual(counts(path),[0,0,0]);
+    h.flags.active=true;
+    flow.apply(owner,req,approval);
+    invalidate='reference';
+    assert.throws(()=>reader.inspect(owner,'flow'),/workflow_not_found/);
+    h.blocked.clear();
+    assert.throws(()=>reader.apply(owner,req,approval),/workflow_not_found/);
+    assert.deepEqual(counts(path),[1,1,1]);
+  }finally{reader.close();}
+}));
+
+test('a review revoked during the final reference pass cannot commit',()=>opened((_flow,h,path)=>{
+  let confirmed=false;
+  const guarded=new WorkflowDefinitions(path,{...h.broker,
+    confirmReview(review){
+      confirmed=h.broker.confirmReview(review);
+      return confirmed;
+    },
+    visibleReference(s,w,ref){
+      if(confirmed)h.flags.reviewing=false;
+      return h.broker.visibleReference(s,w,ref);
+    }
+  });
+  try{
+    const request=create(),approval=h.attest(guarded,request,'retired-review');
+    assert.throws(()=>guarded.apply(owner,request,approval),/workflow_not_found/);
+    assert.equal(confirmed,true);
+    assert.deepEqual(counts(path),[0,0,0]);
+  }finally{guarded.close();}
 }));

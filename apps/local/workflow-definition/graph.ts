@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { types } from 'node:util';
 
 const opaque=/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/u;
 const hex=/^[a-f0-9]{64}$/u;
@@ -39,7 +40,8 @@ export function whole(value:unknown,min:number,max=Number.MAX_SAFE_INTEGER):numb
 }
 
 function record(value:unknown):Record<string,unknown>{
-  if(!value || typeof value!=='object' || Array.isArray(value))throw new TypeError('invalid_workflow_record');
+  if(!value || typeof value!=='object' || types.isProxy(value) || Array.isArray(value))
+    throw new TypeError('invalid_workflow_record');
   const p=Object.getPrototypeOf(value);
   if(p!==Object.prototype && p!==null)throw new TypeError('invalid_workflow_record');
   return value as Record<string,unknown>;
@@ -52,10 +54,13 @@ function exact(value:Record<string,unknown>,...keys:string[]):void{
 }
 
 function list(value:unknown,min:number,max:number):unknown[]{
-  if(!Array.isArray(value) || Object.getPrototypeOf(value)!==Array.prototype || value.length<min || value.length>max ||
-    Reflect.ownKeys(value).length!==value.length+1)throw new TypeError('invalid_workflow_size');
+  if(types.isProxy(value) || !Array.isArray(value) || Object.getPrototypeOf(value)!==Array.prototype)
+    throw new TypeError('invalid_workflow_size');
+  const length=value.length;
+  if(length<min || length>max || Reflect.ownKeys(value).length!==length+1)
+    throw new TypeError('invalid_workflow_size');
   const items:unknown[]=[];
-  for(let i=0;i<value.length;i++){
+  for(let i=0;i<length;i++){
     const item=Object.getOwnPropertyDescriptor(value,String(i));
     if(!item || !Object.hasOwn(item,'value'))throw new TypeError('invalid_workflow_list');
     items.push(item.value);

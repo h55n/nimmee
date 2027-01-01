@@ -17,7 +17,7 @@ const scope={workspaceId:'demo',ownerId:'owner',authorizationRevision:'auth_1',p
 const dir=mkdtempSync(join(tmpdir(),'workflow-bench-'));
 let reviewed;
 const flow=new WorkflowDefinitions(join(dir,'workflow.sqlite'),{
-  authorize:()=>true,visibleReference:()=>true,confirmReview:r=>r.digest===reviewed,
+  authorize:()=>true,visibleReference:()=>true,current:(_s,_w,_op,_refs,r)=>r===null||r.digest===reviewed,confirmReview:r=>r.digest===reviewed,
 });
 try{
   const request=i=>({kind:'create',expected:null,workflowId:'synthetic_'+i,key:'once',graph});

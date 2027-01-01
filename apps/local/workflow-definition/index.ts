@@ -10,6 +10,7 @@ export type Review=Readonly<{scope:Scope;workflowId:string;kind:Request['kind'];
 export type Broker=Readonly<{
   authorize(scope:Scope,workflowId:string,operation:Operation):boolean;
   visibleReference(scope:Scope,workflowId:string,reference:Reference):boolean;
+  current(scope:Scope,workflowId:string,operation:Operation,references:readonly Reference[],review:Review|null):boolean;
   confirmReview(review:Review):boolean;
 }>;
 
@@ -21,7 +22,7 @@ export class WorkflowDefinitions{
   readonly #db:WorkflowDatabase;
   readonly #broker:Broker;
   constructor(path:string,broker:Broker){
-    if(!broker || ![broker.authorize,broker.visibleReference,broker.confirmReview].every(x=>typeof x==='function'))
+    if(!broker || ![broker.authorize,broker.visibleReference,broker.current,broker.confirmReview].every(x=>typeof x==='function'))
       throw new TypeError('invalid_workflow_broker');
     this.#db=new WorkflowDatabase(path);this.#broker=broker;
   }
@@ -31,16 +32,20 @@ export class WorkflowDefinitions{
     if(this.#broker.authorize(s,workflowId,operation)!==true)throw new Error('workflow_not_found');
   }
 
-  #visible(s:Scope,workflowId:string,g:Graph):void{
+  #visible(s:Scope,workflowId:string,operation:Operation,g:Graph,review:Review|null=null):void{
     const seen=new Set<string>();
+    const references:Reference[]=[];
     for(const n of g.nodes){
       if(n.kind==='entry')continue;
       const key=JSON.stringify([n.kind,n.refId]);
       if(seen.has(key))continue;
-      if(this.#broker.visibleReference(s,workflowId,Object.freeze({kind:n.kind,refId:n.refId}))!==true)
+      const ref=Object.freeze({kind:n.kind,refId:n.refId});
+      references.push(ref);
+      if(this.#broker.visibleReference(s,workflowId,ref)!==true)
         throw new Error('workflow_reference_not_visible');
       seen.add(key);
     }
+    if(this.#broker.current(s,workflowId,operation,Object.freeze(references),review)!==true)throw new Error('workflow_not_found');
   }
 
   #head(s:Scope,workflowId:string):number|null{
@@ -67,7 +72,7 @@ export class WorkflowDefinitions{
     if(current!==req.expected)throw new Error('stale_workflow_revision');
     const g=req.kind==='undo'?this.#load(s,req.workflowId,req.fromRevision).graph:req.graph;
     const definitionDigest=digest(g);
-    this.#visible(s,req.workflowId,g);
+    this.#visible(s,req.workflowId,req.kind,g);
     if(current!==null && this.#load(s,req.workflowId,current).definitionDigest===definitionDigest)
       throw new Error('unchanged_workflow');
     const next=Object.freeze({revision:whole((current??0)+1,1),kind:req.kind,
@@ -96,7 +101,7 @@ export class WorkflowDefinitions{
       if(receipt){
         if(receipt.digest!==bound)throw new Error('workflow_key_reused');
         const prior=this.#load(s,workflowId,whole(receipt.revision,1));
-        this.#visible(s,workflowId,prior.graph);
+        this.#visible(s,workflowId,req.kind,prior.graph);
         return Object.freeze({revision:prior.revision,definitionDigest:prior.definitionDigest,replay:true});
       }
       const {next,digest:previewDigest}=this.#preview(s,req,current);
@@ -108,7 +113,7 @@ export class WorkflowDefinitions{
         fromRevision:next.fromRevision,digest:previewDigest,reviewId:att.id});
       if(this.#broker.confirmReview(claim)!==true)throw new Error('workflow_review_required');
       this.#authorized(s,workflowId,req.kind);
-      this.#visible(s,workflowId,next.graph);
+      this.#visible(s,workflowId,req.kind,next.graph,claim);
       this.#db.run('INSERT INTO workflow_version VALUES (?,?,?,?,?,?,?)',workspaceId,workflowId,next.revision,
         JSON.stringify(next.graph),next.definitionDigest,next.kind,next.fromRevision);
       if(current===null)this.#db.run('INSERT INTO workflow_head VALUES (?,?,?,?)',workspaceId,workflowId,ownerId,next.revision);
@@ -128,7 +133,7 @@ export class WorkflowDefinitions{
       const current=this.#head(s,wid);
       if(current===null || revision!==undefined && revision>current)return null;
       const version=this.#load(s,wid,revision??current);
-      this.#visible(s,wid,version.graph);
+      this.#visible(s,wid,'inspect',version.graph);
       return version;
     });
   }

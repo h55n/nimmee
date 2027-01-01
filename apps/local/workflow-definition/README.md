@@ -29,3 +29,7 @@ node apps/local/workflow-definition/benchmark.mjs
 The tests use disposable SQLite files and fresh worker processes. The benchmark measures graph preview and commit on synthetic maximum-node graphs. No real user, model, provider, execution step or account was used.
 
 To inspect synthetic databases after a run, point the operating system temporary directory at an isolated test folder and set `NIMMEE_RETAIN_TEST_FIXTURES=1`. This option affects only the test and benchmark commands; the service does not read it.
+
+## Final decision
+
+The trusted broker must implement current as a synchronous snapshot of the operation and every distinct typed reference. A new write additionally supplies the exact confirmed review including ID and digest. Validate all facts together and hold the decision through acceptance. Preview, inspect and exact receipt replay pass null for the review and cannot commit a new definition.
