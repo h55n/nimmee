@@ -9,9 +9,11 @@ import { test, type TestContext } from 'node:test';
 import { owner, content, create } from './fixture.ts';
 
 const linux={skip:process.platform!=='linux',timeout:20000};
+const fixtureRoot=process.env.NIMMEE_MAIL_DRAFT_TEST_ROOT??tmpdir();
+const retainFixtures=process.env.NIMMEE_MAIL_DRAFT_RETAIN_FIXTURES==='1';
 function temp(t:TestContext):{dir:string;path:string}{
-  const dir=mkdtempSync(join(tmpdir(),'nimmee-drafts-'));
-  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const dir=mkdtempSync(join(fixtureRoot,'nimmee-drafts-'));
+  if(!retainFixtures)t.after(()=>rmSync(dir,{recursive:true,force:true}));
   return {dir,path:join(dir,'mail.sqlite')};
 }
 async function fresh(t:TestContext){
@@ -230,4 +232,203 @@ test('capacity is bounded, never silently evicts, receipt replay survives exhaus
   assert.deepEqual(store.drafts.create(owner,create),save(1));
   assert.deepEqual(store.drafts.edit(owner,{...create,key:'edit-limit',expectedRevision:1}),save(2));
   assert.equal(store.drafts.read(owner,'draft1').status,'found');
+});
+
+function draftRows(path:string){
+  const raw=new DatabaseSync(path,{readOnly:true});
+  try{return {
+    fences:raw.prepare('SELECT * FROM main.mail_fence ORDER BY workspace_id,host_id,actor_id,provider,account_id').all(),
+    drafts:raw.prepare('SELECT * FROM main.mail_draft ORDER BY workspace_id,host_id,actor_id,provider,account_id,authority_revision,account_revision,draft_id').all(),
+    receipts:raw.prepare('SELECT * FROM main.mail_draft_receipt ORDER BY workspace_id,host_id,actor_id,provider,account_id,authority_revision,account_revision,draft_id,operation,request_key').all(),
+  };}finally{raw.close();}
+}
+
+function recoveryProcess(path:string,mode:'seed'|'read'|'revoked'):Promise<unknown>{
+  const entry=new URL('../index.ts',import.meta.url).href, fixture=new URL('./fixture.ts',import.meta.url).href;
+  const script=`
+    import assert from 'node:assert/strict';
+    import {openMailDraftStore} from ${JSON.stringify(entry)};
+    import {owner,content} from ${JSON.stringify(fixture)};
+    const [path,mode]=process.argv.slice(1);
+    const s=openMailDraftStore(path,mode==='seed'?'create-new':'open-existing');
+    try{
+      if(mode==='seed'){
+        assert.equal(s.control.syncFence({...owner,state:'active'}).status,'updated');
+        const privateDraft={...content,subject:'Initial subject',body:'synthetic-body-canary',bcc:['synthetic-bcc-canary@example.test']};
+        assert.equal(s.drafts.create(owner,{id:'zDraft',key:'z1',content:{...privateDraft,subject:'Second draft'}}).status,'saved');
+        assert.equal(s.drafts.create(owner,{id:'ADraft',key:'a1',content:privateDraft}).status,'saved');
+        assert.equal(s.drafts.edit(owner,{id:'ADraft',key:'a2',expectedRevision:1,content:{...privateDraft,subject:'Current subject'}}).status,'saved');
+        for(const [field,value] of [['workspaceId','w2'],['hostId','h2'],['actorId','a2'],['provider','mail-other'],['accountId','acct2']]){
+          const other={...owner,[field]:value};
+          assert.equal(s.control.syncFence({...other,state:'active'}).status,'updated');
+          assert.equal(s.drafts.create(other,{id:'ADraft',key:'a1',content:{...privateDraft,subject:'foreign-'+field}}).status,'saved');
+        }
+        process.stdout.write(JSON.stringify({seeded:true}));
+      }else if(mode==='read'){
+        const list=s.drafts.list(owner);
+        assert.equal(list.status,'listed');
+        const item=list.items[0], selected=s.drafts.read(owner,item.id);
+        assert.equal(selected.status,'found');
+        assert.equal(selected.id,item.id);
+        assert.equal(selected.revision,item.revision);
+        assert.equal(selected.content.subject,item.subject);
+        assert.equal(selected.content.body,'synthetic-body-canary');
+        process.stdout.write(JSON.stringify({list,selected:{id:selected.id,revision:selected.revision,subject:selected.content.subject}}));
+      }else{
+        process.stdout.write(JSON.stringify({old:s.drafts.list(owner),revoked:s.drafts.list({...owner,authorityRevision:2})}));
+      }
+    }finally{s.close();}
+  `;
+  return new Promise((resolve,reject)=>{
+    const c=spawn(process.execPath,['--input-type=module','-e',script,path,mode],{stdio:['ignore','pipe','pipe'],timeout:15000,env:{PATH:process.env.PATH??''}});
+    let output='',errors='';
+    c.stdout.setEncoding('utf8').on('data',x=>output+=x);
+    c.stderr.setEncoding('utf8').on('data',x=>errors+=x);
+    c.on('error',reject).on('close',code=>{
+      if(code!==0){reject(Error('synthetic process failed '+code+' '+errors));return;}
+      try{resolve(JSON.parse(output));}catch(error){reject(error);}
+    });
+  });
+}
+
+test('metadata draft recovery across independent processes, strict scope and revoked generations',linux,async t=>{
+  const {path}=temp(t);
+  assert.deepEqual(await recoveryProcess(path,'seed'),{seeded:true});
+  const before=draftRows(path);
+  const recovered=await recoveryProcess(path,'read');
+  assert.deepEqual(recovered,{list:{status:'listed',items:[{id:'ADraft',revision:2,subject:'Current subject'},
+    {id:'zDraft',revision:1,subject:'Second draft'}]},selected:{id:'ADraft',revision:2,subject:'Current subject'}});
+  assert.doesNotMatch(JSON.stringify(recovered),/synthetic-body-canary|synthetic-bcc-canary|primary@example.test|copy@example.test|artifact1|foreign-/);
+  assert.deepEqual(draftRows(path),before);
+  const {openMailDraftStore}=await import('../index.ts');
+  const store=openMailDraftStore(path,'open-existing');t.after(()=>store.close());
+  for(const [field,value] of [['workspaceId','w2'],['hostId','h2'],['actorId','a2'],['provider','mail-other'],['accountId','acct2']] as const){
+    const other={...owner,[field]:value};
+    assert.deepEqual(store.drafts.list({...other,authorityRevision:2}),{status:'missing'});
+    assert.deepEqual(store.drafts.list({...other,accountRevision:2}),{status:'missing'});
+    assert.deepEqual(store.drafts.list(other),{status:'listed',items:[{id:'ADraft',revision:1,subject:'foreign-'+field}]});
+  }
+  assert.deepEqual(store.drafts.list({...owner,accountId:'unknown'}),{status:'missing'});
+  assert.deepEqual(store.drafts.list({...owner,authorityRevision:0}),{status:'missing'});
+  assert.deepEqual(store.drafts.list({...owner,extra:'untrusted'}),{status:'missing'});
+  assert.deepEqual(store.drafts.list(null),{status:'missing'});
+  assert.deepEqual(draftRows(path),before);
+  assert.deepEqual(store.control.syncFence({...owner,authorityRevision:2,state:'revoked'}),{status:'updated'});
+  store.close();
+  const revokedRows=draftRows(path);
+  assert.deepEqual(await recoveryProcess(path,'revoked'),{old:{status:'missing'},revoked:{status:'missing'}});
+  assert.deepEqual(draftRows(path),revokedRows);
+  const renewed={...owner,authorityRevision:3,accountRevision:2};
+  const reopened=openMailDraftStore(path,'open-existing');t.after(()=>reopened.close());
+  assert.deepEqual(reopened.control.syncFence({...renewed,state:'active'}),{status:'updated'});
+  assert.deepEqual(reopened.drafts.list(renewed),{status:'listed',items:[]});
+  assert.deepEqual(reopened.drafts.create(renewed,{id:'ADraft',key:'a1',content:{...content,subject:'Renewed draft'}}),{status:'saved',id:'ADraft',revision:1});
+  const current=draftRows(path);
+  assert.deepEqual(reopened.drafts.list(renewed),{status:'listed',items:[{id:'ADraft',revision:1,subject:'Renewed draft'}]});
+  assert.deepEqual(reopened.drafts.list(owner),{status:'missing'});
+  assert.deepEqual(draftRows(path),current);
+});
+
+test('metadata draft recovery rechecks a fresh fence after the bounded read commits',linux,async t=>{
+  const {store,path,openMailDraftStore}=await fresh(t);
+  assert.deepEqual(store.drafts.create(owner,create),save(1));
+  const other=openMailDraftStore(path,'open-existing');t.after(()=>other.close());
+  const before=draftRows(path);
+  const exec=DatabaseSync.prototype.exec;
+  let arm=true,revoked=false;
+  t.mock.method(DatabaseSync.prototype,'exec',function(this:DatabaseSync,sql:string){
+    exec.call(this,sql);
+    if(arm&&sql==='COMMIT'){
+      arm=false;
+      assert.deepEqual(other.control.syncFence({...owner,authorityRevision:2,state:'revoked'}),{status:'updated'});
+      revoked=true;
+    }
+  });
+  assert.deepEqual(store.drafts.list(owner),{status:'missing'});
+  assert.equal(revoked,true);
+  const after=draftRows(path);
+  assert.deepEqual(after.drafts,before.drafts);
+  assert.deepEqual(after.receipts,before.receipts);
+  assert.equal(after.fences[0].state,'revoked');
+});
+
+test('metadata draft recovery has strict UTF-8 subject bounds, binary ID order and capacity',linux,async t=>{
+  const {store,path}=await fresh(t);
+  assert.deepEqual(store.drafts.list(owner),{status:'listed',items:[]});
+  const blank={to:[],cc:[],bcc:[],subject:'',body:'synthetic-body-canary',attachments:[]};
+  const ids=['A','_','a',...Array.from({length:61},(_,i)=>'draft-'+String(60-i).padStart(2,'0'))];
+  for(const draftId of ids){
+    const value={...blank,subject:draftId==='A'?'🧱'.repeat(128):''};
+    assert.deepEqual(store.drafts.create(owner,{id:draftId,key:'create',content:value}),{status:'saved',id:draftId,revision:1});
+  }
+  const before=draftRows(path), expected=ids.slice().sort().map(draftId=>({id:draftId,revision:1,subject:draftId==='A'?'🧱'.repeat(128):''}));
+  assert.deepEqual(store.drafts.list(owner),{status:'listed',items:expected});
+  assert.deepEqual(draftRows(path),before);
+  assert.deepEqual(store.drafts.edit(owner,{id:'A',key:'bad',expectedRevision:1,content:{...blank,subject:'🧱'.repeat(129)}}),{status:'invalid'});
+  const raw=new DatabaseSync(path);t.after(()=>raw.close());
+  raw.prepare('INSERT INTO main.mail_draft VALUES (?,?,?,?,?,?,?,?,?,?)')
+    .run(owner.workspaceId,owner.hostId,owner.actorId,owner.provider,owner.accountId,owner.authorityRevision,owner.accountRevision,'overflow',1,JSON.stringify(blank));
+  const malformed=draftRows(path);
+  assert.deepEqual(store.drafts.list(owner),{status:'unavailable'});
+  assert.deepEqual(draftRows(path),malformed);
+});
+
+test('metadata draft recovery rejects corrupted projected records without exposing partial data',linux,async t=>{
+  const {store,path}=await fresh(t);
+  assert.deepEqual(store.drafts.create(owner,create),save(1));
+  assert.deepEqual(store.drafts.create(owner,{...create,id:'another',key:'other'}),{status:'saved',id:'another',revision:1});
+  const raw=new DatabaseSync(path);t.after(()=>raw.close());
+  const update=raw.prepare("UPDATE main.mail_draft SET content=? WHERE draft_id='draft1'");
+  const original=JSON.stringify(content);
+  const malformed=[
+    'not-json', original+'\u0000synthetic-private-canary', original+'\u0000', JSON.stringify({...content,subject:null}), JSON.stringify({...content,subject:[]}),
+    JSON.stringify({...content,subject:'\u0000hidden-subject'}), JSON.stringify({...content,subject:'\u2028bad'}),
+    JSON.stringify({...content,subject:'🧱'.repeat(129)}), JSON.stringify({...content,subject:'\ud800'}),
+    original.slice(0,-1)+',"subject":"ambiguous"}',
+    JSON.stringify({...content,subject:'valid',extra:'synthetic-private-canary'}),
+    JSON.stringify({...content,body:123}),
+  ];
+  for(const payload of malformed){
+    update.run(payload);
+    const before=draftRows(path);
+    assert.deepEqual(store.drafts.list(owner),{status:'unavailable'});
+    assert.deepEqual(draftRows(path),before);
+  }
+  update.run(original);
+  raw.prepare('INSERT INTO main.mail_draft VALUES (?,?,?,?,?,?,?,?,?,?)')
+    .run(owner.workspaceId,owner.hostId,owner.actorId,owner.provider,owner.accountId,owner.authorityRevision,owner.accountRevision,'bad\nidentity',1,original);
+  const before=draftRows(path);
+  assert.deepEqual(store.drafts.list(owner),{status:'unavailable'});
+  assert.deepEqual(draftRows(path),before);
+});
+
+test('metadata draft recovery denies before projection and selects exactly the current generation',linux,async t=>{
+  const {store,path}=await fresh(t);
+  assert.deepEqual(store.drafts.create(owner,create),save(1));
+  const prepare=DatabaseSync.prototype.prepare;
+  let projections=0;
+  t.mock.method(DatabaseSync.prototype,'prepare',function(this:DatabaseSync,sql:string){
+    if(sql.includes('AS subject_bytes'))projections++;
+    return prepare.call(this,sql);
+  });
+  assert.deepEqual(store.drafts.list({...owner,accountId:'unknown-account'}),{status:'missing'});
+  assert.deepEqual(store.drafts.list({...owner,authorityRevision:2}),{status:'missing'});
+  assert.equal(projections,0);
+  const renewedAuthority={...owner,authorityRevision:2};
+  assert.deepEqual(store.control.syncFence({...renewedAuthority,state:'active'}),{status:'updated'});
+  assert.deepEqual(store.drafts.list(owner),{status:'missing'});
+  assert.equal(projections,0);
+  assert.deepEqual(store.drafts.list(renewedAuthority),{status:'listed',items:[]});
+  assert.equal(projections,1);
+  assert.deepEqual(store.drafts.create(renewedAuthority,{...create,content:{...content,subject:'renewed-authority'}}),save(1));
+  const renewedAccount={...owner,authorityRevision:3,accountRevision:2};
+  assert.deepEqual(store.control.syncFence({...renewedAccount,state:'active'}),{status:'updated'});
+  const raw=new DatabaseSync(path);t.after(()=>raw.close());
+  raw.prepare('INSERT INTO main.mail_draft VALUES (?,?,?,?,?,?,?,?,?,?)')
+    .run(owner.workspaceId,owner.hostId,owner.actorId,owner.provider,owner.accountId,renewedAccount.authorityRevision,owner.accountRevision,
+      'stale-account',1,JSON.stringify({...content,subject:'synthetic-stale-account-canary'}));
+  assert.deepEqual(store.drafts.create(renewedAccount,{...create,content:{...content,subject:'renewed-account'}}),save(1));
+  const before=draftRows(path);
+  assert.deepEqual(store.drafts.list(renewedAccount),{status:'listed',items:[{id:'draft1',revision:1,subject:'renewed-account'}]});
+  assert.deepEqual(draftRows(path),before);
 });

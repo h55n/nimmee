@@ -1,0 +1,10 @@
+.transcript-viewport :is(button,.transcript-viewport__scroll):focus-visible {outline:3px solid Highlight;outline-offset:2px}
+.transcript-viewport {border:1px solid currentColor;border-radius:.5rem}
+.transcript-viewport__scroll {block-size:clamp(12rem,55dvh,34rem);overflow:auto;overflow-anchor:none;padding:.75rem}
+.transcript-viewport__scroll ol {list-style:none;padding:0;margin:0}
+.transcript-viewport__scroll li {white-space:pre-wrap;overflow-wrap:anywhere;padding:.55rem;border-block-end:1px solid GrayText}
+.transcript-viewport__scroll .transcript-viewport__divider {font-weight:700;border-block:2px solid currentColor;margin-block:.45rem}
+.transcript-viewport__controls {padding:0 .75rem .6rem;display:flex;flex-wrap:wrap;align-items:center;gap:.4rem}
+.transcript-viewport__controls p {margin:0;overflow-wrap:anywhere}
+.transcript-viewport__controls p:not(:empty) {padding-block:.5rem}
+.transcript-viewport [hidden] {display:none}
