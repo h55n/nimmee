@@ -100,6 +100,40 @@ jobs:
           export CHROMIUM_PATH="$(command -v google-chrome)"
           node --test apps/local/routine-question-workflow/host.test.ts packages/ui/routine-result-review/model.test.ts
           node packages/ui/routine-result-review/browser.mjs
+      - name: Verify revision comparison, transcript scrolling and history invalidation
+        run: |
+          set -euo pipefail
+          export PLAYWRIGHT_MODULE="file://$PWD/tools/journal-browser/node_modules/playwright-core/index.mjs"
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          export REVISION_SCREENSHOT_DIR="$RUNNER_TEMP/revision-comparison"
+          export TRANSCRIPT_SCREENSHOT_PATH="$RUNNER_TEMP/transcript.png"
+          node --test packages/ui/revisions/*.test.ts packages/ui/transcript-viewport/*.test.ts packages/ui/routine-retry-history/*.test.ts
+          node packages/ui/revisions/comparison-browser.mjs
+          node packages/ui/transcript-viewport/browser.mjs
+      - name: Verify selected notes and reviewed saved mail in sandboxed Chrome
+        run: |
+          set -euo pipefail
+          export PLAYWRIGHT_MODULE="file://$PWD/tools/journal-browser/node_modules/playwright-core/index.mjs"
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          SCREENSHOT_DIR="$(mktemp -d "$RUNNER_TEMP/selection.XXXXXXXX")"
+          export SCREENSHOT_DIR
+          node --test apps/local/selected-note-workflow/workflow.test.ts packages/ui/selected-note-workflow/view.test.ts apps/local/mail-review-integration/integration.test.ts
+          node apps/local/selected-note-workflow/browser.mjs
+          node apps/local/mail-review-integration/browser.mjs
+  layout-browser:
+    if: github.event.repository.visibility == 'public' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm ci --prefix tools/journal-browser --ignore-scripts --no-audit --no-fund
+      - run: node --test tools/journal-browser/resource-gate.test.mjs
       - name: Verify scoped sidebar preferences in a disposable Chrome profile
         run: |
           set -euo pipefail
@@ -111,16 +145,6 @@ jobs:
           export PROFILE_DIR="$SCREENSHOT_DIR/profile"
           node --test packages/ui/sidebar-layout/model.test.ts
           node packages/ui/sidebar-layout/browser.mjs
-      - name: Verify selected notes and reviewed saved mail in sandboxed Chrome
-        run: |
-          set -euo pipefail
-          export PLAYWRIGHT_MODULE="file://$PWD/tools/journal-browser/node_modules/playwright-core/index.mjs"
-          export CHROMIUM_PATH="$(command -v google-chrome)"
-          SCREENSHOT_DIR="$(mktemp -d "$RUNNER_TEMP/selection.XXXXXXXX")"
-          export SCREENSHOT_DIR
-          node --test apps/local/selected-note-workflow/workflow.test.ts packages/ui/selected-note-workflow/view.test.ts apps/local/mail-review-integration/integration.test.ts
-          node apps/local/selected-note-workflow/browser.mjs
-          node apps/local/mail-review-integration/browser.mjs
   pinned-driver:
     if: github.event.repository.visibility == 'public' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-22.04
