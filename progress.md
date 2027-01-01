@@ -1,4 +1,12 @@
-# Progress through 3142e69
+# Progress through aa4f8ff
+
+## Private retry and conversation integration
+
+- #485, #487, #490 and #494 landed the private retry path including scoped discovery and independently verified receipt recovery. No production billing or dispatch.
+- #483, #496, #502, #503, #504 and #505 landed synthetic retry, question and result flows. Disposable SQLite receipts survive process restart. Browser examples remain separate from live conversations.
+- #497, #507 and #509 added sandboxed Chrome, pagination, draft isolation and competing answer checks. #511 remains separate from the integrated client.
+
+## Earlier progress through 3142e69
 
 ## Private execution and browser integration since 6e35023
 
@@ -19,9 +27,9 @@ The earlier integration ledger was refreshed in #457. Catalog counts measure ind
 ## Integration since 568183c
 
 - #367 and #369 added browser coverage for notifications, MCP, pinned skills, workbook and provider review. #371 added discard confirmation. #377 and #382 added scoped occurrence inspection and reviewed profile duplication.
-- #375 benchmarked scoped history. #376 and #381 added bounded text codecs. #389 enforced header limits. #393–396 cover Telegram acknowledgment and history, a workbook receipt and a read-only MCP loopback.
+- #375 benchmarked scoped history. #376 and #381 added bounded text codecs. #389 enforced header limits. #393ï¿½396 cover Telegram acknowledgment and history, a workbook receipt and a read-only MCP loopback.
 - #378, #383 and #402 exercised disposable PostgreSQL recovery, grant changes during admission and hold ownership. Only the prototype enforces the extra cross-path guard. #406 reads scoped usage, current allowances and unresolved holds with exact units.
-- #407–409 exercised fixed worker supervision, selected workbook opening and sandboxed browser control. [Run 52714764413](https://github.com/h55n/nimmee/actions/runs/52714764413) passed the four native paths together. No production grants, paid dispatch or shared billing migration.
+- #407ï¿½409 exercised fixed worker supervision, selected workbook opening and sandboxed browser control. [Run 52714764413](https://github.com/h55n/nimmee/actions/runs/52714764413) passed the four native paths together. No production grants, paid dispatch or shared billing migration.
 
 ## Integration since 998873d
 

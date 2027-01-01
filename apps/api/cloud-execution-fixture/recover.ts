@@ -90,12 +90,63 @@ function retryPage(page:unknown){
   return {rows:rows as RetryRow[],next};
 }
 
-export async function recoverRetries(host:Host,cursor:string|null=null){
+async function recoverPage(post:ReturnType<typeof recoveryClient>,cursor:string|null,after?:string,seen?:ReadonlySet<string>){
   try{
     if(cursor!==null&&(typeof cursor!=='string'||!cursorToken.test(cursor)))return unavailable();
-    const post=recoveryClient(host);
     const {rows,next}=retryPage(await post('retryHistory',{cursor,limit:HISTORY_LIMIT}));
+    if(after!==undefined&&rows.length&&rows[0]!.child>=after)return unavailable();
+    if(next!==null&&(next===cursor||seen?.has(next)))return unavailable();
     const counts=await reconcileRows(rows,({child})=>post('retryReconcile',{child}));
-    return {...counts,more:next!==null,cursor:next};
+    return {...counts,more:next!==null,cursor:next,last:rows.at(-1)?.child};
   }catch{return unavailable();}
+}
+
+export async function recoverRetries(host:Host,cursor:string|null=null){
+  const {settled,replayed,pending,more,cursor:next}=await recoverPage(recoveryClient(host),cursor);
+  return {settled,replayed,pending,more,cursor:next};
+}
+
+export async function openRecoveryPass(host:Host){
+  let cursor:string|null=null;
+  let after:string|undefined;
+  let running=false;
+  const seen=new Set<string>();
+  function restart(){
+    cursor=null;
+    after=undefined;
+    seen.clear();
+  }
+  async function run(post:ReturnType<typeof recoveryClient>){
+    if(running)throw Error('Recovery already running');
+    running=true;
+    const totals={settled:0,replayed:0,pending:0};
+    try{
+      for(let page=0;page<5;page++){
+        const result=await recoverPage(post,cursor,after,seen);
+        totals.settled+=result.settled;
+        totals.replayed+=result.replayed;
+        totals.pending+=result.pending;
+        if(result.cursor===null){restart();break;}
+        cursor=result.cursor;
+        after=result.last;
+        seen.add(cursor);
+        if(seen.size>25)seen.delete(seen.values().next().value!);
+      }
+      return {...totals,more:cursor!==null};
+    }catch(error){
+      restart();
+      throw error;
+    }finally{running=false;}
+  }
+  const post=recoveryClient(host);
+  const initial=await run(post);
+  const startup={...initial};
+  for(let batch=1;batch<5&&startup.more;batch++){
+    const next=await run(post);
+    startup.settled+=next.settled;
+    startup.replayed+=next.replayed;
+    startup.pending+=next.pending;
+    startup.more=next.more;
+  }
+  return {initial,startup,sweep:()=>run(recoveryClient(host))};
 }
