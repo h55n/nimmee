@@ -57,6 +57,7 @@ export async function startFixture() {
   const fixture = makeFixture();
   const session = randomUUID();
   let hostname = "", origin = "", pageId = "", closed = false, revision = 0;
+  let watcher: ServerResponse | undefined;
   let active: ReturnType<ReturnType<typeof makeFixture>["choose"]> = null;
   let beforeRead: (() => Promise<void>) | undefined;
   const server = createServer({ maxHeaderSize: 4096 }, (req, res) => {
@@ -72,6 +73,8 @@ export async function startFixture() {
         if (req.method === "GET" && asset && path !== "/") return respond(res, 200, asset.value, asset.type);
         if (header(req, "x-nimmee-fixture-session") !== session) return deny(res);
         if (req.method === "GET" && asset && path === "/") {
+          watcher?.end();
+          watcher = undefined;
           pageId = randomUUID();
           revision = 0;
           active = null;
@@ -82,6 +85,14 @@ export async function startFixture() {
         }
         const admittedPage = header(req, "x-inspector-page");
         if (!pageId || admittedPage !== pageId) return deny(res);
+        if (req.method === "GET" && path === "/fixture/retirement") {
+          if (watcher) return deny(res);
+          watcher = res;
+          res.once("close", () => { if (watcher === res) watcher = undefined; });
+          res.writeHead(200, { ...security, "Content-Type": "application/octet-stream" });
+          res.flushHeaders();
+          return;
+        }
         if (req.method === "POST" && path === "/fixture/select") {
           const next = sequence(header(req, "x-inspector-sequence"));
           const action = header(req, "x-inspector-choice");
@@ -132,6 +143,7 @@ export async function startFixture() {
       async close() {
         if (closed) return;
         closed = true;
+        watcher?.end();
         active = null;
         fixture.revoke();
         try {

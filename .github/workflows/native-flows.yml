@@ -95,6 +95,8 @@ jobs:
           node packages/ui/delegation-plan/browser.mjs
           node packages/ui/routine-missed-preview/browser.mjs
           node packages/ui/human-task-inspection/browser.mjs
+          node --test apps/local/inspector-host-integration/integration.test.ts
+          node apps/local/inspector-host-integration/browser.mjs
       - name: Verify private retry history in sandboxed Chrome
         run: |
           set -euo pipefail

@@ -47,16 +47,38 @@ function choose(choice: string) {
   });
 }
 
+let retired = false;
+let controls = Promise.resolve();
+function retireDocument() {
+  if (retired) return;
+  retired = true;
+  connected = false;
+  sequence++;
+  panel.retire("Document retired. Reload to start again.");
+}
+window.addEventListener("pagehide", retireDocument);
+window.addEventListener("pageshow", event => { if (event.persisted) retireDocument(); });
+void fetch("/fixture/retirement", {
+  headers: { "x-nimmee-fixture-session": session, "x-inspector-page": pageId },
+  cache: "no-store", credentials: "omit", redirect: "error"
+}).then(async response => {
+  if (response.ok && response.body) await response.body.getReader().read();
+}).then(retireDocument, retireDocument);
+
 function control(choice: string) {
+  if (retired) return;
   const revision = ++sequence;
   const clear = choice === "clear";
   if (!clear) connected = false;
   panel.retire(clear ? "Choose a record to inspect." : choice === "reconnect" ? "Checking the fixture connection…" : "Selection retired. Reconnect to choose again.");
-  void request("/fixture/select", revision, undefined, choice).then(() => {
+  controls = controls.then(async () => {
+    if (retired && choice !== "revoke") return;
+    await request("/fixture/select", revision, undefined, choice);
     if (sequence !== revision || choice !== "reconnect") return;
     connected = navigator.onLine;
     panel.retire(connected ? "Connection restored. Choose a record to inspect." : "Disconnected. Previous selection cleared.");
-  }, () => {
+  }).catch(() => {
+    if (choice === "revoke") return retireDocument();
     if (sequence === revision && choice === "reconnect") panel.retire("Connection unavailable. Reconnect to choose again.");
   });
 }
