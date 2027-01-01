@@ -121,6 +121,16 @@ jobs:
           export PROFILE_DIR="$SCREENSHOT_DIR/profile"
           node --test packages/ui/sidebar-layout/model.test.ts
           node packages/ui/sidebar-layout/browser.mjs
+      - name: Verify selected notes and reviewed saved mail in sandboxed Chrome
+        run: |
+          set -euo pipefail
+          export PLAYWRIGHT_MODULE="file://$PWD/tools/journal-browser/node_modules/playwright-core/index.mjs"
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          SCREENSHOT_DIR="$(mktemp -d "$RUNNER_TEMP/selection.XXXXXXXX")"
+          export SCREENSHOT_DIR
+          node --test apps/local/selected-note-workflow/workflow.test.ts packages/ui/selected-note-workflow/view.test.ts apps/local/mail-review-integration/integration.test.ts
+          node apps/local/selected-note-workflow/browser.mjs
+          node apps/local/mail-review-integration/browser.mjs
   pinned-driver:
     if: github.event.repository.visibility == 'public' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-22.04
