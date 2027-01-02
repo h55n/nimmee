@@ -82,14 +82,37 @@ test('retry recovery requires a scoped grant and independently verified charge',
   assert.deepEqual(await reconcile(excluded,403),{code:'unavailable'});
   assert.deepEqual(await reconcile(denied,403),{code:'unavailable'});
   const rights={canRead:true,canReconcile:true};
+  let currentScope=scopeB,expiry=clock+60000;
   const changing=await startCloudExecutionFixture({psql,socketDirectory,scope:scopeB,now:()=>clock,
     schedule:blocked,refresh:blocked,enrollment:{device:1,memberRevision:1,deviceRevision:2},
-    grant:()=>({...scopeB,expiresAtMs:clock+60000,canWake:false,canAdmit:false,...rights})});
+    grant:()=>({...currentScope,expiresAtMs:expiry,canWake:false,canAdmit:false,...rights})});
   t.after(()=>changing.close());
   assert.deepEqual(await history(changing),await history(reader));
   assert.deepEqual(await reconcile(changing,cold?200:409),cold?{state:'settled',replay:true}:{code:'conflict'});
   rights.canReconcile=false;
   async function verifyWithdrawal(){
+    const before=data(B);
+    rights.canReconcile=true;
+    const replacements:Scope={
+      workspace:A,owner:scopeC.owner,routine:scopeC.routine,worker:scopeC.owner,
+      epoch:String(BigInt(scopeB.epoch)+1n),revision:String(BigInt(scopeB.revision)+1n),
+      grantRevision:String(BigInt(scopeB.grantRevision)+1n),generation:scopeC.generation
+    };
+    async function deniedBoth(reason:string){
+      assert.deepEqual(await history(changing,403),{code:'unavailable'},reason);
+      assert.deepEqual(await reconcile(changing,403),{code:'unavailable'},reason);
+    }
+    for(const key of Object.keys(replacements) as (keyof Scope)[]){
+      assert.notEqual(scopeB[key],replacements[key]);
+      currentScope={...scopeB,[key]:replacements[key]};
+      await deniedBoth(key);
+    }
+    currentScope=scopeB;
+    expiry=clock;
+    await deniedBoth('expiry boundary');
+    expiry=clock+60000;
+    rights.canReconcile=false;
+    assert.deepEqual(data(B),before);
     assert.deepEqual(await reconcile(changing,403),{code:'unavailable'});
     assert.deepEqual(await history(changing),await history(reader));
     rights.canRead=false;
