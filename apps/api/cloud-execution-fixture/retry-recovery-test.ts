@@ -90,7 +90,28 @@ test('retry recovery requires a scoped grant and independently verified charge',
   assert.deepEqual(await history(changing),await history(reader));
   assert.deepEqual(await reconcile(changing,cold?200:409),cold?{state:'settled',replay:true}:{code:'conflict'});
   rights.canReconcile=false;
+  async function verifyOriginalDeadline(){
+    const before=data(B);
+    let time=clock;
+    let renew=false;
+    const host=await startCloudExecutionFixture({psql,socketDirectory,scope:scopeB,now:()=>time,
+      schedule:blocked,refresh:blocked,enrollment:{device:1,memberRevision:1,deviceRevision:2},
+      grant:()=>{
+        const expiresAtMs=time+(renew?1:60000);
+        if(renew){time=expiresAtMs;renew=false;}
+        return {...scopeB,expiresAtMs,canRead:true,canReconcile:true,canWake:false,canAdmit:false};
+      }});
+    try{
+      renew=true;
+      assert.deepEqual(await history(host,403),{code:'unavailable'});
+      assert.deepEqual(await history(host),await history(reader));
+      renew=true;
+      assert.deepEqual(await reconcile(host,403),{code:'unavailable'});
+      assert.deepEqual(data(B),before);
+    }finally{await host.close();}
+  }
   async function verifyWithdrawal(){
+    await verifyOriginalDeadline();
     const before=data(B);
     rights.canReconcile=true;
     const replacements:Scope={
