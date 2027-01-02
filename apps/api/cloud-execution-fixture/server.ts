@@ -52,6 +52,7 @@ async function privatePsql(psql:string,socketDirectory:string) {
     const child=spawn(executable,['-X','-qAt','--no-password','-v','ON_ERROR_STOP=1','-v','VERBOSITY=verbose'],{env,stdio:['pipe','pipe','pipe']});
     const out:Buffer[]=[],err:Buffer[]=[];let total=0,failed=false;let forceKill:ReturnType<typeof setTimeout>|undefined;
     const stop=()=>{if(!failed){failed=true;try{child.kill('SIGTERM');}catch{}forceKill=setTimeout(()=>{try{child.kill('SIGKILL');}catch{}},250);}};
+    const cutoff=performance.now()+8000;
     const timer=setTimeout(stop,8_000);
     function collect(target:Buffer[],part:Buffer){if(failed)return;total+=part.length;if(total>262144){stop();return;}target.push(part);}
     const marker=beforeCommit?"nimmee_ready_"+randomBytes(16).toString("hex"):null;
@@ -65,7 +66,7 @@ async function privatePsql(psql:string,socketDirectory:string) {
       const payload=text.slice(0,-marker.length-2).trim();
       out.length=0;
       out.push(Buffer.from(payload));
-      try{JSON.parse(payload);beforeCommit();}
+      try{JSON.parse(payload);beforeCommit();if(performance.now()>=cutoff)refused=true;}
       catch{refused=true;}
       child.stdin.end(refused?'ROLLBACK;\n':'COMMIT;\n');
     });
@@ -187,7 +188,13 @@ async function openFixture(input:FixtureOptions,delegation?:Delegation) {
       ...delegation,subject:scope.owner,workspace:scope.workspace,routine:scope.routine,worker:scope.worker,
       epoch:scope.epoch,grantRevision:scope.grantRevision,nowMs:t,maximum
     })});`:'';
-    const result=await query(`BEGIN ISOLATION LEVEL SERIALIZABLE${roles[op]==='history_reader'?' READ ONLY':''}; SET LOCAL statement_timeout='4s'; ${guard} ${delegated} ${retryGuard} SET LOCAL ROLE ${roles[op]}; SET LOCAL nimmee.workspace_id=${q(scope.workspace)}; SET LOCAL nimmee.owner_id=${q(scope.owner)}; SELECT ${expression}; ${roles[op]==="history_reader"?"COMMIT;":""}`,roles[op]==="history_reader"?undefined:current);
+    function permitCommit(){
+      const {expires}=current();
+      const decision=now();
+      if(!opened||!validTime(decision)||decision<lastClock||decision>=expires)throw deny();
+      lastClock=decision;
+    }
+    const result=await query(`BEGIN ISOLATION LEVEL SERIALIZABLE${roles[op]==='history_reader'?' READ ONLY':''}; SET LOCAL statement_timeout='4s'; ${guard} ${delegated} ${retryGuard} SET LOCAL ROLE ${roles[op]}; SET LOCAL nimmee.workspace_id=${q(scope.workspace)}; SET LOCAL nimmee.owner_id=${q(scope.owner)}; SELECT ${expression}; ${roles[op]==="history_reader"?"COMMIT;":""}`,roles[op]==="history_reader"?undefined:permitCommit);
     current();return result;
   };
   async function command(current:Check,op:'admit'|'reconcile',run:string,generation?:number):Promise<CloudAttempt> {
