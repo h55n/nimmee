@@ -21,7 +21,7 @@ try{
   const status=page.getByRole("status");
   const waitStatus=async text=>page.waitForFunction(text=>document.getElementById("status")?.textContent===text,text);
   const noUsage=async()=>{assert.equal(await realized.count(),0);assert.equal(await reserved.count(),0);assert.equal(await page.locator("#funding").textContent(),"")};
-  const noHistory=async()=>{assert.equal(await historyTable.count(),0);assert.equal(await page.locator("#history-rows").textContent(),"")};
+  const noHistory=async()=>{assert.ok((await page.locator("#history-filter option").allTextContents()).every(label=>!label.includes("(")));assert.equal(await historyTable.count(),0);assert.equal(await page.locator("#history-rows").textContent(),"")};
   await page.goto(url.href);assert.equal(requests.length,0);await noUsage();await noHistory();
   await usageView.focus();assert.equal(await usageView.evaluate(e=>e===document.activeElement),true);
   await historyView.focus();await page.keyboard.press("Enter");assert.equal(await historyView.getAttribute("aria-pressed"),"true");assert.equal(requests.length,0);await noHistory();
@@ -66,6 +66,10 @@ try{
   const settlePage=()=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
   const initialHistoryCount=requests.length;
   const expectedCode=({Unavailable:"unavailable",Leased:"leased","Needs review":"review",Queued:"queued",Settled:"settled",Reconciling:"reconciling"})[expectedStatus];
+  const loaded=await historyTable.locator("tbody tr").count();
+  assert.equal(await filter.locator('option[value="all"]').textContent(),"All statuses ("+loaded+")");
+  const matching=await historyTable.getByRole("cell",{name:expectedStatus,exact:true}).count();
+  assert.equal(await filter.locator('option[value="'+expectedCode+'"]').textContent(),expectedStatus+" ("+matching+")");
   await filter.selectOption(expectedCode);assert.ok(await historyTable.getByRole("row",{name:expectedDue+" "+expectedStatus,exact:true}).isVisible());assert.equal(requests.length,initialHistoryCount);
   await filter.selectOption("all");assert.equal(requests.length,initialHistoryCount);
   const sample=async route=>{
@@ -76,7 +80,11 @@ try{
   await page.route("**/fixture/history",sample);
   try{
     await viewHistory.click();await waitStatus("Occurrence history loaded.");assert.equal(await historyTable.locator("tbody tr").count(),20);
+    const labels=()=>filter.locator("option").allTextContents();
+    const expected=["All statuses (20)","Unavailable (0)","Leased (0)","Needs review (0)","Queued (10)","Settled (10)","Reconciling (0)"];
+    assert.deepEqual(await labels(),expected);
     const beforeFilter=requests.length;await filter.selectOption("queued");assert.equal(await historyTable.locator("tbody tr").count(),10);assert.ok((await page.locator("#history-note").textContent()).includes("Showing 10 of 20 loaded occurrences. Additional occurrences exist."));
+    assert.deepEqual(await labels(),expected);
     await filter.selectOption("unavailable");assert.equal(await historyTable.count(),0);assert.ok((await page.locator("#history-rows").textContent()).includes("No matching status in the loaded recent history."));assert.ok((await page.locator("#history-note").textContent()).includes("Additional occurrences exist."));
     await filter.selectOption("all");assert.equal(await historyTable.locator("tbody tr").count(),20);assert.equal(requests.length,beforeFilter);
   }finally{await page.unroute("**/fixture/history",sample)}
