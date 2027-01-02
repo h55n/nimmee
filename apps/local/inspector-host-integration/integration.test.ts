@@ -261,5 +261,104 @@ test("explicit loopback task refresh retires the old revision and checks the sam
   assert.equal((await select(14, "refresh-task")).status, 200);
   fixture.deny(true);
   assert.equal((await read(14)).status, 403);
+  fixture.deny(false);
+  assert.equal((await select(15, "refresh-task")).status, 403, "Refusal retires the task until explicit reselection");
+  assert.equal((await read(15)).status, 403);
+  assert.equal((await select(16, "human-owner")).status, 200);
+  assert.equal((await read(16)).status, 200);
   assert.deepEqual(fixture.rows(), reassignedRows);
+});
+
+test("explicit loopback plan refresh uses the exact selected current authorized version", async t => {
+  const server = await startFixture();
+  t.after(server.close);
+  const { url, session, fixture } = server;
+  const document = await fetch(url + "/", { headers: { "x-nimmee-fixture-session": session } });
+  const page = (await document.text()).match(/name="fixture-page" content="([a-f0-9-]+)"/u)?.[1];
+  assert.ok(page);
+  const headers = (sequence: number) => ({
+    "x-nimmee-fixture-session": session, "x-inspector-page": page, "x-inspector-sequence": String(sequence),
+  });
+  const select = (sequence: number, choice: string) => fetch(url + "/fixture/select", {
+    method: "POST", headers: { ...headers(sequence), "x-inspector-choice": choice, origin: url },
+  });
+  const read = (sequence: number) => fetch(url + "/fixture/read", { headers: headers(sequence) });
+  assert.equal((await select(1, "refresh-plan")).status, 403, "No implicit plan selection");
+  assert.equal((await select(2, "plan")).status, 200);
+  const old = await read(2);
+  assert.equal(old.status, 200);
+  const prior = await old.json();
+  assert.equal(prior.value.plan.version, 0);
+  fixture.mutatePlan();
+  const rows = fixture.rows();
+  const refreshed = await select(3, "refresh-plan");
+  assert.equal(refreshed.status, 200);
+  assert.equal(await refreshed.json(), null, "Selection acknowledgement contains no plan metadata");
+  assert.equal((await read(2)).status, 403);
+  const fresh = await read(3);
+  assert.equal(fresh.status, 200);
+  const current = await fresh.json();
+  assert.deepEqual(current, { ...prior, value: { ...prior.value, plan: { ...prior.value.plan, version: 1 } } });
+  assert.deepEqual(fixture.rows(), rows);
+
+  assert.equal((await select(4, "refresh-plan")).status, 200);
+  let release!: () => void, entered!: () => void;
+  const holding = new Promise<void>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  server.beforeRead(async () => { entered(); await holding; });
+  const stale = read(4);
+  const beforeSwitch = fixture.reads();
+  try {
+    await started;
+    assert.equal((await select(5, "human-owner")).status, 200);
+  } finally { server.beforeRead(undefined); release(); }
+  assert.equal((await stale).status, 403);
+  assert.deepEqual(fixture.reads(), beforeSwitch, "Superseded plan refresh performs no native reads");
+  assert.equal((await read(5)).status, 200);
+  assert.equal((await select(6, "refresh-plan")).status, 403, "A task cannot be refreshed as a plan");
+  assert.equal((await read(5)).status, 403);
+
+  assert.equal((await select(7, "plan")).status, 200);
+  assert.equal((await read(7)).status, 200);
+  assert.equal((await select(8, "refresh-plan")).status, 200);
+  fixture.mutatePlan();
+  const nextRows = fixture.rows();
+  const changed = await read(8);
+  assert.equal(changed.status, 403);
+  assert.deepEqual(await changed.json(), { code: "unavailable" }, "Plan version drift after refresh binding is refused");
+  assert.equal((await read(7)).status, 403);
+  assert.equal((await select(9, "refresh-plan")).status, 403, "Refusal retires the plan until explicit reselection");
+  assert.equal((await read(9)).status, 403);
+  assert.equal((await select(10, "plan")).status, 200);
+  assert.equal((await (await read(10)).json()).value.plan.version, 2);
+
+  const plan = fixture.selection("plan");
+  if (plan.kind !== "plan") throw new Error("Plan missing");
+  fixture.replaceSelection({ ...plan, selected: { ...plan.selected, roomId: "foreign-room" } });
+  assert.equal((await select(11, "refresh-plan")).status, 403, "Refresh cannot adopt changed scope");
+  assert.equal((await read(10)).status, 403);
+  assert.equal((await select(12, "plan")).status, 200);
+  assert.equal((await read(12)).status, 200);
+  assert.equal((await select(14, "refresh-plan")).status, 403, "No repinning to a different predecessor");
+  assert.equal((await read(12)).status, 403);
+
+  assert.equal((await select(15, "plan")).status, 200);
+  assert.equal((await read(15)).status, 200);
+  assert.equal((await select(16, "refresh-plan")).status, 200);
+  fixture.onPlanRead(() => { fixture.onPlanRead(undefined); fixture.deny(true); });
+  const denied = await read(16);
+  assert.equal(denied.status, 403);
+  assert.deepEqual(await denied.json(), { code: "unavailable" });
+  assert.equal((await read(15)).status, 403);
+  fixture.deny(false);
+  assert.equal((await select(17, "plan")).status, 200);
+  assert.equal((await select(18, "refresh-plan")).status, 200);
+  let successor: ReturnType<typeof fixture.choose> = null;
+  fixture.onPlanRead(() => {
+    fixture.onPlanRead(undefined);
+    successor = fixture.choose("plan");
+  });
+  assert.equal((await read(18)).status, 403);
+  assert.equal((successor as ReturnType<typeof fixture.choose>)?.read()?.kind, "plan", "Refused stale wrapper does not retire a newer trusted selection");
+  assert.deepEqual(fixture.rows(), nextRows);
 });

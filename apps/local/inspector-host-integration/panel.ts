@@ -4,8 +4,9 @@ import { mountHumanTaskInspection } from "../../../packages/ui/human-task-inspec
 import type { Selection, Snapshot } from "./host.ts";
 
 type Opened = Readonly<{ selection: Selection; load: (signal: AbortSignal) => Promise<Snapshot | null> }>;
-type HumanSelection = Extract<Selection, { kind: "human" }>;
-type RefreshTask = (opener: HTMLButtonElement, selection: HumanSelection, restoreFocus: boolean) => void;
+type RefreshSelection = Extract<Selection, { kind: "human" | "plan" }>;
+type RefreshSelected = (opener: HTMLButtonElement, selection: RefreshSelection, restoreFocus: boolean) => void;
+type Refresh = Readonly<{ kind: RefreshSelection["kind"]; restoreFocus: boolean }>;
 type Slot = Readonly<{ aborter: AbortController; target: HTMLElement; opener: HTMLButtonElement }>;
 
 export function mountInspectorPanel(root: HTMLElement, closed: () => void) {
@@ -53,14 +54,25 @@ export function mountInspectorPanel(root: HTMLElement, closed: () => void) {
   }
 
   function start(opener: HTMLButtonElement, open: (signal: AbortSignal) => Promise<Opened | null>,
-      refreshTask: RefreshTask, refresh?: Readonly<{ restoreFocus: boolean }>) {
+      refreshSelected: RefreshSelected, refresh?: Refresh) {
     if (disposed) return;
     const expected = revision + 1;
-    retire(refresh ? "Checking the current task…" : "Checking the selected record…");
+    retire(refresh ? (refresh.kind === "human" ? "Checking the current task…" : "Checking the current plan…") : "Checking the selected record…");
     if (revision !== expected || disposed) return;
     const slot: Slot = { aborter: new AbortController(), target: doc.createElement("div"), opener };
     active = slot;
     root.append(slot.target);
+    function addRefreshControl(slot: Slot, selection: RefreshSelection) {
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.className = "refresh-selected";
+      button.textContent = selection.kind === "plan" ? "Refresh plan" : "Refresh task";
+      button.addEventListener("click", () => {
+        if (live(slot)) refreshSelected(opener, selection, doc.activeElement === button);
+      });
+      slot.target.prepend(button);
+      if (refresh?.restoreFocus && doc.activeElement === heading) button.focus();
+    }
     const read = async (opened: Opened) => {
       if (!live(slot)) return null;
       try {
@@ -80,7 +92,10 @@ export function mountInspectorPanel(root: HTMLElement, closed: () => void) {
         const selected = view.select(selection.selected);
         const result = await read(opened);
         if (!live(slot) || result?.kind !== "plan") return;
-        if (result.value.plan.version !== selection.version || !selected.show(result.value)) unavailable(slot);
+        if (result.value.plan.version !== selection.version || !selected.show(result.value)) { unavailable(slot); return; }
+        if (!live(slot)) return;
+        status.textContent = refresh ? "Plan refreshed." : "";
+        addRefreshControl(slot, selection);
       } else if (selection.kind === "human") {
         const view = mountHumanTaskInspection(slot.target);
         const selected = view.select(selection.selected);
@@ -88,18 +103,10 @@ export function mountInspectorPanel(root: HTMLElement, closed: () => void) {
         if (!live(slot) || result?.kind !== "human") return;
         if (result.value.inspection.task.revision !== selection.revision || !selected.show(result.value)) { unavailable(slot); return; }
         if (!live(slot)) return;
-        const button = doc.createElement("button");
-        button.type = "button";
-        button.className = "refresh-task";
-        button.textContent = "Refresh task";
-        button.addEventListener("click", () => {
-          if (live(slot)) refreshTask(opener, selection, doc.activeElement === button);
-        });
-        slot.target.prepend(button);
         const bounded = (result.value.history?.[0]?.revision ?? 1) > 1;
         status.textContent = (refresh ? "Task refreshed." : "") +
           (bounded ? (refresh ? " " : "") + "Showing the latest 64 recorded changes." : "");
-        if (refresh?.restoreFocus && doc.activeElement === heading) button.focus();
+        addRefreshControl(slot, selection);
       } else {
         const view = mountRoutineMissedPreview(slot.target);
         view.activate(selection.selected, async () => {

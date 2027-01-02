@@ -97,13 +97,13 @@ export async function startFixture() {
           const next = sequence(header(req, "x-inspector-sequence"));
           const action = header(req, "x-inspector-choice");
           const choice = choices.find(k => k === action);
-          if (!choice && action !== "refresh-task" && action !== "clear" && action !== "loss" && action !== "reconnect" && action !== "revoke") return deny(res);
+          if (!choice && action !== "refresh-task" && action !== "refresh-plan" && action !== "clear" && action !== "loss" && action !== "reconnect" && action !== "revoke") return deny(res);
           if (next <= revision) return deny(res);
           const previous = active, adjacent = next === revision + 1;
           revision = next;
           active = null;
-          if (action === "refresh-task") {
-            active = adjacent ? previous?.refreshHuman() ?? null : null;
+          if (action === "refresh-task" || action === "refresh-plan") {
+            active = adjacent ? previous?.refreshSelected(action === "refresh-task" ? "human" : "plan") ?? null : null;
             if (!active) { fixture.clear(); return deny(res); }
             return respond(res, 200, "null");
           }
@@ -125,7 +125,13 @@ export async function startFixture() {
           if (beforeRead) await beforeRead();
           if (closed || admittedPage !== pageId || seq !== revision || selected !== active || res.destroyed) return deny(res);
           const snapshot = selected.read();
-          if (!snapshot || admittedPage !== pageId || seq !== revision || selected !== active || res.destroyed) return deny(res);
+          if (closed || admittedPage !== pageId || seq !== revision || selected !== active) return deny(res);
+          if (!snapshot) {
+            active = null;
+            selected.retireSelected();
+            return deny(res);
+          }
+          if (res.destroyed) return deny(res);
           return respond(res, 200, JSON.stringify(snapshot));
         }
         return deny(res, 404);

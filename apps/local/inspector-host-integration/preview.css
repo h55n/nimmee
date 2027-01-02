@@ -1,11 +1,11 @@
 body { margin: 0 auto; max-inline-size: 65rem; padding: clamp(.75rem, 4vw, 2rem); color: var(--ink, #182b2c); background: var(--surface, #fff); font: 1rem/1.5 var(--font, system-ui, sans-serif); overflow-wrap: anywhere; }
 nav, aside[aria-label="Fixture controls"] { display: flex; flex-wrap: wrap; gap: .5rem; }
 .fixture-label { margin: 0 0 .6rem; color: var(--secondary, #526566); font-weight: 600; }
-[data-choose], [data-control], #reload-inspector, .refresh-task { border: 1px solid var(--input-boundary, #788c8b); border-radius: .5rem; min-block-size: 2.75rem; max-inline-size: 100%; padding: .45rem .7rem; background: var(--raised, #fff); color: inherit; font: inherit; }
+[data-choose], [data-control], #reload-inspector, .refresh-selected { border: 1px solid var(--input-boundary, #788c8b); border-radius: .5rem; min-block-size: 2.75rem; max-inline-size: 100%; padding: .45rem .7rem; background: var(--raised, #fff); color: inherit; font: inherit; }
 main { min-inline-size: 0; margin-block: 1rem; }
 main h1 { font-size: 1.5rem; margin: 0 0 .4rem; }
 main > p:empty { margin: 0; }
-#reload-inspector, .refresh-task { margin-block-end: 1rem; }
+#reload-inspector, .refresh-selected { margin-block-end: 1rem; }
 button:disabled { color: var(--secondary, #526566); background: var(--surface, #fff); }
 :focus-visible { outline: 3px solid var(--focus, #006b60); outline-offset: 2px; }
 @media (forced-colors: active) { :focus-visible { outline-color: Highlight; } }
