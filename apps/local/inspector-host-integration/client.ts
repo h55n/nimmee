@@ -1,7 +1,7 @@
 import { mountInspectorPanel } from "./panel.ts";
 import type { Selection, Snapshot } from "./host.ts";
 
-type HumanSelection = Extract<Selection, { kind: "human" }>;
+type RefreshSelection = Extract<Selection, { kind: "human" | "plan" }>;
 
 const rootNode = document.getElementById("inspector");
 const reconnectNode = document.querySelector<HTMLButtonElement>('[data-control="reconnect"]');
@@ -52,18 +52,21 @@ function choose(opener: HTMLButtonElement) {
     const selection = await request("/fixture/select", revision, signal, choice) as Selection;
     if (!selection || selection.kind !== (choice.startsWith("human-") ? "human" : choice)) return null;
     return { selection, load: async next => fromWire(await request("/fixture/read", revision, next)) };
-  }, refreshTask);
+  }, refreshSelected);
 }
 
-function refreshTask(opener: HTMLButtonElement, previous: HumanSelection, restoreFocus: boolean) {
+function refreshSelected(opener: HTMLButtonElement, previous: RefreshSelection, restoreFocus: boolean) {
   if (retired || !connected || opener.disabled) return;
   const revision = ++sequence;
   panel.start(opener, async signal => {
-    await request("/fixture/select", revision, signal, "refresh-task");
+    await request("/fixture/select", revision, signal, previous.kind === "human" ? "refresh-task" : "refresh-plan");
     const snapshot = fromWire(await request("/fixture/read", revision, signal));
-    if (snapshot.kind !== "human") return null;
-    return { selection: { ...previous, revision: snapshot.value.inspection.task.revision }, load: async () => snapshot };
-  }, refreshTask, { restoreFocus });
+    if (previous.kind === "human" && snapshot.kind === "human")
+      return { selection: { ...previous, revision: snapshot.value.inspection.task.revision }, load: async () => snapshot };
+    if (previous.kind === "plan" && snapshot.kind === "plan")
+      return { selection: { ...previous, version: snapshot.value.plan.version }, load: async () => snapshot };
+    return null;
+  }, refreshSelected, { kind: previous.kind, restoreFocus });
 }
 
 let retired = false, restoreOnReturn = false;

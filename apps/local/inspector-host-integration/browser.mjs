@@ -32,6 +32,7 @@ try {
   const request = page.getByRole("region", { name: "Recorded request" });
   const history = page.getByRole("region", { name: "Recorded history" });
   const task = page.getByRole("region", { name: "Human task inspection" });
+  const refreshPlan = page.getByRole("button", { name: "Refresh plan", exact: true });
   const refreshTask = page.getByRole("button", { name: "Refresh task", exact: true });
   const routine = page.getByRole("region", { name: "Missed-run what-if preview" });
   const ready = text => page.getByRole("status").filter({ hasText: text }).waitFor();
@@ -76,8 +77,8 @@ try {
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + "/" + width + "/" + scale);
       const box = await choose("Delegation plan").boundingBox();
       assert.ok(box && box.height >= 44, name + "/" + width + "/" + scale);
-      if (name === "owner") {
-        const refreshBox = await refreshTask.boundingBox();
+      if (name === "owner" || name === "plan") {
+        const refreshBox = await (name === "plan" ? refreshPlan : refreshTask).boundingBox();
         assert.ok(refreshBox && refreshBox.height >= 44, "Refresh button/" + width + "/" + scale);
       }
       if (output && width === 390 && scale === 100) {
@@ -91,6 +92,8 @@ try {
   assert.match(await request.innerText(), /<b>fixture markup<\/b>/u);
   assert.equal(await request.locator("b").count(), 0);
   await choose("Human task as assignee").focus();
+  await page.keyboard.press("Tab");
+  assert.ok(await focused(refreshPlan), "Refresh plan is keyboard reachable");
   await page.keyboard.press("Tab");
   assert.ok(await request.evaluate(el => el === document.activeElement));
   await page.keyboard.press("Tab");
@@ -167,6 +170,66 @@ try {
   assert.equal(await history.locator("li").count(), 0, "Superseded owner refresh never reveals owner history to assignee view");
   assert.deepEqual(server.fixture.rows(), rows);
 
+  await renderPlan();
+  server.fixture.mutatePlan();
+  rows = server.fixture.rows();
+  held = holdRead();
+  await refreshPlan.focus();
+  await page.keyboard.press("Enter");
+  try {
+    await held.started;
+    assert.equal(await request.count(), 0, "Plan refresh retires recorded request before the new read");
+    assert.equal(await page.locator(".ndp").count(), 0);
+    assert.ok(await focused(page.getByRole("heading", { name: "Private inspector" })));
+  } finally { held.release(); }
+  await status.filter({ hasText: "Plan refreshed." }).waitFor();
+  assert.ok(await focused(refreshPlan));
+  assert.match(await page.locator(".ndp").innerText(), /Plan version\s+1/u);
+  if (output) await page.screenshot({ path: join(output, "synthetic-inspector-plan-refreshed.png"), fullPage: true });
+
+  held = holdRead();
+  await refreshPlan.focus();
+  await page.keyboard.press("Enter");
+  try {
+    await held.started;
+    await choose("Delegation plan").focus();
+  } finally { held.release(); }
+  await status.filter({ hasText: "Plan refreshed." }).waitFor();
+  assert.ok(await focused(choose("Delegation plan")), "Plan refresh does not steal moved focus");
+
+  held = holdRead();
+  await refreshPlan.click();
+  try {
+    await held.started;
+    await renderHuman(false);
+  } finally { held.release(); }
+  assert.equal(await request.count(), 0, "Superseded plan refresh cannot restore recorded request");
+  assert.equal(await history.locator("li").count(), 0);
+  assert.deepEqual(server.fixture.rows(), rows);
+
+  await renderPlan();
+  held = holdRead();
+  await refreshPlan.focus();
+  await page.keyboard.press("Enter");
+  try {
+    await held.started;
+    server.fixture.mutatePlan();
+    rows = server.fixture.rows();
+  } finally { held.release(); }
+  await status.filter({ hasText: "Selected record unavailable." }).waitFor();
+  assert.equal(await request.count(), 0);
+  assert.equal(await refreshPlan.count(), 0);
+  await renderPlan();
+  assert.match(await page.locator(".ndp").innerText(), /Plan version\s+2/u);
+  server.fixture.onPlanRead(() => { server.fixture.onPlanRead(undefined); server.fixture.deny(true); });
+  await refreshPlan.focus();
+  await page.keyboard.press("Enter");
+  await status.filter({ hasText: "Selected record unavailable." }).waitFor();
+  assert.equal(await request.count(), 0);
+  assert.equal(await refreshPlan.count(), 0);
+  server.fixture.deny(false);
+
+  await renderHuman(false);
   server.fixture.reassignHuman();
   rows = server.fixture.rows();
   await refreshTask.focus();
@@ -334,7 +397,7 @@ try {
   assert.deepEqual(server.fixture.rows(), rows);
   assert.deepEqual(unexpected, []);
   await context.close();
-  console.log("PASS actual sandboxed inspector: three reads, owner history, keyboard, stale selection, denied/reconnect, explicit keyboard reload, task refresh/reassignment/supersession, and 320/390/1440 widths at 100/200%");
+  console.log("PASS actual sandboxed inspector: three reads, owner history, keyboard, stale selection, denied/reconnect, explicit keyboard reload, task and plan refresh/reassignment/version drift/supersession, and 320/390/1440 widths at 100/200%");
 } finally {
   await browser?.close();
   await server.close();

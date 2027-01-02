@@ -40,7 +40,8 @@ export function makeFixture() {
       currentRoot: (scope, id) => allowed && id === rootId && scope.workspaceId === workspaceId &&
         scope.hostId === planScope.hostId && scope.policyRevision === policyRevision && scope.authorizationRevision === "1" ? root : null,
       admit: (_scope, request) => ({ workspaceId, hostId: planScope.hostId, rootId, roomId, requesterId: actorId,
-        recipientId: request.recipientId, policyRevision, available: true, ancestors: [{ id: rootId, agentId: root.rootAgentId }], snapshots: [] }),
+        recipientId: request.recipientId, policyRevision, available: true, ancestors: [{ id: rootId, agentId: root.rootAgentId },
+          ...(request.parentId === rootId ? [] : [{ id: child.childId, agentId: "fixture-reviewer" }])], snapshots: [] }),
       inspect: () => { planReads++; onPlanRead?.(); return allowed; },
       clock: () => clock,
     };
@@ -65,9 +66,9 @@ export function makeFixture() {
       label: "Review the sample display labels", dueAt: stamp(45), evidence: [privateCanary] });
     human.execute(worker, { kind: "accept", taskId, key: "fixture-accept", expected: 1, generation: 1 });
 
-    let humanRevision = 2, routineRevision = 1;
+    let humanRevision = 2, routineRevision = 1, planVersion = 0;
     const selection = (choice: Choice): Selection => choice === "plan"
-      ? { kind: "plan", selected: { ...planScope, roomId, rootId, planId: child.childId }, version: 0 }
+      ? { kind: "plan", selected: { ...planScope, roomId, rootId, planId: child.childId }, version: planVersion }
       : choice === "routine" ? { kind: "routine", selected: { binding: { workspaceId, subjectId: actorId, schedulerRef: "fixture-scheduler",
         routineId, expectedRevision: routineRevision, authorizationRevision: 1, policyRevision: 2 }, sampleUtc: stamp(7) } }
       : { kind: "human", selected: { ...(choice === "human-owner" ? owner : worker), taskId }, revision: humanRevision };
@@ -82,15 +83,23 @@ export function makeFixture() {
         history(scope, id, after, limit) { historyReads++; const result = human.history(scope, id, after, limit); afterHistory?.(); return result; },
       },
     });
-    type Opened = NonNullable<ReturnType<typeof host.begin>> & Readonly<{ refreshHuman: () => Opened | null }>;
+    type Opened = NonNullable<ReturnType<typeof host.begin>> & Readonly<{
+      refreshSelected: (kind: "human" | "plan") => Opened | null;
+      retireSelected: () => void;
+    }>;
     function open(bound: Selection | null): Opened | null {
       current = bound;
       const capability = host.begin();
       if (!bound || !capability) return null;
-      return Object.freeze({ ...capability, refreshHuman: () => {
-        if (current !== bound || bound.kind !== "human") return null;
+      return Object.freeze({ ...capability, refreshSelected: kind => {
+        if (current !== bound || bound.kind !== kind) return null;
         current = null;
-        return open(allowed ? { ...bound, revision: humanRevision } : null);
+        if (!allowed) return open(null);
+        return open(bound.kind === "human" ? { ...bound, revision: humanRevision } : { ...bound, version: planVersion });
+      }, retireSelected: () => {
+        if (current !== bound) return;
+        current = null;
+        host.retire();
       } });
     }
 
@@ -103,6 +112,13 @@ export function makeFixture() {
       reconnect() { current = null; host.connection(true); },
       revoke() { allowed = false; current = null; host.revoke(); },
       clear() { current = null; host.retire(); },
+      mutatePlan() {
+        planVersion = delegation.admit({ ...planScope, actorId: "fixture-reviewer" }, {
+          rootId, parentId: child.childId, expectedVersion: planVersion, recipientId: "fixture-next-reviewer-" + planVersion,
+          key: "fixture-plan-transition-" + planVersion, deadlineMs: Date.parse(stamp(45)), brief: "Review one synthetic label.",
+          requestedReads: [],
+        }).parentVersion;
+      },
       mutateHuman() {
         const base = { taskId, key: "fixture-transition-" + humanRevision, expected: humanRevision, generation: 1 };
         const next = humanRevision % 2 === 0
