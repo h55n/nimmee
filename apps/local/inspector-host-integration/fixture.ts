@@ -14,7 +14,7 @@ export const choices = ["plan", "routine", "human-owner", "human-assignee"] as c
 export type Choice = typeof choices[number];
 export const privateCanary = "synthetic-evidence-ref-not-for-browser";
 const workspaceId = "fixture-workspace", roomId = "fixture-room", policyRevision = "2";
-const actorId = "fixture-owner", workerId = "fixture-worker", rootId = "fixture-root", taskId = "fixture-human-task";
+const actorId = "fixture-owner", workerId = "fixture-worker", replacementId = "fixture-replacement", rootId = "fixture-root", taskId = "fixture-human-task";
 const clock = Date.parse("2027-01-01T10:00:00.000Z");
 const stamp = (minutes: number) => new Date(clock + minutes * 60_000).toISOString();
 const owner: HumanScope = { workspaceId, actorId, membershipRevision: "1", policyRevision };
@@ -48,7 +48,7 @@ export function makeFixture() {
       currentTask: (s, id) => allowed && id === taskId && s.workspaceId === workspaceId && s.membershipRevision === "1" &&
         s.policyRevision === policyRevision && [actorId, workerId].includes(s.actorId) ?
           { ...s, taskId, roomId, ownerId: actorId, requesterId: actorId, sourceRevision: "1" } : null,
-      currentHuman: (_s, a, id) => id === workerId ? { workspaceId, roomId: a.roomId, id, membershipRevision: "1",
+      currentHuman: (_s, a, id) => [workerId, replacementId].includes(id) ? { workspaceId, roomId: a.roomId, id, membershipRevision: "1",
         policyRevision, principal: "human", active: true, eligible: true } : null,
       evidence: (_s, _a, _id, refs) => allowed && refs.every(ref => ref === privateCanary),
       clock: () => clock,
@@ -82,9 +82,21 @@ export function makeFixture() {
         history(scope, id, after, limit) { historyReads++; const result = human.history(scope, id, after, limit); afterHistory?.(); return result; },
       },
     });
+    type Opened = NonNullable<ReturnType<typeof host.begin>> & Readonly<{ refreshHuman: () => Opened | null }>;
+    function open(bound: Selection | null): Opened | null {
+      current = bound;
+      const capability = host.begin();
+      if (!bound || !capability) return null;
+      return Object.freeze({ ...capability, refreshHuman: () => {
+        if (current !== bound || bound.kind !== "human") return null;
+        current = null;
+        return open(allowed ? { ...bound, revision: humanRevision } : null);
+      } });
+    }
+
     return {
       host, files, selection,
-      choose(choice: Choice) { current = allowed ? selection(choice) : null; return host.begin(); },
+      choose(choice: Choice) { return open(allowed ? selection(choice) : null); },
       replaceSelection(raw: Selection | null) { current = raw; },
       deny(value: boolean) { allowed = !value; },
       lose() { current = null; host.connection(false); },
@@ -97,6 +109,10 @@ export function makeFixture() {
           ? human.execute(worker, { ...base, kind: "block", reason: "waiting-input" })
           : human.execute(worker, { ...base, kind: "accept" });
         humanRevision = next.revision;
+      },
+      reassignHuman() {
+        humanRevision = human.execute(owner, { kind: "reassign", taskId, key: "fixture-reassign", expected: humanRevision,
+          generation: 1, assigneeId: replacementId, dueAt: stamp(45), evidence: [privateCanary] }).revision;
       },
       mutateRoutine() { routineRevision = scheduler.save(authority, routineId, routineRevision, rule, false).revision; },
       onPlanRead(fn: typeof onPlanRead) { onPlanRead = fn; },

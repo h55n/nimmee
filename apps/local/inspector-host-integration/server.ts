@@ -97,10 +97,16 @@ export async function startFixture() {
           const next = sequence(header(req, "x-inspector-sequence"));
           const action = header(req, "x-inspector-choice");
           const choice = choices.find(k => k === action);
-          if (!choice && action !== "clear" && action !== "loss" && action !== "reconnect" && action !== "revoke") return deny(res);
+          if (!choice && action !== "refresh-task" && action !== "clear" && action !== "loss" && action !== "reconnect" && action !== "revoke") return deny(res);
           if (next <= revision) return deny(res);
+          const previous = active, adjacent = next === revision + 1;
           revision = next;
           active = null;
+          if (action === "refresh-task") {
+            active = adjacent ? previous?.refreshHuman() ?? null : null;
+            if (!active) { fixture.clear(); return deny(res); }
+            return respond(res, 200, "null");
+          }
           if (choice) {
             active = fixture.choose(choice);
             if (!active) return deny(res);

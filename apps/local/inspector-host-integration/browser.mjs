@@ -23,7 +23,7 @@ try {
     }
     return route.continue();
   });
-  const rows = server.fixture.rows();
+  let rows = server.fixture.rows();
   const choose = name => page.getByRole("navigation").getByRole("button", { name, exact: true });
   const status = page.locator("#inspector > [role=status]");
   const reconnect = page.getByRole("button", { name: "Reconnect", exact: true });
@@ -31,6 +31,8 @@ try {
   const focused = locator => locator.evaluate(el => el === document.activeElement);
   const request = page.getByRole("region", { name: "Recorded request" });
   const history = page.getByRole("region", { name: "Recorded history" });
+  const task = page.getByRole("region", { name: "Human task inspection" });
+  const refreshTask = page.getByRole("button", { name: "Refresh task", exact: true });
   const routine = page.getByRole("region", { name: "Missed-run what-if preview" });
   const ready = text => page.getByRole("status").filter({ hasText: text }).waitFor();
   const renderPlan = async () => {
@@ -74,6 +76,10 @@ try {
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + "/" + width + "/" + scale);
       const box = await choose("Delegation plan").boundingBox();
       assert.ok(box && box.height >= 44, name + "/" + width + "/" + scale);
+      if (name === "owner") {
+        const refreshBox = await refreshTask.boundingBox();
+        assert.ok(refreshBox && refreshBox.height >= 44, "Refresh button/" + width + "/" + scale);
+      }
       if (output && width === 390 && scale === 100) {
         await page.screenshot({ path: join(output, "synthetic-inspector-" + name + ".png"), fullPage: true });
       }
@@ -114,6 +120,64 @@ try {
   assert.match(await history.innerText(), /No history was supplied/u);
   assert.doesNotMatch(await page.locator("#inspector").innerText(), new RegExp(privateCanary));
 
+  assert.deepEqual(server.fixture.rows(), rows);
+  await renderHuman(true);
+  server.fixture.mutateHuman();
+  rows = server.fixture.rows();
+  const holdRead = () => {
+    let entered, release;
+    const started = new Promise(resolve => { entered = resolve; });
+    const hold = new Promise(resolve => { release = resolve; });
+    server.beforeRead(() => { server.beforeRead(undefined); entered(); return hold; });
+    return { started, release };
+  };
+  let held = holdRead();
+  await refreshTask.focus();
+  await page.keyboard.press("Enter");
+  try {
+    await held.started;
+    assert.equal(await task.count(), 0, "Refresh retires the old inspection and history before the new read");
+    assert.equal(await history.count(), 0);
+    assert.ok(await focused(page.getByRole("heading", { name: "Private inspector" })));
+  } finally { held.release(); }
+  await status.filter({ hasText: "Task refreshed." }).waitFor();
+  assert.ok(await focused(refreshTask), "Keyboard focus returns after a successful refresh");
+  assert.deepEqual(await history.locator("li strong").allTextContents(), ["Offered", "Accepted", "Blocked"]);
+  assert.match(await task.innerText(), /Recorded revision\s+3/u);
+  const buttonBox = await refreshTask.boundingBox();
+  assert.ok(buttonBox && buttonBox.height >= 44);
+  if (output) await page.screenshot({ path: join(output, "synthetic-inspector-task-refreshed.png"), fullPage: true });
+
+  held = holdRead();
+  await refreshTask.focus();
+  await page.keyboard.press("Enter");
+  try {
+    await held.started;
+    await choose("Human task as owner").focus();
+  } finally { held.release(); }
+  await status.filter({ hasText: "Task refreshed." }).waitFor();
+  assert.ok(await focused(choose("Human task as owner")), "Refresh does not steal moved focus");
+
+  held = holdRead();
+  await refreshTask.click();
+  try {
+    await held.started;
+    await renderHuman(false);
+  } finally { held.release(); }
+  assert.equal(await history.locator("li").count(), 0, "Superseded owner refresh never reveals owner history to assignee view");
+  assert.deepEqual(server.fixture.rows(), rows);
+
+  server.fixture.reassignHuman();
+  rows = server.fixture.rows();
+  await refreshTask.focus();
+  await page.keyboard.press("Enter");
+  await status.filter({ hasText: "Selected record unavailable." }).waitFor();
+  assert.equal(await history.count(), 0);
+  assert.equal(await task.count(), 0);
+  assert.equal(await refreshTask.count(), 0);
+  await renderHuman(true);
+  assert.deepEqual(await history.locator("li strong").allTextContents(), ["Offered", "Accepted", "Blocked", "Offered"]);
+
   let entered, release;
   const waitForRead = new Promise(resolve => { entered = resolve; });
   const hold = new Promise(resolve => { release = resolve; });
@@ -123,7 +187,7 @@ try {
   try {
     await waitForRead;
     assert.equal(await history.count(), 0);
-    await renderHuman(false);
+    await renderRoutine();
   } finally { release(); }
   assert.equal(server.fixture.reads().planReads, planReads);
   assert.equal(await request.count(), 0);
@@ -270,7 +334,7 @@ try {
   assert.deepEqual(server.fixture.rows(), rows);
   assert.deepEqual(unexpected, []);
   await context.close();
-  console.log("PASS actual sandboxed inspector: three reads, owner history, keyboard, stale selection, denied/reconnect, explicit keyboard reload, and 320/390/1440 widths at 100/200%");
+  console.log("PASS actual sandboxed inspector: three reads, owner history, keyboard, stale selection, denied/reconnect, explicit keyboard reload, task refresh/reassignment/supersession, and 320/390/1440 widths at 100/200%");
 } finally {
   await browser?.close();
   await server.close();
