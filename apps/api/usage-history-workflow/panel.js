@@ -8,7 +8,17 @@ function focusView(){(selection==="usage"?usageView:historyView).focus()}
 function syncRead(){const focused=document.activeElement,disabled=!canRead();viewUsage.disabled=disabled;viewHistory.disabled=disabled;if(disabled&&(focused===viewUsage||focused===viewHistory))focusView()}
 function unavailableStatus(){status.textContent=online&&navigator.onLine?"View current evidence again.":offlineMessage}
 
+const statusLabels=new Map(Array.from(historyFilter.options,option=>[option,option.textContent]));
+function updateCounts(loaded){
+  const counts=new Map();
+  if(loaded)for(const row of loaded)counts.set(row.status,(counts.get(row.status)??0)+1);
+  for(const [option,label] of statusLabels){
+    const count=option.value==="all"?loaded?.length:counts.get(option.value)??0;
+    option.textContent=loaded?label+" ("+count+")":label;
+  }
+}
 function clear(){
+  updateCounts(null);
   const focused=document.activeElement,restore=results.contains(focused)||historyResults.contains(focused);
   results.hidden=true;historyResults.hidden=true;historyData=null;historyFilter.value="all";historyFilter.disabled=true;
   for(const id of ["realized","reservations","funding","asof","history-rows","history-note"]) document.getElementById(id).replaceChildren();
@@ -161,6 +171,7 @@ function validateHistory(d){
   return d;
 }
 function renderHistory(d){
+  if(historyData!==d)updateCounts(d.rows);
   historyData=d;historyFilter.disabled=false;
   const rows=document.getElementById("history-rows"),note=document.getElementById("history-note"),filter=historyFilter.value;
   if(rows.contains(document.activeElement))historyFilter.focus();
