@@ -110,7 +110,26 @@ test('retry recovery requires a scoped grant and independently verified charge',
       assert.deepEqual(data(B),before);
     }finally{await host.close();}
   }
+  async function verifyCommitRefusal(mode:"withdraw"|"expire"){
+    const before=data(B);
+    let observed=false,time=clock;
+    const host=await startCloudExecutionFixture({psql,socketDirectory,scope:scopeB,now:()=>time,
+      schedule:blocked,refresh:blocked,enrollment:{device:1,memberRevision:1,deviceRevision:2},
+      grant:()=>{
+        const staged=query("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE pid<>pg_backend_pid() AND datname=current_database() AND state='idle in transaction' AND position('nimmee_ready_' in query)>0)")==='t';
+        if(staged){observed=true;if(mode==="expire")time=clock+60000;}
+        return {...scopeB,expiresAtMs:clock+60000,canWake:false,canRead:false,canAdmit:false,canReconcile:mode==="expire"||!observed};
+      }});
+    try{
+      assert.deepEqual(await reconcile(host,403),{code:'unavailable'});
+      assert.equal(observed,true);
+      assert.deepEqual(data(B),before);
+      assert.equal(parentState(),originalParent);
+    }finally{await host.close();}
+  }
   async function verifyWithdrawal(){
+    await verifyCommitRefusal("withdraw");
+    await verifyCommitRefusal("expire");
     await verifyOriginalDeadline();
     const before=data(B);
     rights.canReconcile=true;

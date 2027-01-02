@@ -48,13 +48,29 @@ async function privatePsql(psql:string,socketDirectory:string) {
   const dir=await lstat(socket), binary=await lstat(executable), endpoint=await lstat(join(socket,'.s.PGSQL.5432'));
   if (!binary.isFile()||!dir.isDirectory()||(dir.mode&0o777)!==0o700||process.getuid?.()!==dir.uid||!endpoint.isSocket()) throw unavailable();
   const env={PATH:dirname(executable)+':/usr/bin:/bin',HOME:socket,LANG:'C',LC_ALL:'C',PGHOST:socket,PGPORT:'5432',PGDATABASE:'postgres',PGUSER:'test_admin',PGCLIENTENCODING:'UTF8',PGCONNECT_TIMEOUT:'3'};
-  const query=(statement:string)=>new Promise<unknown>((resolve,reject)=>{
+  const query=(statement:string,beforeCommit?:()=>void)=>new Promise<unknown>((resolve,reject)=>{
     const child=spawn(executable,['-X','-qAt','--no-password','-v','ON_ERROR_STOP=1','-v','VERBOSITY=verbose'],{env,stdio:['pipe','pipe','pipe']});
     const out:Buffer[]=[],err:Buffer[]=[];let total=0,failed=false;let forceKill:ReturnType<typeof setTimeout>|undefined;
     const stop=()=>{if(!failed){failed=true;try{child.kill('SIGTERM');}catch{}forceKill=setTimeout(()=>{try{child.kill('SIGKILL');}catch{}},250);}};
+    const cutoff=performance.now()+8000;
     const timer=setTimeout(stop,8_000);
     function collect(target:Buffer[],part:Buffer){if(failed)return;total+=part.length;if(total>262144){stop();return;}target.push(part);}
-    child.stdout.on('data',(part:Buffer)=>collect(out,part));child.stderr.on('data',(part:Buffer)=>collect(err,part));
+    const marker=beforeCommit?"nimmee_ready_"+randomBytes(16).toString("hex"):null;
+    let decided=false,refused=false;
+    child.stdout.on('data',(part:Buffer)=>{
+      collect(out,part);
+      if(!beforeCommit||!marker||failed||decided)return;
+      const text=Buffer.concat(out).toString('utf8');
+      if(!text.endsWith("\n"+marker+"\n"))return;
+      decided=true;
+      const payload=text.slice(0,-marker.length-2).trim();
+      out.length=0;
+      out.push(Buffer.from(payload));
+      try{JSON.parse(payload);beforeCommit();if(performance.now()>=cutoff)refused=true;}
+      catch{refused=true;}
+      child.stdin.end(refused?'ROLLBACK;\n':'COMMIT;\n');
+    });
+    child.stderr.on('data',(part:Buffer)=>collect(err,part));
     child.stdin.on('error',stop);child.on('error',stop);
     child.on('close',code=>{clearTimeout(timer);if(forceKill)clearTimeout(forceKill);if(failed){reject(unavailable());return;}
       if(code!==0){
@@ -62,8 +78,11 @@ async function privatePsql(psql:string,socketDirectory:string) {
         reject(detail.includes('fixture_authority_denied')?deny():conflictPattern.test(detail)?conflict():unavailable());
         return;
       }
+      if(refused){reject(deny());return;}
+      if(marker&&!decided){reject(unavailable());return;}
       try {resolve(JSON.parse(Buffer.concat(out).toString('utf8').trim()));}catch{reject(unavailable());}});
-    child.stdin.end(statement);
+    if(marker)child.stdin.write(statement+"\nSELECT '"+marker+"';\n");
+    else child.stdin.end(statement);
   });
   const proof=object(await query("SELECT jsonb_build_object('listen',current_setting('listen_addresses'),'permissions',current_setting('unix_socket_permissions'));"));
   if(proof?.listen!==''||proof.permissions!=='0700')throw unavailable();
@@ -169,7 +188,13 @@ async function openFixture(input:FixtureOptions,delegation?:Delegation) {
       ...delegation,subject:scope.owner,workspace:scope.workspace,routine:scope.routine,worker:scope.worker,
       epoch:scope.epoch,grantRevision:scope.grantRevision,nowMs:t,maximum
     })});`:'';
-    const result=await query(`BEGIN ISOLATION LEVEL SERIALIZABLE${roles[op]==='history_reader'?' READ ONLY':''}; SET LOCAL statement_timeout='4s'; ${guard} ${delegated} ${retryGuard} SET LOCAL ROLE ${roles[op]}; SET LOCAL nimmee.workspace_id=${q(scope.workspace)}; SET LOCAL nimmee.owner_id=${q(scope.owner)}; SELECT ${expression}; COMMIT;`);
+    function permitCommit(){
+      const {expires}=current();
+      const decision=now();
+      if(!opened||!validTime(decision)||decision<lastClock||decision>=expires)throw deny();
+      lastClock=decision;
+    }
+    const result=await query(`BEGIN ISOLATION LEVEL SERIALIZABLE${roles[op]==='history_reader'?' READ ONLY':''}; SET LOCAL statement_timeout='4s'; ${guard} ${delegated} ${retryGuard} SET LOCAL ROLE ${roles[op]}; SET LOCAL nimmee.workspace_id=${q(scope.workspace)}; SET LOCAL nimmee.owner_id=${q(scope.owner)}; SELECT ${expression}; ${roles[op]==="history_reader"?"COMMIT;":""}`,roles[op]==="history_reader"?undefined:permitCommit);
     current();return result;
   };
   async function command(current:Check,op:'admit'|'reconcile',run:string,generation?:number):Promise<CloudAttempt> {
