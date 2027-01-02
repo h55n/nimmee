@@ -15,7 +15,7 @@ try {
   const page = await context.newPage();
   const unexpected = [];
   page.on("pageerror", error => unexpected.push(error.message));
-  await page.route("**/*", route => {
+  await context.route("**/*", route => {
     const req = route.request(), url = new URL(req.url());
     if (url.origin !== server.url || (req.method() !== "GET" && (req.method() !== "POST" || url.pathname !== "/fixture/select"))) {
       unexpected.push("Unexpected request");
@@ -24,9 +24,11 @@ try {
     return route.continue();
   });
   const rows = server.fixture.rows();
-  const heading = page.getByRole("heading", { name: "Private inspector" });
   const choose = name => page.getByRole("navigation").getByRole("button", { name, exact: true });
   const status = page.locator("#inspector > [role=status]");
+  const reconnect = page.getByRole("button", { name: "Reconnect", exact: true });
+  const reloadView = page.getByRole("button", { name: "Reload inspector", exact: true });
+  const focused = locator => locator.evaluate(el => el === document.activeElement);
   const request = page.getByRole("region", { name: "Recorded request" });
   const history = page.getByRole("region", { name: "Recorded history" });
   const routine = page.getByRole("region", { name: "Missed-run what-if preview" });
@@ -48,7 +50,7 @@ try {
     const [response] = await Promise.all([clear, (async () => {
       await trigger();
       assert.equal(await request.count(), 0, "Close removes the selected record");
-      assert.ok(await heading.evaluate(el => el === document.activeElement), "Close restores focus to the host heading");
+      assert.ok(await focused(choose("Delegation plan")), "Close returns focus to the opener");
     })()]);
     assert.equal(response.status(), 200);
     assert.equal((await readSelected(selection)).status, 403);
@@ -138,32 +140,109 @@ try {
   const reload = await renderPlan();
   assert.notEqual(reload.id, priorPage.id);
   assert.equal(reload.sequence, "1");
+  await request.focus();
   assert.deepEqual(await page.evaluate(() => {
     window.dispatchEvent(new Event("offline"));
     return { count: document.querySelectorAll(".ndp").length, text: document.querySelector("#inspector > [role=status]").textContent };
-  }), { count: 0, text: "Selection retired. Reconnect to choose again." });
-  await page.getByRole("button", { name: "Reconnect", exact: true }).click();
-  await status.getByText("Connection restored.", { exact: false }).waitFor();
+  }), { count: 0, text: "Connection lost. When online, choose Reconnect to check the connection." });
+  assert.ok(await focused(reconnect), "Loss returns focus to the available recovery action");
+  assert.equal(await choose("Delegation plan").isDisabled(), true);
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    window.dispatchEvent(new Event("offline"));
+  });
+  const heading = page.getByRole("heading", { name: "Private inspector" });
+  assert.ok(await focused(heading), "Focus on Reconnect recovers to the heading when it becomes unavailable");
+  assert.equal(await reconnect.isDisabled(), true);
+  const autoReconnects = [];
+  const trackReconnect = req => {
+    if (req.headers()["x-inspector-choice"] === "reconnect") autoReconnects.push(req.url());
+  };
+  page.on("request", trackReconnect);
+  const reconnectBaseline = await page.evaluate(async () => {
+    delete navigator.onLine;
+    window.dispatchEvent(new Event("online"));
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return document.querySelector("#inspector > [role=status]").textContent;
+  });
+  page.off("request", trackReconnect);
+  assert.match(reconnectBaseline, /Connection lost/u, "Online alone does not reconnect");
+  assert.deepEqual(autoReconnects, []);
+  assert.ok(await focused(heading), "Coming online does not move focus or reconnect");
+  for (let index = 0; index < 3; index++) await page.keyboard.press("Tab");
+  assert.ok(await focused(reconnect), "Reconnect is keyboard reachable again");
+  await page.keyboard.press("Enter");
+  await status.filter({ hasText: "Connection restored." }).waitFor();
   assert.equal(await request.count(), 0);
+  assert.equal(await choose("Delegation plan").isEnabled(), true);
+  assert.ok(await focused(choose("Delegation plan")), "Reconnect directs retained focus to the next choice");
   await renderPlan();
+  await request.focus();
+  await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+  assert.ok(await focused(reconnect));
+  let releaseReconnect, signalReconnect;
+  const heldReconnect = new Promise(resolve => { releaseReconnect = resolve; });
+  const enteredReconnect = new Promise(resolve => { signalReconnect = resolve; });
+  const holdReconnect = async route => {
+    if (route.request().headers()["x-inspector-choice"] !== "reconnect") return route.fallback();
+    signalReconnect();
+    await heldReconnect;
+    return route.fallback();
+  };
+  await page.route("**/fixture/select", holdReconnect);
+  await page.keyboard.press("Enter");
+  await enteredReconnect;
+  const disconnect = page.getByRole("button", { name: "Disconnect", exact: true });
+  try { await page.keyboard.press("Shift+Tab"); assert.ok(await focused(disconnect)); }
+  finally { releaseReconnect(); }
+  await status.filter({ hasText: "Connection restored." }).waitFor();
+  await page.unroute("**/fixture/select", holdReconnect);
+  assert.ok(await focused(disconnect), "Async reconnect does not steal focus from another control");
+  await renderPlan();
+  await request.focus();
   const second = await context.newPage();
   await second.goto(server.url + "/");
   await request.waitFor({ state: "detached", timeout: 4000 });
+  assert.ok(await focused(reloadView), "An externally retired document directs affected focus to Reload");
+  assert.match(await status.innerText(), /no longer active.+Reload/u);
+  assert.match(await reloadView.getAttribute("aria-describedby"), /inspector-status/u);
+  assert.equal(await reconnect.isDisabled(), true);
   await second.close();
-  await page.reload();
+  await Promise.all([page.waitForNavigation(), page.keyboard.press("Enter")]);
+  assert.equal(await request.count(), 0, "A new document does not reopen a record");
   await renderPlan();
-  await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  await request.focus();
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("pagehide"));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  });
   assert.equal(await request.count(), 0);
-  await page.reload();
+  assert.ok(await focused(reloadView), "Restored retired page makes Reload reachable");
+  await Promise.all([page.waitForNavigation(), page.keyboard.press("Enter")]);
+  assert.equal(await request.count(), 0);
   await renderPlan();
   await page.route("**/fixture/select", route => route.abort(), { times: 1 });
-  await page.getByRole("button", { name: "Revoke access" }).click();
-  await status.filter({ hasText: "Document retired." }).waitFor();
-  await page.getByRole("button", { name: "Reconnect", exact: true }).click();
-  await choose("Delegation plan").click();
+  const revoke = page.getByRole("button", { name: "Revoke access" });
+  await revoke.focus();
+  await page.keyboard.press("Enter");
+  await status.filter({ hasText: "Access withdrawal was not confirmed." }).waitFor();
+  assert.ok(await focused(reloadView), "Failed withdrawal puts focus on the explicit Reload action");
+  assert.equal(await reconnect.isDisabled(), true);
+  assert.equal(await choose("Delegation plan").isDisabled(), true);
   assert.equal(await request.count(), 0);
-  assert.match(await status.innerText(), /Document retired/);
-  await page.reload();
+  for (const width of [320, 390, 1440]) for (const scale of [100, 200]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.evaluate(s => { document.documentElement.style.fontSize = s + "%"; }, scale);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Reload/" + width + "/" + scale);
+    const box = await reloadView.boundingBox();
+    assert.ok(box && box.height >= 44);
+    if (output && width === 390 && scale === 100) {
+      await page.screenshot({ path: join(output, "synthetic-inspector-reload.png"), fullPage: true });
+    }
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await Promise.all([page.waitForNavigation(), page.keyboard.press("Enter")]);
+  assert.equal(await request.count(), 0);
   await renderPlan();
   let resumeRevoke, started;
   const delayed = new Promise(resolve => { resumeRevoke = resolve; });
@@ -179,19 +258,19 @@ try {
   assert.equal(await request.count(), 0);
   await page.getByRole("button", { name: "Reconnect", exact: true }).click();
   await seen;
-  await choose("Delegation plan").click();
+  assert.equal(await choose("Delegation plan").isDisabled(), true);
   assert.equal(await request.count(), 0);
   released = true;
   resumeRevoke();
   assert.equal(overtook, false);
-  await status.filter({ hasText: "Connection restored." }).waitFor();
+  await status.filter({ hasText: "Connection restored. Access remains revoked." }).waitFor();
   await choose("Delegation plan").click();
   await status.filter({ hasText: "Selected record unavailable." }).waitFor();
   assert.equal(await request.count(), 0);
   assert.deepEqual(server.fixture.rows(), rows);
   assert.deepEqual(unexpected, []);
   await context.close();
-  console.log("PASS actual sandboxed inspector: three reads, owner history, keyboard, stale selection, denied/reconnect, and 320/390/1440 widths at 100/200%");
+  console.log("PASS actual sandboxed inspector: three reads, owner history, keyboard, stale selection, denied/reconnect, explicit keyboard reload, and 320/390/1440 widths at 100/200%");
 } finally {
   await browser?.close();
   await server.close();
