@@ -1,6 +1,8 @@
 import { mountInspectorPanel } from "./panel.ts";
 import type { Selection, Snapshot } from "./host.ts";
 
+type HumanSelection = Extract<Selection, { kind: "human" }>;
+
 const rootNode = document.getElementById("inspector");
 const reconnectNode = document.querySelector<HTMLButtonElement>('[data-control="reconnect"]');
 const reloadNode = document.querySelector<HTMLButtonElement>("#reload-inspector");
@@ -50,7 +52,18 @@ function choose(opener: HTMLButtonElement) {
     const selection = await request("/fixture/select", revision, signal, choice) as Selection;
     if (!selection || selection.kind !== (choice.startsWith("human-") ? "human" : choice)) return null;
     return { selection, load: async next => fromWire(await request("/fixture/read", revision, next)) };
-  });
+  }, refreshTask);
+}
+
+function refreshTask(opener: HTMLButtonElement, previous: HumanSelection, restoreFocus: boolean) {
+  if (retired || !connected || opener.disabled) return;
+  const revision = ++sequence;
+  panel.start(opener, async signal => {
+    await request("/fixture/select", revision, signal, "refresh-task");
+    const snapshot = fromWire(await request("/fixture/read", revision, signal));
+    if (snapshot.kind !== "human") return null;
+    return { selection: { ...previous, revision: snapshot.value.inspection.task.revision }, load: async () => snapshot };
+  }, refreshTask, { restoreFocus });
 }
 
 let retired = false, restoreOnReturn = false;

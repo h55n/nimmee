@@ -192,3 +192,74 @@ test("actual loopback fixture holds stale in-flight reads and refuses wrong sess
   assert.equal((await read(1)).status, 200);
   assert.deepEqual(server.fixture.rows(), rows);
 });
+
+test("explicit loopback task refresh retires the old revision and checks the same actor's current native view", async t => {
+  const server = await startFixture();
+  t.after(server.close);
+  const { url, session, fixture } = server;
+  const document = await fetch(url + "/", { headers: { "x-nimmee-fixture-session": session } });
+  const page = (await document.text()).match(/name="fixture-page" content="([a-f0-9-]+)"/u)?.[1];
+  assert.ok(page);
+  const headers = (sequence: number) => ({
+    "x-nimmee-fixture-session": session, "x-inspector-page": page, "x-inspector-sequence": String(sequence),
+  });
+  const select = (sequence: number, choice: string) => fetch(url + "/fixture/select", {
+    method: "POST", headers: { ...headers(sequence), "x-inspector-choice": choice, origin: url },
+  });
+  const read = (sequence: number) => fetch(url + "/fixture/read", { headers: headers(sequence) });
+  assert.equal((await select(1, "refresh-task")).status, 403, "No implicit task selection");
+  assert.equal((await select(2, "human-owner")).status, 200);
+  assert.equal((await read(2)).status, 200);
+  fixture.mutateHuman();
+  const rows = fixture.rows();
+  const refreshed = await select(3, "refresh-task");
+  assert.equal(refreshed.status, 200);
+  assert.equal(await refreshed.json(), null, "Selection acknowledgement contains no task metadata");
+  assert.equal((await read(2)).status, 403);
+  const snapshot = await read(3);
+  assert.equal(snapshot.status, 200);
+  const value = await snapshot.json() as { value: { inspection: { task: { revision: number; state: string } }; history: { revision: number; state: string }[] } };
+  assert.deepEqual(value.value.history?.map(row => [row.revision, row.state]), [[1, "offered"], [2, "accepted"], [3, "blocked"]]);
+  assert.equal(value.value.inspection.task.revision, value.value.history.at(-1)?.revision);
+  assert.equal(value.value.inspection.task.state, value.value.history.at(-1)?.state);
+  assert.deepEqual(fixture.rows(), rows);
+
+  assert.equal((await select(4, "human-assignee")).status, 200);
+  assert.equal((await read(4)).status, 200);
+  fixture.reassignHuman();
+  const reassignedRows = fixture.rows(), beforeDenied = fixture.reads();
+  assert.equal((await select(5, "refresh-task")).status, 200);
+  const denied = await read(5);
+  assert.equal(denied.status, 403);
+  assert.deepEqual(await denied.json(), { code: "unavailable" });
+  assert.equal(fixture.reads().historyReads, beforeDenied.historyReads);
+  assert.equal((await read(4)).status, 403);
+  assert.deepEqual(fixture.rows(), reassignedRows);
+
+  assert.equal((await select(6, "human-owner")).status, 200);
+  assert.equal((await read(6)).status, 200);
+  assert.equal((await select(7, "refresh-task")).status, 200);
+  let release!: () => void, entered!: () => void;
+  const holding = new Promise<void>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  server.beforeRead(async () => { entered(); await holding; });
+  const stale = read(7);
+  const beforeSwitch = fixture.reads();
+  try {
+    await started;
+    assert.equal((await select(8, "plan")).status, 200);
+  } finally { server.beforeRead(undefined); release(); }
+  assert.equal((await stale).status, 403);
+  assert.deepEqual(fixture.reads(), beforeSwitch, "Superseded refresh performs no native reads");
+  assert.equal((await read(8)).status, 200);
+  assert.equal((await select(9, "refresh-task")).status, 403, "A plan cannot be refreshed as a task");
+  assert.equal((await read(8)).status, 403);
+  assert.equal((await select(10, "human-owner")).status, 200);
+  assert.equal((await select(12, "refresh-task")).status, 403, "No rebinding to a different predecessor");
+  assert.equal((await read(10)).status, 403);
+  assert.equal((await select(13, "human-owner")).status, 200);
+  assert.equal((await select(14, "refresh-task")).status, 200);
+  fixture.deny(true);
+  assert.equal((await read(14)).status, 403);
+  assert.deepEqual(fixture.rows(), reassignedRows);
+});
