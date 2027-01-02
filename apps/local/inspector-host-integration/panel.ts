@@ -4,7 +4,7 @@ import { mountHumanTaskInspection } from "../../../packages/ui/human-task-inspec
 import type { Selection, Snapshot } from "./host.ts";
 
 type Opened = Readonly<{ selection: Selection; load: (signal: AbortSignal) => Promise<Snapshot | null> }>;
-type Slot = Readonly<{ aborter: AbortController; target: HTMLElement }>;
+type Slot = Readonly<{ aborter: AbortController; target: HTMLElement; opener: HTMLButtonElement }>;
 
 export function mountInspectorPanel(root: HTMLElement, closed: () => void) {
   const doc = root.ownerDocument;
@@ -12,13 +12,18 @@ export function mountInspectorPanel(root: HTMLElement, closed: () => void) {
   heading.textContent = "Private inspector";
   heading.tabIndex = -1;
   const status = doc.createElement("p");
+  status.id = "inspector-status";
   status.setAttribute("role", "status");
+  status.setAttribute("aria-atomic", "true");
+  heading.setAttribute("aria-describedby", status.id);
   status.textContent = "Choose a record to inspect.";
   root.replaceChildren(heading, status);
   let active: Slot | undefined, cleanup: (() => void) | undefined, revision = 0, disposed = false;
   const live = (slot: Slot) => !disposed && active === slot && !slot.aborter.signal.aborted;
 
-  function retire(message = "Choose a record to inspect.") {
+  const focusHeading = () => heading.focus();
+
+  function retire(message = "Choose a record to inspect.", recover: (() => void) | null = focusHeading) {
     const previous = active, dispose = cleanup, expected = ++revision;
     active = undefined;
     cleanup = undefined;
@@ -27,13 +32,17 @@ export function mountInspectorPanel(root: HTMLElement, closed: () => void) {
     previous?.target.remove();
     dispose?.();
     previous?.aborter.abort();
-    if (restore && revision === expected) heading.focus({ preventScroll: true });
+    if (restore && revision === expected) recover?.();
   }
 
   function dismiss() {
     if (!active) return;
+    const { opener } = active;
     const expected = revision + 1;
-    retire();
+    retire(undefined, () => {
+      if (opener.isConnected && !opener.disabled) opener.focus();
+      else focusHeading();
+    });
     if (revision === expected) closed();
   }
 
@@ -41,12 +50,12 @@ export function mountInspectorPanel(root: HTMLElement, closed: () => void) {
     if (live(slot)) retire("Selected record unavailable. Select it again to check current access.");
   }
 
-  function start(open: (signal: AbortSignal) => Promise<Opened | null>) {
+  function start(opener: HTMLButtonElement, open: (signal: AbortSignal) => Promise<Opened | null>) {
     if (disposed) return;
     const expected = revision + 1;
     retire("Checking the selected record…");
     if (revision !== expected || disposed) return;
-    const slot: Slot = { aborter: new AbortController(), target: doc.createElement("div") };
+    const slot: Slot = { aborter: new AbortController(), target: doc.createElement("div"), opener };
     active = slot;
     root.append(slot.target);
     const read = async (opened: Opened) => {
@@ -104,7 +113,7 @@ export function mountInspectorPanel(root: HTMLElement, closed: () => void) {
 
   root.addEventListener("keydown", onKey, true);
   root.addEventListener("click", onClick, true);
-  return Object.freeze({ start, retire, dispose() {
+  return Object.freeze({ start, retire, focusHeading, dispose() {
     if (disposed) return;
     disposed = true;
     retire();

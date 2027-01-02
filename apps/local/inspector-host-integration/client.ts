@@ -1,8 +1,13 @@
 import { mountInspectorPanel } from "./panel.ts";
 import type { Selection, Snapshot } from "./host.ts";
 
-const root = document.getElementById("inspector");
-if (!root) throw new Error("Inspector fixture unavailable");
+const rootNode = document.getElementById("inspector");
+const reconnectNode = document.querySelector<HTMLButtonElement>('[data-control="reconnect"]');
+const reloadNode = document.querySelector<HTMLButtonElement>("#reload-inspector");
+if (!rootNode || !reconnectNode || !reloadNode) throw new Error("Inspector fixture unavailable");
+const root = rootNode, reconnect = reconnectNode, reload = reloadNode;
+const choices = [...document.querySelectorAll<HTMLButtonElement>("[data-choose]")];
+const actions = [...document.querySelectorAll<HTMLButtonElement>("[data-control]")];
 const session = document.querySelector<HTMLMetaElement>('meta[name="fixture-session"]')?.content ?? "";
 const pageId = document.querySelector<HTMLMetaElement>('meta[name="fixture-page"]')?.content ?? "";
 const cap = 24_576;
@@ -37,57 +42,105 @@ function fromWire(value: unknown): Snapshot {
   return { kind: "plan", value: { selection, plan: Object.freeze({ ...plan, requestedReads }) } };
 }
 
-function choose(choice: string) {
-  if (!connected) return;
+function choose(opener: HTMLButtonElement) {
+  if (retired || !connected || opener.disabled) return;
+  const choice = opener.dataset.choose ?? "";
   const revision = ++sequence;
-  panel.start(async signal => {
+  panel.start(opener, async signal => {
     const selection = await request("/fixture/select", revision, signal, choice) as Selection;
     if (!selection || selection.kind !== (choice.startsWith("human-") ? "human" : choice)) return null;
     return { selection, load: async next => fromWire(await request("/fixture/read", revision, next)) };
   });
 }
 
-let retired = false;
+let retired = false, restoreOnReturn = false;
+let withdrawal: "none" | "pending" | "confirmed" = "none";
 let controls = Promise.resolve();
-function retireDocument() {
+const disconnected = "Connection lost. When online, choose Reconnect to check the connection.";
+const choosing = "Choose a record to inspect.";
+
+function syncControls() {
+  for (const button of choices) button.disabled = retired || !connected;
+  for (const button of actions) button.disabled = retired || (button === reconnect && !navigator.onLine);
+  reload.hidden = !retired;
+}
+
+function focusRecovery() {
+  if (reconnect.disabled || !navigator.onLine) panel.focusHeading();
+  else reconnect.focus();
+}
+
+function retireDocument(hiding = false) {
   if (retired) return;
+  const focused = document.activeElement;
+  const recover = root.contains(focused) || [...choices, ...actions].some(button => button === focused);
   retired = true;
   connected = false;
   sequence++;
-  panel.retire("Document retired. Reload to start again.");
+  panel.retire(withdrawal === "pending"
+    ? "Access withdrawal was not confirmed. This view is closed. Reload to start a new view."
+    : "This view is no longer active. Reload to start a new view.", null);
+  syncControls();
+  if (recover && !hiding) reload.focus();
+  restoreOnReturn = recover && hiding;
 }
-window.addEventListener("pagehide", retireDocument);
-window.addEventListener("pageshow", event => { if (event.persisted) retireDocument(); });
+
+window.addEventListener("pagehide", () => retireDocument(true));
+window.addEventListener("pageshow", event => {
+  if (!event.persisted) return;
+  retireDocument();
+  if (restoreOnReturn && document.activeElement === document.body) reload.focus();
+  restoreOnReturn = false;
+});
 void fetch("/fixture/retirement", {
   headers: { "x-nimmee-fixture-session": session, "x-inspector-page": pageId },
   cache: "no-store", credentials: "omit", redirect: "error"
 }).then(async response => {
   if (response.ok && response.body) await response.body.getReader().read();
-}).then(retireDocument, retireDocument);
+}).then(() => retireDocument(), () => retireDocument());
 
 function control(choice: string) {
-  if (retired) return;
+  if (retired || (choice === "reconnect" && !navigator.onLine)) return;
   const revision = ++sequence;
   const clear = choice === "clear";
+  const focused = document.activeElement;
+  const affectedFocus = choices.some(button => button === focused) || (focused === reconnect && !navigator.onLine);
   if (!clear) connected = false;
-  panel.retire(clear ? "Choose a record to inspect." : choice === "reconnect" ? "Checking the fixture connection…" : "Selection retired. Reconnect to choose again.");
+  if (choice === "revoke") withdrawal = "pending";
+  panel.retire(withdrawal === "pending" ? "Confirming access withdrawal. Previous selection cleared."
+    : clear && connected ? choosing
+    : choice === "reconnect" ? "Checking the fixture connection…"
+    : withdrawal === "confirmed" ? "Access revoked. Reconnecting or reloading does not restore access."
+    : disconnected, clear ? undefined : focusRecovery);
+  syncControls();
+  if (!clear && affectedFocus) focusRecovery();
   controls = controls.then(async () => {
     if (retired && choice !== "revoke") return;
     await request("/fixture/select", revision, undefined, choice);
+    if (retired) return;
+    if (choice === "revoke") {
+      withdrawal = "confirmed";
+      if (sequence === revision) panel.retire("Access revoked. Reconnecting or reloading does not restore access.");
+    }
     if (sequence !== revision || choice !== "reconnect") return;
     connected = navigator.onLine;
-    panel.retire(connected ? "Connection restored. Choose a record to inspect." : "Disconnected. Previous selection cleared.");
+    const recoverChoice = connected && withdrawal !== "confirmed" && document.activeElement === reconnect;
+    syncControls();
+    panel.retire(!connected ? disconnected : withdrawal === "confirmed"
+      ? "Connection restored. Access remains revoked." : "Connection restored. Choose a record to inspect.");
+    if (recoverChoice) choices[0]?.focus();
   }).catch(() => {
     if (choice === "revoke") return retireDocument();
-    if (sequence === revision && choice === "reconnect") panel.retire("Connection unavailable. Reconnect to choose again.");
+    if (sequence === revision && choice === "reconnect") panel.retire("Connection unavailable. Choose Reconnect to try again.");
   });
 }
 
-for (const button of document.querySelectorAll<HTMLButtonElement>("[data-choose]")) {
-  button.addEventListener("click", () => choose(button.dataset.choose ?? ""));
+for (const button of choices) button.addEventListener("click", () => choose(button));
+for (const button of actions) {
+  button.addEventListener("click", () => { if (!button.disabled) control(button.dataset.control ?? ""); });
 }
-for (const button of document.querySelectorAll<HTMLButtonElement>("[data-control]")) {
-  button.addEventListener("click", () => control(button.dataset.control ?? ""));
-}
+reload.addEventListener("click", () => { if (retired) location.reload(); });
 window.addEventListener("offline", () => control("loss"));
-window.addEventListener("online", () => control("reconnect"));
+window.addEventListener("online", syncControls);
+syncControls();
+if (!connected) panel.retire(disconnected);
